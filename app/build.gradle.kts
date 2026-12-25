@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -25,7 +26,7 @@ val releaseKeyAlias = signingProp("keyAlias", "KEY_ALIAS")
 val releaseKeyPassword = signingProp("keyPassword", "KEY_PASSWORD")
 
 val releaseStoreFileObj = releaseStoreFilePath?.let { path ->
-    val direct = java.io.File(path)
+    val direct = File(path)
     if (direct.isAbsolute) direct else rootProject.file(path)
 }
 
