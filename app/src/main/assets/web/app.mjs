@@ -2,25 +2,33 @@ const bridge = window.NFCVault;
 const THEME_KEY = "nfcvault-theme";
 const rootEl = document.documentElement;
 const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+const landscapeMedia = window.matchMedia("(min-width: 720px), (orientation: landscape) and (min-width: 560px)");
 
 const el = (id) => document.getElementById(id);
 
 let cards = [];
-let currentFilter = "all";
+let currentTab = "cards";
 let currentKind = "url";
 let selectedSwatch = "obsidian";
+let editSwatch = "obsidian";
 let scannedData = null;
-let detailCardId = null;
+let editingCardId = null;
+
 let hwState = {
   nfcSupported: true,
   nfcEnabled: true,
   scanMode: false,
+  listenOnly: false,
+  lastApduStatus: "",
   activeHceId: "",
   activeRootCardId: "",
   activeRootUid: "",
   deviceModel: "",
 };
 
+// ---------------------------------------------------------------------------
+// 1. Theme & Insets
+// ---------------------------------------------------------------------------
 const themeButtons = [...document.querySelectorAll(".theme-btn")];
 
 function applyTheme(mode, persist = true) {
@@ -54,39 +62,31 @@ window.__vaultApplyInsets = (top, right, bottom, left) => {
   rootEl.style.setProperty("--safe-left", left + "px");
 };
 
+// ---------------------------------------------------------------------------
+// 2. 2-Tab Navigation + Auto Scan Mode on「录入」Tab (Zero External App Jump)
+// ---------------------------------------------------------------------------
 const dockButtons = [...document.querySelectorAll(".dock-btn")];
-const splitButtons = [...document.querySelectorAll(".seg-btn")];
 const tabPanels = [...document.querySelectorAll(".tab-panel")];
-const secondaryPanels = [...document.querySelectorAll(".secondary-grid > .tab-panel")];
-
-function selectSplitTab(name) {
-  const target = name === "root" ? "root" : "add";
-  for (const btn of splitButtons) {
-    const active = btn.dataset.splitTab === target;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-selected", String(active));
-  }
-  for (const p of secondaryPanels) {
-    p.classList.toggle("is-split-active", p.dataset.panel === target);
-  }
-  if (target !== "add" && hwState.scanMode) {
-    bridge?.setScanMode(false);
-  }
-}
 
 function selectTab(name) {
+  currentTab = name === "add" ? "add" : "cards";
   for (const btn of dockButtons) {
-    const active = btn.dataset.tab === name;
+    const active = btn.dataset.tab === currentTab;
     btn.classList.toggle("is-active", active);
     if (active) btn.setAttribute("aria-current", "page");
     else btn.removeAttribute("aria-current");
   }
   for (const p of tabPanels) {
-    p.classList.toggle("is-active", p.dataset.panel === name);
+    p.classList.toggle("is-active", p.dataset.panel === currentTab);
   }
-  if (name === "add" || name === "root") selectSplitTab(name);
-  if (name !== "add" && hwState.scanMode) {
-    bridge?.setScanMode(false);
+
+  // Portrait: entering「录入」automatically enables ReaderMode so tapping any sticker
+  // is captured cleanly by our app and NEVER launches Alipay/browser.
+  // Returning to「卡包」automatically disables ReaderMode so HCE resumes immediately.
+  if (!landscapeMedia.matches) {
+    bridge?.setScanMode(currentTab === "add");
+  } else if (currentTab === "add" && !hwState.activeHceId) {
+    bridge?.setScanMode(true);
   }
   window.scrollTo({ top: 0, behavior: "instant" });
 }
@@ -94,15 +94,14 @@ function selectTab(name) {
 for (const btn of dockButtons) {
   btn.addEventListener("click", () => selectTab(btn.dataset.tab));
 }
-for (const btn of splitButtons) {
-  btn.addEventListener("click", () => selectSplitTab(btn.dataset.splitTab));
-}
-el("root-pill").addEventListener("click", () => selectTab("root"));
 el("empty-go-scan").addEventListener("click", () => {
   selectTab("add");
   bridge?.setScanMode(true);
 });
 
+// ---------------------------------------------------------------------------
+// 3. Persistence & Helper
+// ---------------------------------------------------------------------------
 function loadCards() {
   try {
     const raw = bridge?.getCardsJson?.() || localStorage.getItem("nfcvault-cards") || "[]";
@@ -126,143 +125,265 @@ function kindLabel(kind) {
     case "url": return "网址";
     case "text": return "文本";
     case "wifi": return "Wi-Fi";
-    case "raw": return "NDEF 贴纸";
-    default: return "UID 卡";
+    case "raw": return "NDEF";
+    default: return "UID";
   }
 }
 
-function renderStage() {
-  const hceCard = cards.find((c) => c.id === hwState.activeHceId);
-  const rootCard = cards.find((c) => c.id === hwState.activeRootCardId);
-  const activeCard = hceCard || rootCard;
-
-  const stage = el("active-stage");
-  if (!activeCard && !hwState.activeRootUid) {
-    stage.hidden = true;
-    return;
+function normalizeUidInput(raw) {
+  const trimmed = raw.trim().toUpperCase();
+  if (!trimmed) return { ok: true, uid: "" };
+  const clean = trimmed.replace(/[^0-9A-F]/g, "");
+  if (![8, 14, 20].includes(clean.length)) {
+    return { ok: false, error: "UID 须为 4 字节（8 位）或 7 字节（14 位）十六进制" };
   }
-
-  stage.hidden = false;
-  const both = Boolean(hceCard && rootCard && hceCard.id === rootCard.id);
-  if (both) {
-    el("stage-mode-label").textContent = "HCE + Root UID 双模模拟中";
-  } else if (hceCard) {
-    el("stage-mode-label").textContent = "HCE 内容模拟中";
-  } else {
-    el("stage-mode-label").textContent = "Root 静态 UID 已生效";
-  }
-
-  el("stage-title").textContent = activeCard ? activeCard.name : "自定义 UID";
-  el("stage-sub").textContent = activeCard
-    ? (activeCard.summary || activeCard.uid || "—")
-    : hwState.activeRootUid;
-  el("stage-hint").textContent = hceCard
-    ? (hwState.lastApduStatus || (hwState.listenOnly ? "纯被读模式已启用 · 贴近另一部手机即可" : "将手机背面贴近另一部手机或读卡器"))
-    : "当前已底层锁定 UID：" + hwState.activeRootUid;
+  return { ok: true, uid: clean.match(/.{2}/g).join(":") };
 }
 
-function updateFilterCounts() {
-  const allN = cards.length;
-  const ndefN = cards.filter((c) => Boolean(c.ndefBase64)).length;
-  const uidN = cards.filter((c) => Boolean(c.uid)).length;
-  const map = { all: `全部 ${allN}`, ndef: `内容 ${ndefN}`, uid: `UID ${uidN}` };
-  for (const b of document.querySelectorAll(".filter-btn")) {
-    const key = b.dataset.filter;
-    if (map[key]) b.textContent = map[key];
+function createWaveSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("class", "nfc-wave-icon");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ["M7.5 9.5a5.5 5.5 0 0 1 0 5", "M11.5 7a9.5 9.5 0 0 1 0 10", "M15.5 4.5a13.5 13.5 0 0 1 0 15"]) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.append(p);
   }
+  return svg;
 }
 
-function renderCards() {
-  el("card-count").textContent = `${cards.length} 张贴纸`;
-  updateFilterCounts();
-  const list = el("card-list");
-  list.replaceChildren();
+// ---------------------------------------------------------------------------
+// 4. Unified Tap (Simulate) & Long-Press (Edit) Gesture Binding
+// ---------------------------------------------------------------------------
+function bindCardGestures(element, onTap, onLongPress) {
+  let timer = null;
+  let longPressed = false;
+  let moved = false;
+  let startX = 0;
+  let startY = 0;
 
-  const filtered = cards.filter((c) => {
-    if (currentFilter === "ndef") return Boolean(c.ndefBase64);
-    if (currentFilter === "uid") return Boolean(c.uid);
-    return true;
+  const clear = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    element.classList.remove("is-pressing");
+  };
+
+  element.addEventListener("pointerdown", (e) => {
+    if (e.button && e.button !== 0) return;
+    if (e.target.closest("button")) return;
+    longPressed = false;
+    moved = false;
+    startX = e.clientX;
+    startY = e.clientY;
+    element.classList.add("is-pressing");
+    timer = setTimeout(() => {
+      longPressed = true;
+      timer = null;
+      element.classList.remove("is-pressing");
+      try { bridge?.triggerHaptic?.(true); } catch {}
+      onLongPress();
+    }, 440);
   });
 
-  el("empty-state").hidden = filtered.length > 0;
+  element.addEventListener("pointermove", (e) => {
+    if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) {
+      moved = true;
+      clear();
+    }
+  });
 
-  for (const card of filtered) {
-    const isHce = card.id === hwState.activeHceId;
-    const isRoot = card.id === hwState.activeRootCardId;
+  element.addEventListener("pointerup", (e) => {
+    if (e.target.closest("button")) { clear(); return; }
+    const wasLong = longPressed;
+    const wasMoved = moved;
+    clear();
+    if (!wasLong && !wasMoved && onTap) {
+      onTap();
+    }
+  });
 
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "nfc-card";
-    btn.dataset.cardTheme = card.theme || "obsidian";
+  element.addEventListener("pointercancel", clear);
+  element.addEventListener("contextmenu", (e) => e.preventDefault());
+}
 
-    const top = document.createElement("div");
-    top.className = "nfc-card-top";
+function activateCardDirect(card) {
+  if (!card) return;
+  hwState.lastApduStatus = "";
+  if (card.ndefBase64) {
+    bridge?.activateHceCard(card.id, card.ndefBase64);
+  } else if (card.uid) {
+    setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
+    bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
+  } else {
+    openEditSheet(card.id);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Render Active Hero Pass & Google Wallet Stacked Deck
+// ---------------------------------------------------------------------------
+function getActiveCard() {
+  return cards.find((c) => c.id === hwState.activeHceId)
+    || cards.find((c) => c.id === hwState.activeRootCardId)
+    || null;
+}
+
+function renderWallet() {
+  el("card-count").textContent = `${cards.length} 张`;
+  el("empty-state").hidden = cards.length > 0;
+  el("wallet-tip").hidden = cards.length === 0;
+
+  const activeCard = getActiveCard();
+  const hceCard = cards.find((c) => c.id === hwState.activeHceId);
+  const rootCard = cards.find((c) => c.id === hwState.activeRootCardId);
+  const stage = el("active-stage");
+
+  if (activeCard || hwState.activeRootUid) {
+    stage.hidden = false;
+    stage.dataset.cardTheme = activeCard?.theme || "sage";
+
+    const both = Boolean(hceCard && rootCard && hceCard.id === rootCard.id);
+    if (both) el("stage-mode-label").textContent = "HCE + Root UID 模拟中";
+    else if (hceCard) el("stage-mode-label").textContent = "HCE 模拟中";
+    else el("stage-mode-label").textContent = "Root UID 已生效";
+
+    el("stage-title").textContent = activeCard ? activeCard.name : "静态 UID";
+    el("stage-sub").textContent = activeCard
+      ? (activeCard.summary || activeCard.uid || "—")
+      : hwState.activeRootUid;
+
+    el("stage-hint").textContent = hceCard
+      ? (hwState.lastApduStatus || (hwState.listenOnly ? "纯被读模式已启用 · 贴近另一部手机" : "将手机背面贴近读卡器或另一部手机"))
+      : `当前已锁定 UID：${hwState.activeRootUid}`;
+
+    const uidBtn = el("stage-uid-btn");
+    if (activeCard?.uid) {
+      uidBtn.hidden = false;
+      const uidActive = activeCard.id === hwState.activeRootCardId;
+      uidBtn.dataset.active = String(uidActive);
+      uidBtn.textContent = uidActive ? "UID ✓" : "切 UID";
+    } else {
+      uidBtn.hidden = true;
+    }
+    el("stage-edit-btn").hidden = !activeCard;
+  } else {
+    stage.hidden = true;
+  }
+
+  // Render remaining cards in the overlapping Google Wallet stack
+  const stack = el("wallet-stack");
+  stack.replaceChildren();
+  const stackedCards = activeCard ? cards.filter((c) => c.id !== activeCard.id) : cards;
+
+  stackedCards.forEach((card, idx) => {
+    const item = document.createElement("div");
+    item.className = "wallet-card";
+    item.setAttribute("role", "button");
+    item.setAttribute("tabindex", "0");
+    item.dataset.cardTheme = card.theme || "obsidian";
+    item.style.zIndex = String(idx + 1);
+
+    const head = document.createElement("div");
+    head.className = "wallet-card-header";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "wallet-card-title-wrap";
+
+    const meta = document.createElement("div");
+    meta.className = "wallet-card-meta";
     const pill = document.createElement("span");
     pill.className = "card-kind-pill";
     pill.textContent = kindLabel(card.kind);
-    top.append(pill);
+    meta.append(pill);
 
-    if (isHce || isRoot) {
-      const badge = document.createElement("span");
-      badge.className = "card-active-tag";
-      badge.textContent = isHce && isRoot ? "双模" : (isHce ? "HCE" : "UID");
-      top.append(badge);
-    }
+    const nameEl = document.createElement("div");
+    nameEl.className = "wallet-card-name";
+    nameEl.textContent = card.name;
 
-    const title = document.createElement("div");
-    title.className = "nfc-card-name";
-    title.textContent = card.name;
+    titleWrap.append(meta, nameEl);
+    head.append(titleWrap, createWaveSvg());
 
     const foot = document.createElement("div");
-    foot.className = "nfc-card-foot";
+    foot.className = "wallet-card-foot";
     const sum = document.createElement("span");
-    sum.className = "nfc-card-summary";
-    sum.textContent = card.summary || (card.uid ? "静态卡号贴纸" : "—");
+    sum.className = "wallet-card-summary";
+    sum.textContent = card.summary || (card.uid ? "静态 UID 卡片" : "—");
     foot.append(sum);
     if (card.uid) {
-      const uidSpan = document.createElement("span");
-      uidSpan.className = "nfc-card-uid";
-      uidSpan.textContent = card.uid;
-      foot.append(uidSpan);
+      const uidEl = document.createElement("span");
+      uidEl.className = "wallet-card-uid";
+      uidEl.textContent = card.uid;
+      foot.append(uidEl);
     }
 
-    btn.append(top, title, foot);
-    btn.addEventListener("click", () => openDetailSheet(card.id));
-    list.append(btn);
-  }
-
-  renderStage();
-}
-
-for (const fBtn of document.querySelectorAll(".filter-btn")) {
-  fBtn.addEventListener("click", () => {
-    currentFilter = fBtn.dataset.filter;
-    for (const b of document.querySelectorAll(".filter-btn")) {
-      b.classList.toggle("is-active", b === fBtn);
-    }
-    renderCards();
+    item.append(head, foot);
+    bindCardGestures(
+      item,
+      () => activateCardDirect(card),
+      () => openEditSheet(card.id)
+    );
+    stack.append(item);
   });
 }
 
+// Long-press on the active Hero Pass also opens Edit Sheet
+bindCardGestures(
+  el("active-stage"),
+  null,
+  () => {
+    const active = getActiveCard();
+    if (active) openEditSheet(active.id);
+  }
+);
+
 el("stage-stop").addEventListener("click", () => {
-  if (hwState.activeHceId) hwState.lastApduStatus = ""; bridge?.stopHceEmulation();
+  hwState.lastApduStatus = "";
+  if (hwState.activeHceId) bridge?.stopHceEmulation();
   if (hwState.activeRootUid) {
     setRootStatus("正在还原系统默认 UID…", false);
     bridge?.restoreRootUidAsync();
   }
 });
 
+el("stage-edit-btn").addEventListener("click", () => {
+  const active = getActiveCard();
+  if (active) openEditSheet(active.id);
+});
+
+el("stage-uid-btn").addEventListener("click", () => {
+  const active = getActiveCard();
+  if (!active || !active.uid) return;
+  if (active.id === hwState.activeRootCardId) {
+    setRootStatus("正在还原系统默认 UID…", false);
+    bridge?.restoreRootUidAsync();
+  } else {
+    setRootStatus(`正在写入静态 UID ${active.uid}…`, false);
+    bridge?.applyRootUidAsync(active.id, active.uid, active.sak || "");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6. Scan & Add Form (Keep ReaderMode Active While Scanning — Zero App Jump)
+// ---------------------------------------------------------------------------
 function updateScanUi() {
   const on = Boolean(hwState.scanMode);
   const toggleBtn = el("scan-toggle");
   const radar = el("radar-box");
-  toggleBtn.textContent = on ? "停止扫卡" : "开始扫卡";
+  toggleBtn.textContent = on ? "感应中" : "开启扫卡";
   toggleBtn.classList.toggle("is-scanning", on);
   radar.classList.toggle("is-scanning", on);
-  el("radar-title").textContent = on ? "感应中 · 请贴近贴纸" : "等待贴近 NFC 贴纸";
+  el("radar-title").textContent = on ? "请直接贴近 NFC 贴纸" : "扫卡已暂停";
   el("radar-sub").textContent = on
-    ? "将实体 NFC 贴纸贴在手机背面顶部感应区，读取后自动填入下方"
-    : "点右上角「开始扫卡」，支持自动读取网址、文本、Wi-Fi 及卡号 UID";
+    ? "已拦截系统跳转，贴近手机背面即可安静读取"
+    : "点击右上角「开启扫卡」恢复贴纸感应";
 }
 
 el("scan-toggle").addEventListener("click", () => {
@@ -287,10 +408,10 @@ for (const btn of document.querySelectorAll(".kind-btn")) {
   });
 }
 
-for (const sw of document.querySelectorAll(".swatch")) {
+for (const sw of document.querySelectorAll("#create-swatches .swatch")) {
   sw.addEventListener("click", () => {
     selectedSwatch = sw.dataset.themeCard;
-    for (const s of document.querySelectorAll(".swatch")) {
+    for (const s of document.querySelectorAll("#create-swatches .swatch")) {
       s.classList.toggle("is-selected", s === sw);
     }
   });
@@ -305,45 +426,59 @@ function setFormStatus(msg, error = false) {
 el("card-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const name = el("card-name").value.trim();
-  if (!name) {
-    setFormStatus("请输入贴纸名称", true);
-    return;
-  }
+  if (!name) { setFormStatus("请输入名称", true); return; }
 
-  let uid = el("input-uid").value.trim().toUpperCase();
-  if (uid) {
-    const clean = uid.replace(/[^0-9A-F]/g, "");
-    if (![8, 14, 20].includes(clean.length)) {
-      setFormStatus("UID 须为 4 字节（8 位）或 7 字节（14 位）十六进制", true);
-      return;
-    }
-    uid = clean.match(/.{2}/g).join(":");
-  }
+  const uidRes = normalizeUidInput(el("input-uid").value);
+  if (!uidRes.ok) { setFormStatus(uidRes.error, true); return; }
+  const uid = uidRes.uid;
 
   let ndefBase64 = "";
   let kind = currentKind;
   let summary = "";
+  let payloadText = "";
+  let wifiPass = "";
 
   if (scannedData?.hasNdef) {
     ndefBase64 = scannedData.ndefBase64;
     kind = scannedData.kind || "raw";
     summary = scannedData.summary || "已克隆 NDEF 数据";
+    payloadText = scannedData.payloadText || "";
+    // If user edited the auto-filled URL or text field after scanning, re-encode it
+    if (kind === "url") {
+      const editedUrl = el("input-url").value.trim();
+      if (editedUrl && editedUrl !== payloadText) {
+        ndefBase64 = bridge?.encodeNdef("url", editedUrl, "") || ndefBase64;
+        summary = editedUrl;
+        payloadText = editedUrl;
+      }
+    } else if (kind === "text") {
+      const editedText = el("input-text").value.trim();
+      if (editedText && editedText !== payloadText) {
+        ndefBase64 = bridge?.encodeNdef("text", editedText, "") || ndefBase64;
+        summary = editedText;
+        payloadText = editedText;
+      }
+    }
   } else if (currentKind === "url") {
     const url = el("input-url").value.trim();
     if (!url) { setFormStatus("请输入链接地址", true); return; }
     ndefBase64 = bridge?.encodeNdef("url", url, "") || "";
     summary = url;
+    payloadText = url;
   } else if (currentKind === "text") {
     const text = el("input-text").value.trim();
     if (!text) { setFormStatus("请输入文本内容", true); return; }
     ndefBase64 = bridge?.encodeNdef("text", text, "") || "";
     summary = text;
+    payloadText = text;
   } else if (currentKind === "wifi") {
     const ssid = el("input-ssid").value.trim();
     const pass = el("input-pass").value;
     if (!ssid) { setFormStatus("请输入 Wi-Fi 名称", true); return; }
     ndefBase64 = bridge?.encodeNdef("wifi", ssid, pass) || "";
     summary = `Wi-Fi · ${ssid}`;
+    payloadText = ssid;
+    wifiPass = pass;
   } else {
     if (!uid) { setFormStatus("纯 UID 模式请先扫卡或输入卡号", true); return; }
     summary = `静态卡号 · ${uid}`;
@@ -354,6 +489,8 @@ el("card-form").addEventListener("submit", (e) => {
     name,
     kind,
     summary,
+    payloadText,
+    wifiPass,
     ndefBase64,
     uid,
     sak: scannedData?.sak || "",
@@ -364,7 +501,7 @@ el("card-form").addEventListener("submit", (e) => {
 
   cards.unshift(card);
   saveCards();
-  renderCards();
+  renderWallet();
 
   el("card-name").value = "";
   el("input-url").value = "";
@@ -374,87 +511,190 @@ el("card-form").addEventListener("submit", (e) => {
   el("input-uid").value = "";
   scannedData = null;
   el("scan-preview").hidden = true;
-  if (hwState.scanMode) bridge?.setScanMode(false);
-  setFormStatus("已保存到卡包", false);
+  setFormStatus("", false);
   selectTab("cards");
 });
 
-function openDetailSheet(cardId) {
+// ---------------------------------------------------------------------------
+// 7. Edit Existing Card Bottom Sheet (Long-Press)
+// ---------------------------------------------------------------------------
+function setEditStatus(msg, error = false) {
+  const node = el("edit-status");
+  node.textContent = msg;
+  node.dataset.error = String(error);
+}
+
+function setEditSwatch(theme) {
+  editSwatch = theme || "obsidian";
+  for (const s of document.querySelectorAll("#edit-swatches .swatch")) {
+    s.classList.toggle("is-selected", s.dataset.themeCard === editSwatch);
+  }
+}
+
+for (const sw of document.querySelectorAll("#edit-swatches .swatch")) {
+  sw.addEventListener("click", () => setEditSwatch(sw.dataset.themeCard));
+}
+
+function openEditSheet(cardId) {
   const card = cards.find((c) => c.id === cardId);
   if (!card) return;
-  detailCardId = cardId;
+  editingCardId = cardId;
+  setEditStatus("", false);
 
-  el("detail-badge").textContent = kindLabel(card.kind);
-  el("detail-name").textContent = card.name;
-  el("detail-summary").textContent = card.summary || "—";
-  el("detail-uid").textContent = card.uid || "无";
-  el("detail-tech").textContent = [card.techs, card.sak ? `SAK ${card.sak}` : ""].filter(Boolean).join(" · ") || "—";
+  el("edit-kind-badge").textContent = kindLabel(card.kind);
+  el("edit-name").value = card.name || "";
+  el("edit-uid").value = card.uid || "";
+  setEditSwatch(card.theme || "obsidian");
 
-  const hceBtn = el("btn-sim-hce");
-  hceBtn.disabled = !card.ndefBase64;
-  hceBtn.textContent = card.id === hwState.activeHceId
-    ? "停止内容模拟（HCE）"
-    : (card.ndefBase64 ? "模拟内容（HCE · 免 Root）" : "无 NDEF 内容（仅 UID 卡）");
+  el("edit-group-url").hidden = card.kind !== "url";
+  el("edit-group-text").hidden = card.kind !== "text";
+  el("edit-group-wifi").hidden = card.kind !== "wifi";
+  el("edit-group-raw").hidden = card.kind !== "raw";
 
-  const uidBtn = el("btn-sim-uid");
-  uidBtn.disabled = !card.uid;
-  uidBtn.textContent = card.id === hwState.activeRootCardId
-    ? "当前 UID 已生效（点击还原）"
-    : (card.uid ? `模拟卡号 ${card.uid}（Root）` : "未记录 UID");
-
-  el("detail-backdrop").hidden = false;
-  el("detail-sheet").hidden = false;
-}
-
-function closeDetailSheet() {
-  detailCardId = null;
-  el("detail-backdrop").hidden = true;
-  el("detail-sheet").hidden = true;
-}
-
-el("detail-backdrop").addEventListener("click", closeDetailSheet);
-el("detail-close").addEventListener("click", closeDetailSheet);
-
-el("btn-sim-hce").addEventListener("click", () => {
-  const card = cards.find((c) => c.id === detailCardId);
-  if (!card) return;
-  if (card.id === hwState.activeHceId) {
-    hwState.lastApduStatus = ""; bridge?.stopHceEmulation();
-  } else {
-    hwState.lastApduStatus = ""; bridge?.activateHceCard(card.id, card.ndefBase64);
+  if (card.kind === "url") {
+    el("edit-url").value = card.payloadText || card.summary || "";
+  } else if (card.kind === "text") {
+    el("edit-text").value = card.payloadText || card.summary || "";
+  } else if (card.kind === "wifi") {
+    el("edit-ssid").value = card.payloadText || (card.summary || "").replace(/^Wi-Fi\s*·\s*/, "");
+    el("edit-pass").value = card.wifiPass || "";
+  } else if (card.kind === "raw") {
+    el("edit-raw-summary").textContent = card.summary || "已保存的原始 NDEF 字节数据";
   }
-  closeDetailSheet();
+
+  const uidBtn = el("edit-sim-uid");
+  if (card.uid) {
+    uidBtn.hidden = false;
+    uidBtn.textContent = card.id === hwState.activeRootCardId
+      ? "当前 UID 已生效（点此还原）"
+      : `Root 模拟卡号 ${card.uid}`;
+  } else {
+    uidBtn.hidden = true;
+  }
+
+  el("edit-backdrop").hidden = false;
+  el("edit-sheet").hidden = false;
+}
+
+function closeEditSheet() {
+  editingCardId = null;
+  el("edit-backdrop").hidden = true;
+  el("edit-sheet").hidden = true;
+}
+
+el("edit-backdrop").addEventListener("click", closeEditSheet);
+el("edit-close").addEventListener("click", closeEditSheet);
+
+el("edit-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const card = cards.find((c) => c.id === editingCardId);
+  if (!card) return;
+
+  const newName = el("edit-name").value.trim();
+  if (!newName) { setEditStatus("请输入卡片名称", true); return; }
+
+  const uidRes = normalizeUidInput(el("edit-uid").value);
+  if (!uidRes.ok) { setEditStatus(uidRes.error, true); return; }
+
+  let newNdef = card.ndefBase64 || "";
+  let newSummary = card.summary || "";
+  let newPayload = card.payloadText || "";
+  let newWifiPass = card.wifiPass || "";
+
+  if (card.kind === "url") {
+    const url = el("edit-url").value.trim();
+    if (!url) { setEditStatus("链接不能为空", true); return; }
+    if (url !== (card.payloadText || card.summary)) {
+      newNdef = bridge?.encodeNdef("url", url, "") || newNdef;
+    }
+    newSummary = url;
+    newPayload = url;
+  } else if (card.kind === "text") {
+    const text = el("edit-text").value.trim();
+    if (!text) { setEditStatus("文本不能为空", true); return; }
+    if (text !== (card.payloadText || card.summary)) {
+      newNdef = bridge?.encodeNdef("text", text, "") || newNdef;
+    }
+    newSummary = text;
+    newPayload = text;
+  } else if (card.kind === "wifi") {
+    const ssid = el("edit-ssid").value.trim();
+    const pass = el("edit-pass").value;
+    if (!ssid) { setEditStatus("Wi-Fi 名称不能为空", true); return; }
+    newNdef = bridge?.encodeNdef("wifi", ssid, pass) || newNdef;
+    newSummary = `Wi-Fi · ${ssid}`;
+    newPayload = ssid;
+    newWifiPass = pass;
+  } else if (card.kind === "uid") {
+    if (!uidRes.uid) { setEditStatus("纯 UID 卡需要保留卡号", true); return; }
+    newSummary = `静态卡号 · ${uidRes.uid}`;
+  }
+
+  card.name = newName;
+  card.uid = uidRes.uid;
+  card.theme = editSwatch;
+  card.ndefBase64 = newNdef;
+  card.summary = newSummary;
+  card.payloadText = newPayload;
+  card.wifiPass = newWifiPass;
+
+  saveCards();
+  // If this card is currently active in HCE, refresh live HCE payload immediately
+  if (card.id === hwState.activeHceId && card.ndefBase64) {
+    bridge?.activateHceCard(card.id, card.ndefBase64);
+  }
+  renderWallet();
+  closeEditSheet();
 });
 
-el("btn-sim-uid").addEventListener("click", () => {
-  const card = cards.find((c) => c.id === detailCardId);
+el("edit-sim-uid").addEventListener("click", () => {
+  const card = cards.find((c) => c.id === editingCardId);
   if (!card || !card.uid) return;
   if (card.id === hwState.activeRootCardId) {
     setRootStatus("正在还原系统默认 UID…", false);
     bridge?.restoreRootUidAsync();
   } else {
-    setRootStatus(`正在通过 Root 写入 UID ${card.uid} 并重启 NFC…`, false);
+    setRootStatus(`正在写入静态 UID ${card.uid}…`, false);
     bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
   }
-  closeDetailSheet();
+  closeEditSheet();
 });
 
-el("btn-copy-uid").addEventListener("click", () => {
-  const card = cards.find((c) => c.id === detailCardId);
+el("edit-copy").addEventListener("click", () => {
+  const card = cards.find((c) => c.id === editingCardId);
   if (!card) return;
   const text = [card.name, card.summary, card.uid ? `UID: ${card.uid}` : ""].filter(Boolean).join(" | ");
   bridge?.copyText(text);
-  closeDetailSheet();
+  closeEditSheet();
 });
 
-el("btn-delete-card").addEventListener("click", () => {
-  if (!detailCardId) return;
-  if (detailCardId === hwState.activeHceId) hwState.lastApduStatus = ""; bridge?.stopHceEmulation();
-  cards = cards.filter((c) => c.id !== detailCardId);
+el("edit-delete").addEventListener("click", () => {
+  if (!editingCardId) return;
+  if (editingCardId === hwState.activeHceId) {
+    hwState.lastApduStatus = "";
+    bridge?.stopHceEmulation();
+  }
+  cards = cards.filter((c) => c.id !== editingCardId);
   saveCards();
-  renderCards();
-  closeDetailSheet();
+  renderWallet();
+  closeEditSheet();
 });
+
+// ---------------------------------------------------------------------------
+// 8. Topbar Root Sheet (Sole Entry for Root Detection & UID Engine)
+// ---------------------------------------------------------------------------
+function setRootSheetOpen(open) {
+  el("root-backdrop").hidden = !open;
+  el("root-sheet").hidden = !open;
+  el("root-pill").setAttribute("aria-expanded", String(open));
+  if (open) bridge?.probeRootAsync();
+}
+
+el("root-pill").addEventListener("click", () => {
+  setRootSheetOpen(el("root-sheet").hidden);
+});
+el("root-backdrop").addEventListener("click", () => setRootSheetOpen(false));
+el("root-close").addEventListener("click", () => setRootSheetOpen(false));
 
 function setRootStatus(msg, error = false) {
   const node = el("root-status");
@@ -482,6 +722,9 @@ el("restore-uid").addEventListener("click", () => {
 
 el("open-nfc-settings").addEventListener("click", () => bridge?.openNfcSettings());
 
+// ---------------------------------------------------------------------------
+// 9. Native Hardware Callbacks
+// ---------------------------------------------------------------------------
 window.__vaultEvents = {
   onHardwareStatus(state) {
     hwState = { ...hwState, ...state };
@@ -492,10 +735,12 @@ window.__vaultEvents = {
     if (hwState.deviceModel) el("dev-model").textContent = hwState.deviceModel;
     el("root-active-uid").textContent = hwState.activeRootUid || "系统默认";
     updateScanUi();
-    renderCards();
+    renderWallet();
   },
 
   onTagScanned(info) {
+    // Deliberately DO NOT turn off scanMode here! Keeping ReaderMode active while
+    // the sticker is still near the phone prevents Android from dispatching it to Alipay.
     scannedData = info;
     el("scan-preview").hidden = false;
     el("scan-uid").textContent = info.uid || "未读取";
@@ -516,14 +761,13 @@ window.__vaultEvents = {
         ? (info.kind === "wifi" ? (info.payloadText || "Wi-Fi 贴纸") : "NFC 贴纸")
         : `门禁卡 ${info.uid ? info.uid.slice(-5) : ""}`.trim();
     }
-    setFormStatus("已读取贴纸数据，确认名称后点击「保存到卡包」", false);
-    bridge?.setScanMode(false);
+    setFormStatus("已静默读取贴纸，核对名称后点击「保存到卡包」", false);
   },
 
   onApduStatus(info) {
     if (info?.message) {
       hwState.lastApduStatus = info.message;
-      renderStage();
+      renderWallet();
     }
   },
 
@@ -569,5 +813,5 @@ window.__vaultEvents = {
 };
 
 loadCards();
-renderCards();
+renderWallet();
 bridge?.probeRootAsync();

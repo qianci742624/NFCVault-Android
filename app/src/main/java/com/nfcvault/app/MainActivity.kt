@@ -1,6 +1,7 @@
 package com.nfcvault.app
 
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -44,15 +45,24 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
     private lateinit var rootEngine: RootUidEngine
     private var nfcAdapter: NfcAdapter? = null
     private var cardEmulation: CardEmulation? = null
+    private var foregroundPendingIntent: PendingIntent? = null
 
     private var currentThemeMode: String = "auto"
     @Volatile
     private var scanModeActive: Boolean = false
+    @Volatile
+    private var listenOnlyActive: Boolean = false
+    @Volatile
+    private var lastScannedUid: String = ""
+    @Volatile
+    private var lastScannedAtMs: Long = 0L
+
     private val bgExecutor = Executors.newSingleThreadExecutor()
 
     companion object {
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val ENTRY_URL = "https://$ASSET_HOST/assets/web/index.html"
+        private const val TAG_DEBOUNCE_MS = 1800L
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -64,6 +74,14 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         rootEngine = RootUidEngine(applicationContext, store)
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
         cardEmulation = nfcAdapter?.let { CardEmulation.getInstance(it) }
+
+        val nfcIntent = Intent(this, javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        foregroundPendingIntent = PendingIntent.getActivity(this, 0, nfcIntent, piFlags)
 
         val root = FrameLayout(this)
         webView = WebView(this).apply {
@@ -116,6 +134,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         NdefHceService.onTapCompleted = null
         NdefHceService.onApduStatus = null
         disableReaderModeInternal()
+        disableForegroundDispatchInternal()
         resetDiscoveryTechSafe()
         try {
             cardEmulation?.unsetPreferredService(this)
@@ -123,16 +142,41 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Consume any stray NFC tag intent while app is in foreground so Android NEVER
+        // launches Alipay / browser or other apps when a sticker touches the phone.
+        val tag: Tag? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG, Tag::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG)
+        }
+        if (tag != null && scanModeActive) {
+            handleDiscoveredTag(tag)
+        }
+    }
+
     override fun onTagDiscovered(tag: Tag?) {
         if (tag == null) return
+        handleDiscoveredTag(tag)
+    }
+
+    private fun handleDiscoveredTag(tag: Tag) {
+        val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
+        val now = System.currentTimeMillis()
+        if (uidHex.isNotEmpty() && uidHex == lastScannedUid && (now - lastScannedAtMs) < TAG_DEBOUNCE_MS) {
+            return
+        }
+        lastScannedUid = uidHex
+        lastScannedAtMs = now
+
         val inspected = NdefCodec.inspectTag(tag)
         runOnUiThread {
             hapticTick()
             dispatchEvent("onTagScanned", inspected.toString())
         }
     }
-
-    private var listenOnlyActive: Boolean = false
 
     private fun resetDiscoveryTechSafe() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
@@ -144,11 +188,30 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         listenOnlyActive = false
     }
 
+    private fun enableForegroundDispatchInternal() {
+        val adapter = nfcAdapter ?: return
+        val pi = foregroundPendingIntent ?: return
+        try {
+            adapter.enableForegroundDispatch(this, pi, null, null)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun disableForegroundDispatchInternal() {
+        try {
+            nfcAdapter?.disableForegroundDispatch(this)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun syncNfcRouting() {
         val adapter = nfcAdapter ?: return
         if (!adapter.isEnabled) return
 
         if (scanModeActive) {
+            // Scan mode: ReaderMode exclusively captures all tags and keeps holding them
+            // so the system NEVER dispatches the sticker to Alipay or external apps.
+            disableForegroundDispatchInternal()
             resetDiscoveryTechSafe()
             try {
                 cardEmulation?.unsetPreferredService(this)
@@ -159,20 +222,25 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                 NfcAdapter.FLAG_READER_NFC_F or
                 NfcAdapter.FLAG_READER_NFC_V or
                 NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+            val extras = Bundle().apply {
+                putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 1500)
+            }
             try {
-                adapter.enableReaderMode(this, this, flags, null)
+                adapter.enableReaderMode(this, this, flags, extras)
             } catch (_: Exception) {
             }
         } else {
             disableReaderModeInternal()
+            // Keep ForegroundDispatch active as a safety net so stray sticker touches
+            // on the Wallet screen are swallowed instead of launching external apps.
+            enableForegroundDispatchInternal()
+
             if (store.getActiveHceCardId().isNotEmpty()) {
                 try {
                     val component = ComponentName(this, NdefHceService::class.java)
                     cardEmulation?.setPreferredService(this, component)
                 } catch (_: Exception) {
                 }
-                // On Android 15+ (API 35+), disable local reader polling while emulating HCE
-                // so phone-to-phone taps don't suffer RF polling collision!
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                     try {
                         adapter.setDiscoveryTechnology(
@@ -224,15 +292,16 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         webView.post { webView.evaluateJavascript(js, null) }
     }
 
-    private fun hapticTick() {
+    private fun hapticTick(heavy: Boolean = false) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-                vm.defaultVibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
+                val effectId = if (heavy) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_CLICK
+                vm.defaultVibrator.vibrate(VibrationEffect.createPredefined(effectId))
             } else {
                 @Suppress("DEPRECATION")
                 val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-                v.vibrate(VibrationEffect.createOneShot(24, VibrationEffect.DEFAULT_AMPLITUDE))
+                v.vibrate(VibrationEffect.createOneShot(if (heavy) 36 else 22, VibrationEffect.DEFAULT_AMPLITUDE))
             }
         } catch (_: Exception) {
         }
@@ -334,6 +403,11 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         }
 
         @JavascriptInterface
+        fun triggerHaptic(heavy: Boolean) {
+            runOnUiThread { hapticTick(heavy) }
+        }
+
+        @JavascriptInterface
         fun getCardsJson(): String = store.getCardsJson()
 
         @JavascriptInterface
@@ -356,6 +430,10 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
         @JavascriptInterface
         fun setScanMode(enabled: Boolean) {
+            if (scanModeActive != enabled) {
+                lastScannedUid = ""
+                lastScannedAtMs = 0L
+            }
             scanModeActive = enabled
             runOnUiThread {
                 syncNfcRouting()
@@ -369,7 +447,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             store.setActiveHceCard(cardId, ndefBase64)
             scanModeActive = false
             runOnUiThread {
-                hapticTick()
+                hapticTick(false)
                 syncNfcRouting()
                 pushHardwareStatus()
             }
@@ -398,7 +476,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             bgExecutor.execute {
                 val result = rootEngine.applyStaticUid(cardId, uid, sak)
                 runOnUiThread {
-                    if (result.optBoolean("ok")) hapticTick()
+                    if (result.optBoolean("ok")) hapticTick(false)
                     pushHardwareStatus()
                 }
                 dispatchEvent("onRootAction", result.toString())
