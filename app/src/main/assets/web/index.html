@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#080809" media="(prefers-color-scheme: dark)">
+  <title>NFC 卡包</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <nav class="topbar" aria-label="顶部导航">
+    <div class="topbar-inner">
+      <div class="brand-cluster">
+        <span class="nav-brand">NFC 卡包</span>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <div class="status-chip" id="nfc-chip">
+          <span class="status-dot" id="nfc-dot" aria-hidden="true"></span>
+          <span id="nfc-label">NFC 就绪</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="root-pill" class="nav-pill" type="button">
+          <span class="pill-dot" id="root-dot" aria-hidden="true"></span>
+          <span id="root-pill-text">Root</span>
+        </button>
+
+        <div class="theme-segment" role="radiogroup" aria-label="外观主题">
+          <button type="button" class="theme-btn" data-theme-value="auto" aria-pressed="true" aria-label="跟随系统">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="7.5"></circle>
+              <path d="M12 4.5a7.5 7.5 0 0 1 0 15z" fill="currentColor" stroke="none"></path>
+            </svg>
+          </button>
+          <button type="button" class="theme-btn" data-theme-value="light" aria-pressed="false" aria-label="浅色">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 3v1.8M12 19.2V21M5.6 5.6l1.3 1.3M17.1 17.1l1.3 1.3M3 12h1.8M19.2 12H21M5.6 18.4l1.3-1.3M17.1 6.9l1.3-1.3"></path>
+            </svg>
+          </button>
+          <button type="button" class="theme-btn" data-theme-value="dark" aria-pressed="false" aria-label="深色">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19.8 14.2A8 8 0 0 1 9.8 4.2a8 8 0 1 0 10 10Z"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </nav>
+
+  <main class="shell">
+    <header class="masthead">
+      <div class="header-line">
+        <h1>NFC 卡包</h1>
+        <span class="meta-tag" id="card-count">0 张贴纸</span>
+      </div>
+      <p class="subtitle">HCE 内容模拟 · Root 静态 UID</p>
+    </header>
+
+    <div class="workspace">
+      <div class="pane pane-primary tab-panel is-active" data-panel="cards">
+        <section id="active-stage" class="stage-card" hidden>
+          <div class="stage-top">
+            <div class="pulse-badge">
+              <span class="pulse-ring" aria-hidden="true"></span>
+              <span id="stage-mode-label">正在模拟</span>
+            </div>
+            <button id="stage-stop" type="button" class="mini-action">停止</button>
+          </div>
+          <div class="stage-body">
+            <h2 id="stage-title">—</h2>
+            <p id="stage-sub" class="stage-sub">—</p>
+          </div>
+          <div class="stage-foot">
+            <span id="stage-hint">将手机背面贴近读卡器或另一部手机</span>
+            <span id="stage-tap-badge" class="tap-toast" hidden>已触发</span>
+          </div>
+        </section>
+
+        <section id="nfc-off-banner" class="notice-card" hidden>
+          <div>
+            <strong>NFC 未开启</strong>
+            <p class="micro-note">开启系统 NFC 后即可录入或模拟贴纸</p>
+          </div>
+          <button id="open-nfc-settings" type="button" class="mini-action">去开启</button>
+        </section>
+
+        <section class="surface">
+          <div class="section-head">
+            <h2>贴纸库</h2>
+            <div class="filter-pills" role="tablist" aria-label="类型筛选">
+              <button type="button" class="filter-btn is-active" data-filter="all">全部</button>
+              <button type="button" class="filter-btn" data-filter="ndef">内容</button>
+              <button type="button" class="filter-btn" data-filter="uid">UID</button>
+            </div>
+          </div>
+
+          <div id="card-list" class="card-grid"></div>
+
+          <div id="empty-state" class="empty-state" hidden>
+            <p class="empty-title">还没有保存贴纸</p>
+            <p class="micro-note">点下方「录入」贴近实体 NFC 贴纸，或手动新建</p>
+            <button id="empty-go-scan" type="button" class="btn-soft compact-btn">去录入第一张</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="pane pane-secondary">
+        <div class="landscape-segment" role="tablist" aria-label="右侧切换">
+          <button type="button" class="seg-btn is-active" data-split-tab="add" role="tab" aria-selected="true">录入</button>
+          <button type="button" class="seg-btn" data-split-tab="root" role="tab" aria-selected="false">Root</button>
+        </div>
+
+        <div class="secondary-grid">
+          <section class="surface tab-panel is-split-active" data-panel="add">
+            <div class="section-head">
+              <h2>录入贴纸</h2>
+              <button id="scan-toggle" type="button" class="mini-action accent-action">开始扫卡</button>
+            </div>
+
+            <div id="radar-box" class="radar-box">
+              <div class="radar-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M6.5 9.5a7.5 7.5 0 0 1 0 5"></path>
+                  <path d="M10.5 7a11 11 0 0 1 0 10"></path>
+                  <path d="M14.5 4.5a14.5 14.5 0 0 1 0 15"></path>
+                </svg>
+              </div>
+              <div class="radar-text">
+                <strong id="radar-title">等待贴近 NFC 贴纸</strong>
+                <p id="radar-sub" class="micro-note">点右上角「开始扫卡」，将实体贴纸贴在手机背面 NFC 感应区</p>
+              </div>
+            </div>
+
+            <div id="scan-preview" class="scan-preview" hidden>
+              <div class="preview-row">
+                <span>UID</span>
+                <code id="scan-uid">—</code>
+              </div>
+              <div class="preview-row">
+                <span>协议 / SAK</span>
+                <code id="scan-tech">—</code>
+              </div>
+              <div class="preview-row">
+                <span>内容</span>
+                <span id="scan-content">—</span>
+              </div>
+            </div>
+
+            <div class="divider-line"></div>
+
+            <div class="kind-tabs" role="tablist" aria-label="贴纸类型">
+              <button type="button" class="kind-btn is-active" data-kind="url">网址</button>
+              <button type="button" class="kind-btn" data-kind="text">文本</button>
+              <button type="button" class="kind-btn" data-kind="wifi">Wi-Fi</button>
+              <button type="button" class="kind-btn" data-kind="uid">纯 UID</button>
+            </div>
+
+            <form id="card-form" class="clean-form">
+              <div class="field-group">
+                <label for="card-name">名称</label>
+                <input id="card-name" placeholder="例如：家门禁 / 小红书碰一碰 / 客厅 Wi-Fi" maxlength="32" required>
+              </div>
+
+              <div id="group-url" class="field-group">
+                <label for="input-url">链接地址</label>
+                <input id="input-url" placeholder="https://example.com" spellcheck="false" autocomplete="off" autocapitalize="none">
+              </div>
+
+              <div id="group-text" class="field-group" hidden>
+                <label for="input-text">文本内容</label>
+                <input id="input-text" placeholder="输入触发后展示的文本" maxlength="240">
+              </div>
+
+              <div id="group-wifi" class="field-group" hidden>
+                <label for="input-ssid">Wi-Fi 名称（SSID）</label>
+                <input id="input-ssid" placeholder="路由器名称" autocomplete="off">
+                <label for="input-pass" class="sub-label">密码（开放网络留空）</label>
+                <input id="input-pass" placeholder="Wi-Fi 密码" autocomplete="off">
+              </div>
+
+              <div class="field-group">
+                <label for="input-uid">卡号 UID（可选 · Root 模拟用）</label>
+                <input id="input-uid" placeholder="如 04:A1:B2:C3（扫卡自动填入）" spellcheck="false" autocomplete="off" autocapitalize="characters">
+              </div>
+
+              <div class="field-group">
+                <label>卡面色调</label>
+                <div class="swatch-row" id="swatch-row">
+                  <button type="button" class="swatch is-selected" data-theme-card="obsidian" aria-label="曜石黑"></button>
+                  <button type="button" class="swatch" data-theme-card="sage" aria-label="鼠尾草绿"></button>
+                  <button type="button" class="swatch" data-theme-card="sand" aria-label="暖沙金"></button>
+                  <button type="button" class="swatch" data-theme-card="glacier" aria-label="冰川蓝"></button>
+                  <button type="button" class="swatch" data-theme-card="clay" aria-label="陶土棕"></button>
+                </div>
+              </div>
+
+              <button id="save-card" type="submit" class="btn-primary">保存到卡包</button>
+            </form>
+            <p id="form-status" class="status-line" role="status" aria-live="polite"></p>
+          </section>
+
+          <section class="surface tab-panel" data-panel="root">
+            <div class="section-head">
+              <h2>Root UID 引擎</h2>
+              <button id="root-refresh" type="button" class="mini-action">检测</button>
+            </div>
+
+            <div class="kv-list">
+              <div class="kv-row">
+                <span>设备</span>
+                <strong id="dev-model">—</strong>
+              </div>
+              <div class="kv-row">
+                <span>Root 权限</span>
+                <strong id="root-state">检测中…</strong>
+              </div>
+              <div class="kv-row">
+                <span>当前 UID 覆盖</span>
+                <code id="root-active-uid">系统默认</code>
+              </div>
+            </div>
+
+            <div class="field-group root-select-group">
+              <label for="conf-select">NXP 配置文件（无痕 mount --bind）</label>
+              <select id="conf-select">
+                <option value="">自动检测中…</option>
+              </select>
+            </div>
+
+            <label class="switch-row">
+              <div>
+                <span>同步写入 SAK</span>
+                <p class="micro-note">刷部分 MIFARE 门禁读卡器时开启</p>
+              </div>
+              <input id="sync-sak" type="checkbox">
+            </label>
+
+            <div class="root-actions">
+              <button id="restore-uid" type="button" class="btn-ghost">还原系统默认 UID</button>
+            </div>
+
+            <p id="root-status" class="status-line" role="status" aria-live="polite"></p>
+
+            <details class="guide-disclosure">
+              <summary>
+                <span>HyperOS 使用提示与执行日志</span>
+                <span class="chevron" aria-hidden="true"></span>
+              </summary>
+              <div class="guide-body">
+                <p class="micro-note">1. 红米 / 小米 HyperOS 建议在系统设置 → 更多连接 → NFC 中切换默认钱包或关闭“双击电源键唤起小米钱包”，避免刷卡被系统抢占。</p>
+                <p class="micro-note">2. 本工具采用只读无痕挂载（mount --bind），不改写 /vendor 与 /odm 分区，点「还原」或重启手机即可彻底恢复。</p>
+                <pre id="root-log" class="log-box">等待检测…</pre>
+              </div>
+            </details>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div id="detail-backdrop" class="sheet-backdrop" hidden></div>
+  <aside id="detail-sheet" class="bottom-sheet" hidden aria-label="贴纸操作">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="detail-head">
+      <div>
+        <span id="detail-badge" class="micro-pill">—</span>
+        <h3 id="detail-name">—</h3>
+      </div>
+      <button id="detail-close" type="button" class="icon-close" aria-label="关闭">×</button>
+    </div>
+
+    <div class="kv-list compact-kv">
+      <div class="kv-row">
+        <span>内容</span>
+        <span id="detail-summary" class="wrap-text">—</span>
+      </div>
+      <div class="kv-row">
+        <span>卡号 UID</span>
+        <code id="detail-uid">—</code>
+      </div>
+      <div class="kv-row">
+        <span>协议 / SAK</span>
+        <code id="detail-tech">—</code>
+      </div>
+    </div>
+
+    <div class="detail-actions">
+      <button id="btn-sim-hce" type="button" class="btn-primary">模拟内容（HCE · 免 Root）</button>
+      <button id="btn-sim-uid" type="button" class="btn-soft">模拟卡号（Root 静态 UID）</button>
+      <div class="detail-row-2">
+        <button id="btn-copy-uid" type="button" class="btn-ghost">复制信息</button>
+        <button id="btn-delete-card" type="button" class="btn-danger">删除贴纸</button>
+      </div>
+    </div>
+  </aside>
+
+  <nav class="floating-dock" aria-label="主导航">
+    <button type="button" class="dock-btn is-active" data-tab="cards" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3.5" y="5.5" width="17" height="13" rx="3.5"></rect>
+        <path d="M3.5 10.5h17"></path>
+      </svg>
+      <span>卡包</span>
+    </button>
+    <button type="button" class="dock-btn" data-tab="add">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="8"></circle>
+        <path d="M12 8.5v7M8.5 12h7"></path>
+      </svg>
+      <span>录入</span>
+    </button>
+    <button type="button" class="dock-btn" data-tab="root">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3 19 6v6c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6l7-3Z"></path>
+      </svg>
+      <span>Root</span>
+    </button>
+  </nav>
+</body>
+</html>

@@ -1,0 +1,101 @@
+package com.nfcvault.app
+
+import android.content.Context
+import android.util.Base64
+import org.json.JSONArray
+import java.io.File
+
+class VaultStore(context: Context) {
+
+    private val prefs = context.getSharedPreferences("nfc_vault_prefs", Context.MODE_PRIVATE)
+    private val cardsFile = File(context.filesDir, "cards_v1.json")
+
+    @Synchronized
+    fun getCardsJson(): String {
+        if (!cardsFile.isFile) return "[]"
+        return try {
+            val text = cardsFile.readText(Charsets.UTF_8)
+            JSONArray(text)
+            text
+        } catch (_: Exception) {
+            "[]"
+        }
+    }
+
+    @Synchronized
+    fun saveCardsJson(json: String): Boolean {
+        return try {
+            val arr = JSONArray(json)
+            cardsFile.writeText(arr.toString(), Charsets.UTF_8)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getActiveHceCardId(): String = prefs.getString(KEY_ACTIVE_HCE_ID, "") ?: ""
+
+    fun setActiveHceCard(cardId: String, ndefBase64: String) {
+        prefs.edit()
+            .putString(KEY_ACTIVE_HCE_ID, cardId)
+            .putString(KEY_ACTIVE_HCE_NDEF, ndefBase64)
+            .apply()
+    }
+
+    fun clearActiveHce() {
+        prefs.edit()
+            .remove(KEY_ACTIVE_HCE_ID)
+            .remove(KEY_ACTIVE_HCE_NDEF)
+            .apply()
+    }
+
+    fun getActiveHceNdefBytes(): ByteArray? {
+        val b64 = prefs.getString(KEY_ACTIVE_HCE_NDEF, "") ?: ""
+        if (b64.isEmpty()) return null
+        return try {
+            Base64.decode(b64, Base64.DEFAULT)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun getActiveRootUid(): String = prefs.getString(KEY_ACTIVE_ROOT_UID, "") ?: ""
+    fun getActiveRootCardId(): String = prefs.getString(KEY_ACTIVE_ROOT_CARD_ID, "") ?: ""
+    fun getActiveRootTargetPath(): String = prefs.getString(KEY_ACTIVE_ROOT_PATH, "") ?: ""
+
+    fun setActiveRootState(cardId: String, uid: String, targetPath: String) {
+        prefs.edit()
+            .putString(KEY_ACTIVE_ROOT_CARD_ID, cardId)
+            .putString(KEY_ACTIVE_ROOT_UID, uid)
+            .putString(KEY_ACTIVE_ROOT_PATH, targetPath)
+            .apply()
+    }
+
+    fun clearActiveRootState() {
+        prefs.edit()
+            .remove(KEY_ACTIVE_ROOT_CARD_ID)
+            .remove(KEY_ACTIVE_ROOT_UID)
+            .remove(KEY_ACTIVE_ROOT_PATH)
+            .apply()
+    }
+
+    fun getPreferredConfigPath(): String = prefs.getString(KEY_PREFERRED_CONF, "") ?: ""
+    fun setPreferredConfigPath(path: String) {
+        prefs.edit().putString(KEY_PREFERRED_CONF, path.trim()).apply()
+    }
+
+    fun getSyncSakEnabled(): Boolean = prefs.getBoolean(KEY_SYNC_SAK, false)
+    fun setSyncSakEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SYNC_SAK, enabled).apply()
+    }
+
+    companion object {
+        private const val KEY_ACTIVE_HCE_ID = "active_hce_id"
+        private const val KEY_ACTIVE_HCE_NDEF = "active_hce_ndef"
+        private const val KEY_ACTIVE_ROOT_CARD_ID = "active_root_card_id"
+        private const val KEY_ACTIVE_ROOT_UID = "active_root_uid"
+        private const val KEY_ACTIVE_ROOT_PATH = "active_root_path"
+        private const val KEY_PREFERRED_CONF = "preferred_conf_path"
+        private const val KEY_SYNC_SAK = "sync_sak_enabled"
+    }
+}

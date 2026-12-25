@@ -1,0 +1,137 @@
+package com.nfcvault.app
+
+import android.nfc.cardemulation.HostApduService
+import android.os.Bundle
+
+/**
+ * Emulates an NFC Forum Type 4 Tag (AID D2760000850101) carrying the active NDEF payload.
+ */
+class NdefHceService : HostApduService() {
+
+    private var selectedFile: Int = FILE_NONE
+
+    override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
+        if (commandApdu == null || commandApdu.size < 4) return SW_WRONG_PARAMS
+
+        val store = VaultStore(applicationContext)
+        val ndefBytes = store.getActiveHceNdefBytes()
+        if (ndefBytes == null || ndefBytes.isEmpty()) {
+            return SW_FILE_NOT_FOUND
+        }
+
+        val cla = commandApdu[0].toInt() and 0xFF
+        val ins = commandApdu[1].toInt() and 0xFF
+        val p1 = commandApdu[2].toInt() and 0xFF
+        val p2 = commandApdu[3].toInt() and 0xFF
+
+        if (cla != 0x00) return SW_CLA_NOT_SUPPORTED
+
+        if (ins == 0xA4) {
+            val lc = if (commandApdu.size >= 5) (commandApdu[4].toInt() and 0xFF) else 0
+            if (commandApdu.size < 5 + lc) return SW_WRONG_PARAMS
+            val data = commandApdu.copyOfRange(5, 5 + lc)
+
+            if (p1 == 0x04 && data.contentEquals(NDEF_APP_AID)) {
+                selectedFile = FILE_NONE
+                return SW_OK
+            }
+
+            if (p1 == 0x00 && lc == 2) {
+                val fid = ((data[0].toInt() and 0xFF) shl 8) or (data[1].toInt() and 0xFF)
+                return when (fid) {
+                    0xE103 -> {
+                        selectedFile = FILE_CC
+                        SW_OK
+                    }
+                    0xE104 -> {
+                        selectedFile = FILE_NDEF
+                        SW_OK
+                    }
+                    else -> {
+                        selectedFile = FILE_NONE
+                        SW_FILE_NOT_FOUND
+                    }
+                }
+            }
+            return SW_FILE_NOT_FOUND
+        }
+
+        if (ins == 0xB0) {
+            val offset = (p1 shl 8) or p2
+            val rawLe = if (commandApdu.size >= 5) (commandApdu[4].toInt() and 0xFF) else 0
+            val le = if (rawLe == 0) 256 else rawLe
+
+            val fileBytes = when (selectedFile) {
+                FILE_CC -> CC_FILE
+                FILE_NDEF -> buildNdefFile(ndefBytes)
+                else -> return SW_FILE_NOT_FOUND
+            }
+
+            if (offset < 0 || offset >= fileBytes.size) {
+                return SW_WRONG_PARAMS
+            }
+
+            val toRead = minOf(le, fileBytes.size - offset)
+            val response = ByteArray(toRead + 2)
+            System.arraycopy(fileBytes, offset, response, 0, toRead)
+            response[toRead] = 0x90.toByte()
+            response[toRead + 1] = 0x00.toByte()
+
+            if (selectedFile == FILE_NDEF && offset + toRead >= fileBytes.size) {
+                onTapCompleted?.invoke()
+            }
+            return response
+        }
+
+        if (ins == 0xD6) {
+            return SW_SECURITY_NOT_SATISFIED
+        }
+
+        return SW_INS_NOT_SUPPORTED
+    }
+
+    override fun onDeactivated(reason: Int) {
+        selectedFile = FILE_NONE
+    }
+
+    private fun buildNdefFile(ndefBytes: ByteArray): ByteArray {
+        val len = minOf(ndefBytes.size, 0x7FFD)
+        val out = ByteArray(2 + len)
+        out[0] = ((len shr 8) and 0xFF).toByte()
+        out[1] = (len and 0xFF).toByte()
+        System.arraycopy(ndefBytes, 0, out, 2, len)
+        return out
+    }
+
+    companion object {
+        private const val FILE_NONE = 0
+        private const val FILE_CC = 1
+        private const val FILE_NDEF = 2
+
+        @Volatile
+        var onTapCompleted: (() -> Unit)? = null
+
+        private val NDEF_APP_AID = byteArrayOf(
+            0xD2.toByte(), 0x76, 0x00, 0x00, 0x85.toByte(), 0x01, 0x01
+        )
+
+        private val CC_FILE = byteArrayOf(
+            0x00, 0x0F,
+            0x20,
+            0x00, 0xFF.toByte(),
+            0x00, 0xFF.toByte(),
+            0x04, 0x06,
+            0xE1.toByte(), 0x04,
+            0x7F, 0xFF.toByte(),
+            0x00,
+            0xFF.toByte()
+        )
+
+        private val SW_OK = byteArrayOf(0x90.toByte(), 0x00)
+        private val SW_FILE_NOT_FOUND = byteArrayOf(0x6A, 0x82.toByte())
+        private val SW_WRONG_PARAMS = byteArrayOf(0x6B, 0x00)
+        private val SW_SECURITY_NOT_SATISFIED = byteArrayOf(0x69, 0x82.toByte())
+        private val SW_INS_NOT_SUPPORTED = byteArrayOf(0x6D, 0x00)
+        private val SW_CLA_NOT_SUPPORTED = byteArrayOf(0x6E, 0x00)
+    }
+}

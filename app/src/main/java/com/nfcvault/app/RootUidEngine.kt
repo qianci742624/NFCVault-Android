@@ -1,0 +1,344 @@
+package com.nfcvault.app
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+/**
+ * Root Static UID Engine tuned for Xiaomi / Redmi HyperOS (NXP SN110/SN220/PN557 controllers).
+ * Uses non-destructive `mount --bind` + SELinux context preservation so /vendor & /odm
+ * read-only partitions are never modified permanently; reboot or Restore cleanly reverts all state.
+ */
+class RootUidEngine(private val context: Context, private val store: VaultStore) {
+
+    data class ShellResult(val exitCode: Int, val stdout: String, val stderr: String)
+
+    private val backupDir = File(context.filesDir, "nfc_conf_backups").apply { mkdirs() }
+
+    private fun runSu(script: String, timeoutSec: Long = 15): ShellResult {
+        return try {
+            val process = ProcessBuilder("su", "-c", "sh")
+                .redirectErrorStream(false)
+                .start()
+            process.outputStream.bufferedWriter().use { writer ->
+                writer.write(script)
+                writer.write("\nexit\n")
+                writer.flush()
+            }
+            val outBuf = StringBuilder()
+            val errBuf = StringBuilder()
+            val tOut = Thread {
+                BufferedReader(InputStreamReader(process.inputStream)).useLines { lines ->
+                    lines.forEach { outBuf.append(it).append('\n') }
+                }
+            }
+            val tErr = Thread {
+                BufferedReader(InputStreamReader(process.errorStream)).useLines { lines ->
+                    lines.forEach { errBuf.append(it).append('\n') }
+                }
+            }
+            tOut.start()
+            tErr.start()
+            val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                return ShellResult(-1, outBuf.toString().trim(), "Root 命令执行超时")
+            }
+            tOut.join(1000)
+            tErr.join(1000)
+            ShellResult(process.exitValue(), outBuf.toString().trim(), errBuf.toString().trim())
+        } catch (e: Exception) {
+            ShellResult(-1, "", e.message ?: "无法调用 su")
+        }
+    }
+
+    fun probeEnvironment(): JSONObject {
+        val idRes = runSu("id", 5)
+        val hasRoot = idRes.exitCode == 0 && idRes.stdout.contains("uid=0")
+
+        val configs = JSONArray()
+        var recommended = ""
+        val logs = mutableListOf<String>()
+
+        if (hasRoot) {
+            logs.add("Root: ${idRes.stdout.lineSequence().firstOrNull() ?: "uid=0"}")
+            val skuRes = runSu("getprop ro.boot.product.hardware.sku; getprop ro.product.device; getprop ro.vendor.nfc.chip_type", 5)
+            if (skuRes.stdout.isNotEmpty()) {
+                logs.add("设备属性: ${skuRes.stdout.replace('\n', ' ')}")
+            }
+
+            val findCmd = """
+                for d in /odm/etc /vendor/etc /product/etc /system_ext/etc /system/etc; do
+                  [ -d "${'$'}d" ] && find "${'$'}d" -maxdepth 3 -type f -name "*libnfc*.conf" 2>/dev/null
+                done | sort -u
+            """.trimIndent()
+            val findRes = runSu(findCmd, 8)
+            val discovered = findRes.stdout.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+            val scored = mutableListOf<Pair<Int, String>>()
+            for (path in discovered) {
+                val checkRes = runSu("grep -q 'NXP_CORE_CONF' \"$path\" && echo YES || echo NO", 4)
+                val hasNxpCore = checkRes.stdout.contains("YES")
+                val entry = JSONObject().apply {
+                    put("path", path)
+                    put("hasNxpCore", hasNxpCore)
+                }
+                configs.put(entry)
+
+                var score = 0
+                if (hasNxpCore) score += 100
+                if (path.startsWith("/odm/etc/")) score += 40
+                else if (path.startsWith("/vendor/etc/")) score += 30
+                if (path.endsWith("libnfc-nxp.conf")) score += 20
+                else if (path.contains("nxp")) score += 10
+                scored.add(score to path)
+            }
+
+            recommended = scored.maxByOrNull { it.first }?.second ?: ""
+            logs.add("扫描到 ${discovered.size} 个 NFC 配置文件，推荐: ${recommended.ifEmpty { "未检测到 NXP_CORE_CONF" }}")
+        } else {
+            logs.add("未获取到 Root 权限（请在 Magisk / KernelSU / APatch 授权）")
+        }
+
+        val preferred = store.getPreferredConfigPath()
+        val effectiveTarget = if (preferred.isNotEmpty()) preferred else recommended
+
+        return JSONObject().apply {
+            put("hasRoot", hasRoot)
+            put("configs", configs)
+            put("recommendedPath", recommended)
+            put("selectedPath", effectiveTarget)
+            put("activeRootUid", store.getActiveRootUid())
+            put("activeRootCardId", store.getActiveRootCardId())
+            put("activeRootTarget", store.getActiveRootTargetPath())
+            put("syncSak", store.getSyncSakEnabled())
+            put("log", logs.joinToString("\n"))
+        }
+    }
+
+    fun applyStaticUid(cardId: String, uidInput: String, sakHex: String = ""): JSONObject {
+        val uidBytes = NdefCodec.parseHexUid(uidInput)
+            ?: return failJson("UID 格式无效，请输入 4 字节（8 位）或 7 字节（14 位）十六进制卡号。")
+
+        val uidFormatted = NdefCodec.bytesToHex(uidBytes, ":")
+        val env = probeEnvironment()
+        if (!env.optBoolean("hasRoot")) {
+            return failJson("未检测到 Root 权限，请在 Magisk / KernelSU / APatch 授予本应用 su 权限。")
+        }
+
+        val targetPath = env.optString("selectedPath")
+        if (targetPath.isEmpty()) {
+            return failJson("未在 /odm/etc 或 /vendor/etc 中找到包含 NXP_CORE_CONF 的 libnfc 配置文件。")
+        }
+
+        val logs = mutableListOf<String>()
+        logs.add("目标配置: $targetPath")
+        logs.add("准备写入 UID: $uidFormatted (${uidBytes.size} 字节)")
+
+        val prevMounted = store.getActiveRootTargetPath()
+        if (prevMounted.isNotEmpty()) {
+            runSu("umount -l \"$prevMounted\" 2>/dev/null; true", 6)
+        }
+
+        val backupFile = File(backupDir, safeName(targetPath) + ".orig")
+        val originalText: String = if (backupFile.isFile) {
+            logs.add("读取已保存的原始配置备份")
+            backupFile.readText(Charsets.UTF_8)
+        } else {
+            val catRes = runSu("cat \"$targetPath\"", 6)
+            if (catRes.exitCode != 0 || catRes.stdout.isEmpty()) {
+                return failJson("无法读取目标配置文件：$targetPath\n${catRes.stderr}")
+            }
+            backupFile.writeText(catRes.stdout, Charsets.UTF_8)
+            logs.add("已自动备份原始配置至私有目录")
+            catRes.stdout
+        }
+
+        val syncSak = store.getSyncSakEnabled()
+        val sakByte: Byte? = if (syncSak && sakHex.length == 2) {
+            sakHex.toIntOrNull(16)?.toByte()
+        } else null
+
+        val patchedText = patchNxpCoreConf(originalText, uidBytes, sakByte, logs)
+            ?: return failJson("配置文件中未解析到合法的 NXP_CORE_CONF 块，已中止写入。\n" + logs.joinToString("\n"))
+
+        val localStage = File(context.cacheDir, "patched_libnfc.conf")
+        localStage.writeText(patchedText, Charsets.UTF_8)
+
+        val mountScript = """
+            set -e
+            TARGET="$targetPath"
+            STAGE="${localStage.absolutePath}"
+            WORKDIR="/dev/.nfcvault"
+            OUT="${'$'}WORKDIR/libnfc-patched.conf"
+
+            svc nfc disable 2>/dev/null || true
+            umount -l "${'$'}TARGET" 2>/dev/null || true
+
+            mkdir -p "${'$'}WORKDIR"
+            chmod 0755 "${'$'}WORKDIR"
+            cp "${'$'}STAGE" "${'$'}OUT"
+            chmod 0644 "${'$'}OUT"
+            chown root:root "${'$'}OUT" 2>/dev/null || true
+
+            chcon --reference="${'$'}TARGET" "${'$'}OUT" 2>/dev/null || chcon u:object_r:vendor_configs_file:s0 "${'$'}OUT" 2>/dev/null || true
+            mount --bind "${'$'}OUT" "${'$'}TARGET"
+
+            pkill -f 'android\.hardware\.nfc' 2>/dev/null || true
+            pkill -f 'vendor\.nxp\.hardware\.nfc' 2>/dev/null || true
+            pkill -f 'vendor\.nxp\.nfc' 2>/dev/null || true
+            killall com.android.nfc 2>/dev/null || true
+            sleep 1
+            svc nfc enable 2>/dev/null || true
+            echo "BIND_OK"
+        """.trimIndent()
+
+        val res = runSu(mountScript, 18)
+        localStage.delete()
+
+        if (res.exitCode != 0 || !res.stdout.contains("BIND_OK")) {
+            logs.add("挂载失败: ${res.stderr.ifEmpty { res.stdout }}")
+            return failJson("Root 挂载或重启 NFC 失败。\n" + logs.joinToString("\n"))
+        }
+
+        store.setActiveRootState(cardId, uidFormatted, targetPath)
+        logs.add("mount --bind 无痕挂载成功，已重启 NFC HAL 与服务")
+        return JSONObject().apply {
+            put("ok", true)
+            put("uid", uidFormatted)
+            put("targetPath", targetPath)
+            put("message", "已应用静态 UID：$uidFormatted（可随时一键还原）")
+            put("log", logs.joinToString("\n"))
+        }
+    }
+
+    fun restoreDefaultUid(): JSONObject {
+        val prevTarget = store.getActiveRootTargetPath()
+        val env = probeEnvironment()
+        if (!env.optBoolean("hasRoot")) {
+            return failJson("未检测到 Root 权限。")
+        }
+
+        val target = prevTarget.ifEmpty { env.optString("selectedPath") }
+        val script = """
+            svc nfc disable 2>/dev/null || true
+            if [ -n "$target" ]; then
+              umount -l "$target" 2>/dev/null || true
+            fi
+            rm -rf /dev/.nfcvault 2>/dev/null || true
+            pkill -f 'android\.hardware\.nfc' 2>/dev/null || true
+            pkill -f 'vendor\.nxp\.hardware\.nfc' 2>/dev/null || true
+            pkill -f 'vendor\.nxp\.nfc' 2>/dev/null || true
+            killall com.android.nfc 2>/dev/null || true
+            sleep 1
+            svc nfc enable 2>/dev/null || true
+            echo "RESTORE_OK"
+        """.trimIndent()
+
+        val res = runSu(script, 18)
+        store.clearActiveRootState()
+
+        return JSONObject().apply {
+            put("ok", res.stdout.contains("RESTORE_OK"))
+            put("message", "已卸载临时覆盖并恢复系统默认 NFC 配置。")
+            put("log", "目标卸载: ${target.ifEmpty { "无" }}\n状态: ${res.stdout.ifEmpty { res.stderr }}")
+        }
+    }
+
+    private fun patchNxpCoreConf(
+        conf: String,
+        uidBytes: ByteArray,
+        sakByte: Byte?,
+        logs: MutableList<String>
+    ): String? {
+        val blockRegex = Regex("""(?m)^(\s*NXP_CORE_CONF\s*=\s*\{)([^}]*)(\})""")
+        val match = blockRegex.find(conf) ?: return null
+
+        val body = match.groupValues[2]
+        val hexTokens = Regex("""[0-9a-fA-F]{2}""").findAll(body).map { it.value.toInt(16) }.toList()
+        if (hexTokens.size < 4 || hexTokens[0] != 0x20 || hexTokens[1] != 0x02) {
+            logs.add("NXP_CORE_CONF 头部非标准 NCI CORE_SET_CONFIG (20 02)")
+            return null
+        }
+
+        val tlvs = mutableListOf<Pair<Int, List<Int>>>()
+        var idx = 4
+        while (idx + 1 < hexTokens.size) {
+            val tag = hexTokens[idx]
+            val len = hexTokens[idx + 1]
+            if (idx + 2 + len > hexTokens.size) {
+                logs.add("TLV 长度越界 (offset=$idx, tag=0x${tag.toString(16)}, len=$len)")
+                return null
+            }
+            val value = hexTokens.subList(idx + 2, idx + 2 + len)
+            tlvs.add(tag to value)
+            idx += 2 + len
+        }
+
+        val uidIntList = uidBytes.map { it.toInt() and 0xFF }
+        val existingUidIdx = tlvs.indexOfFirst { it.first == 0x33 }
+        if (existingUidIdx >= 0) {
+            tlvs[existingUidIdx] = 0x33 to uidIntList
+            logs.add("已替换原有 LA_NFCID1 (0x33) 参数")
+        } else {
+            tlvs.add(0x33 to uidIntList)
+            logs.add("原有配置无 0x33 字段，已安全追加 LA_NFCID1")
+        }
+
+        if (sakByte != null) {
+            val sakVal = listOf(sakByte.toInt() and 0xFF)
+            val existingSakIdx = tlvs.indexOfFirst { it.first == 0x32 }
+            if (existingSakIdx >= 0) {
+                tlvs[existingSakIdx] = 0x32 to sakVal
+            } else {
+                tlvs.add(0x32 to sakVal)
+            }
+            logs.add("已同步写入 LA_SEL_INFO (0x32) SAK=${String.format("%02X", sakVal[0])}")
+        }
+
+        val payload = mutableListOf<Int>()
+        payload.add(tlvs.size)
+        for ((tag, value) in tlvs) {
+            payload.add(tag)
+            payload.add(value.size)
+            payload.addAll(value)
+        }
+
+        if (payload.size > 255) {
+            logs.add("NCI CORE_SET_CONFIG 长度超过 255 字节限制")
+            return null
+        }
+
+        val rebuilt = mutableListOf(0x20, 0x02, payload.size)
+        rebuilt.addAll(payload)
+
+        val formatted = buildString {
+            append("\n        ")
+            append(String.format("%02X, %02X, %02X, %02X,\n", rebuilt[0], rebuilt[1], rebuilt[2], rebuilt[3]))
+            for (tIndex in tlvs.indices) {
+                val (tag, value) = tlvs[tIndex]
+                val isLast = tIndex == tlvs.lastIndex
+                append("        ")
+                append(String.format("%02X, %02X", tag, value.size))
+                for (b in value) {
+                    append(String.format(", %02X", b))
+                }
+                if (!isLast) append(",")
+                append("\n")
+            }
+        }
+
+        return conf.replaceRange(match.range, "${match.groupValues[1]}$formatted${match.groupValues[3]}")
+    }
+
+    private fun safeName(path: String): String = path.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
+    private fun failJson(msg: String): JSONObject = JSONObject().apply {
+        put("ok", false)
+        put("message", msg)
+    }
+}
