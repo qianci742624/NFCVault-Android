@@ -16,6 +16,7 @@ class NdefHceService : HostApduService() {
         val store = VaultStore(applicationContext)
         val ndefBytes = store.getActiveHceNdefBytes()
         if (ndefBytes == null || ndefBytes.isEmpty()) {
+            onApduStatus?.invoke("收到读卡请求，但当前无激活 NDEF 数据")
             return SW_FILE_NOT_FOUND
         }
 
@@ -26,13 +27,15 @@ class NdefHceService : HostApduService() {
 
         if (cla != 0x00) return SW_CLA_NOT_SUPPORTED
 
+        // 1. SELECT (0xA4)
         if (ins == 0xA4) {
             val lc = if (commandApdu.size >= 5) (commandApdu[4].toInt() and 0xFF) else 0
             if (commandApdu.size < 5 + lc) return SW_WRONG_PARAMS
             val data = commandApdu.copyOfRange(5, 5 + lc)
 
-            if (p1 == 0x04 && data.contentEquals(NDEF_APP_AID)) {
+            if (p1 == 0x04 && (data.contentEquals(NDEF_APP_AID) || data.contentEquals(NDEF_APP_AID_V1))) {
                 selectedFile = FILE_NONE
+                onApduStatus?.invoke("已握手 · 读卡器选中 NDEF 应用")
                 return SW_OK
             }
 
@@ -56,10 +59,10 @@ class NdefHceService : HostApduService() {
             return SW_FILE_NOT_FOUND
         }
 
+        // 2. READ BINARY (0xB0)
         if (ins == 0xB0) {
             val offset = (p1 shl 8) or p2
-            val rawLe = if (commandApdu.size >= 5) (commandApdu[4].toInt() and 0xFF) else 0
-            val le = if (rawLe == 0) 256 else rawLe
+            val le = parseLe(commandApdu)
 
             val fileBytes = when (selectedFile) {
                 FILE_CC -> CC_FILE
@@ -78,6 +81,7 @@ class NdefHceService : HostApduService() {
             response[toRead + 1] = 0x00.toByte()
 
             if (selectedFile == FILE_NDEF && offset + toRead >= fileBytes.size) {
+                onApduStatus?.invoke("已发送 NDEF (${ndefBytes.size} B)")
                 onTapCompleted?.invoke()
             }
             return response
@@ -88,6 +92,16 @@ class NdefHceService : HostApduService() {
         }
 
         return SW_INS_NOT_SUPPORTED
+    }
+
+    private fun parseLe(apdu: ByteArray): Int {
+        if (apdu.size < 5) return 256
+        if (apdu.size >= 7 && apdu[4].toInt() == 0x00) {
+            val ext = ((apdu[5].toInt() and 0xFF) shl 8) or (apdu[6].toInt() and 0xFF)
+            return if (ext == 0) 65536 else ext
+        }
+        val shortLe = apdu[4].toInt() and 0xFF
+        return if (shortLe == 0) 256 else shortLe
     }
 
     override fun onDeactivated(reason: Int) {
@@ -111,15 +125,23 @@ class NdefHceService : HostApduService() {
         @Volatile
         var onTapCompleted: (() -> Unit)? = null
 
+        @Volatile
+        var onApduStatus: ((String) -> Unit)? = null
+
         private val NDEF_APP_AID = byteArrayOf(
             0xD2.toByte(), 0x76, 0x00, 0x00, 0x85.toByte(), 0x01, 0x01
         )
 
+        private val NDEF_APP_AID_V1 = byteArrayOf(
+            0xD2.toByte(), 0x76, 0x00, 0x00, 0x85.toByte(), 0x01, 0x00
+        )
+
+        // Capability Container (15 bytes): Mapping v2.0, MLe=59B (0x003B) for max Android/iOS compatibility
         private val CC_FILE = byteArrayOf(
             0x00, 0x0F,
             0x20,
-            0x00, 0xFF.toByte(),
-            0x00, 0xFF.toByte(),
+            0x00, 0x3B,
+            0x00, 0x3B,
             0x04, 0x06,
             0xE1.toByte(), 0x04,
             0x7F, 0xFF.toByte(),

@@ -157,12 +157,24 @@ function renderStage() {
     ? (activeCard.summary || activeCard.uid || "—")
     : hwState.activeRootUid;
   el("stage-hint").textContent = hceCard
-    ? "将手机背面贴近另一部手机或读卡器"
+    ? (hwState.lastApduStatus || (hwState.listenOnly ? "纯被读模式已启用 · 贴近另一部手机即可" : "将手机背面贴近另一部手机或读卡器"))
     : "当前已底层锁定 UID：" + hwState.activeRootUid;
+}
+
+function updateFilterCounts() {
+  const allN = cards.length;
+  const ndefN = cards.filter((c) => Boolean(c.ndefBase64)).length;
+  const uidN = cards.filter((c) => Boolean(c.uid)).length;
+  const map = { all: `全部 ${allN}`, ndef: `内容 ${ndefN}`, uid: `UID ${uidN}` };
+  for (const b of document.querySelectorAll(".filter-btn")) {
+    const key = b.dataset.filter;
+    if (map[key]) b.textContent = map[key];
+  }
 }
 
 function renderCards() {
   el("card-count").textContent = `${cards.length} 张贴纸`;
+  updateFilterCounts();
   const list = el("card-list");
   list.replaceChildren();
 
@@ -233,7 +245,7 @@ for (const fBtn of document.querySelectorAll(".filter-btn")) {
 }
 
 el("stage-stop").addEventListener("click", () => {
-  if (hwState.activeHceId) bridge?.stopHceEmulation();
+  if (hwState.activeHceId) hwState.lastApduStatus = ""; bridge?.stopHceEmulation();
   if (hwState.activeRootUid) {
     setRootStatus("正在还原系统默认 UID…", false);
     bridge?.restoreRootUidAsync();
@@ -407,9 +419,9 @@ el("btn-sim-hce").addEventListener("click", () => {
   const card = cards.find((c) => c.id === detailCardId);
   if (!card) return;
   if (card.id === hwState.activeHceId) {
-    bridge?.stopHceEmulation();
+    hwState.lastApduStatus = ""; bridge?.stopHceEmulation();
   } else {
-    bridge?.activateHceCard(card.id, card.ndefBase64);
+    hwState.lastApduStatus = ""; bridge?.activateHceCard(card.id, card.ndefBase64);
   }
   closeDetailSheet();
 });
@@ -437,7 +449,7 @@ el("btn-copy-uid").addEventListener("click", () => {
 
 el("btn-delete-card").addEventListener("click", () => {
   if (!detailCardId) return;
-  if (detailCardId === hwState.activeHceId) bridge?.stopHceEmulation();
+  if (detailCardId === hwState.activeHceId) hwState.lastApduStatus = ""; bridge?.stopHceEmulation();
   cards = cards.filter((c) => c.id !== detailCardId);
   saveCards();
   renderCards();
@@ -508,11 +520,18 @@ window.__vaultEvents = {
     bridge?.setScanMode(false);
   },
 
+  onApduStatus(info) {
+    if (info?.message) {
+      hwState.lastApduStatus = info.message;
+      renderStage();
+    }
+  },
+
   onEmulationTapped() {
     const badge = el("stage-tap-badge");
     badge.hidden = false;
     clearTimeout(window.__tapTimer);
-    window.__tapTimer = setTimeout(() => { badge.hidden = true; }, 2200);
+    window.__tapTimer = setTimeout(() => { badge.hidden = true; }, 2600);
   },
 
   onRootProbe(info) {

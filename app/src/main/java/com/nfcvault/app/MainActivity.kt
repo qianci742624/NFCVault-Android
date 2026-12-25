@@ -101,6 +101,12 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                 dispatchEvent("onEmulationTapped", "{}")
             }
         }
+        NdefHceService.onApduStatus = { msg ->
+            runOnUiThread {
+                val payload = JSONObject().apply { put("message", msg) }
+                dispatchEvent("onApduStatus", payload.toString())
+            }
+        }
         syncNfcRouting()
         pushHardwareStatus()
     }
@@ -108,7 +114,9 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
     override fun onPause() {
         super.onPause()
         NdefHceService.onTapCompleted = null
+        NdefHceService.onApduStatus = null
         disableReaderModeInternal()
+        resetDiscoveryTechSafe()
         try {
             cardEmulation?.unsetPreferredService(this)
         } catch (_: Exception) {
@@ -124,11 +132,24 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         }
     }
 
+    private var listenOnlyActive: Boolean = false
+
+    private fun resetDiscoveryTechSafe() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            try {
+                nfcAdapter?.resetDiscoveryTechnology(this)
+            } catch (_: Exception) {
+            }
+        }
+        listenOnlyActive = false
+    }
+
     private fun syncNfcRouting() {
         val adapter = nfcAdapter ?: return
         if (!adapter.isEnabled) return
 
         if (scanModeActive) {
+            resetDiscoveryTechSafe()
             try {
                 cardEmulation?.unsetPreferredService(this)
             } catch (_: Exception) {
@@ -150,7 +171,22 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                     cardEmulation?.setPreferredService(this, component)
                 } catch (_: Exception) {
                 }
+                // On Android 15+ (API 35+), disable local reader polling while emulating HCE
+                // so phone-to-phone taps don't suffer RF polling collision!
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    try {
+                        adapter.setDiscoveryTechnology(
+                            this,
+                            NfcAdapter.FLAG_READER_DISABLE,
+                            NfcAdapter.FLAG_LISTEN_KEEP
+                        )
+                        listenOnlyActive = true
+                    } catch (_: Exception) {
+                        listenOnlyActive = false
+                    }
+                }
             } else {
+                resetDiscoveryTechSafe()
                 try {
                     cardEmulation?.unsetPreferredService(this)
                 } catch (_: Exception) {
@@ -176,6 +212,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             put("activeRootUid", store.getActiveRootUid())
             put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
             put("androidSdk", Build.VERSION.SDK_INT)
+            put("listenOnly", listenOnlyActive)
         }
         dispatchEvent("onHardwareStatus", status.toString())
     }
