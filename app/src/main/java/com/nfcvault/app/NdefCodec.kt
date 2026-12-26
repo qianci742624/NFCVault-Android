@@ -300,21 +300,28 @@ object NdefCodec {
         }
     }
 
-    private fun extractWifiSsid(data: ByteArray): String {
+    private fun extractWifiSsid(data: ByteArray): String = extractWifiCredentials(data).first
+
+    fun extractWifiCredentials(data: ByteArray): Pair<String, String> {
+        var ssid = ""
+        var pass = ""
         var i = 0
         while (i + 4 <= data.size) {
             val type = ((data[i].toInt() and 0xFF) shl 8) or (data[i + 1].toInt() and 0xFF)
             val len = ((data[i + 2].toInt() and 0xFF) shl 8) or (data[i + 3].toInt() and 0xFF)
             i += 4
             if (i + len > data.size) break
-            if (type == 0x100E) {
-                val inner = extractWifiSsid(data.copyOfRange(i, i + len))
-                if (inner.isNotEmpty()) return inner
-            } else if (type == 0x1045) {
-                return String(data, i, len, StandardCharsets.UTF_8)
+            when (type) {
+                0x100E -> {
+                    val (innerSsid, innerPass) = extractWifiCredentials(data.copyOfRange(i, i + len))
+                    if (innerSsid.isNotEmpty()) ssid = innerSsid
+                    if (innerPass.isNotEmpty()) pass = innerPass
+                }
+                0x1045 -> ssid = String(data, i, len, StandardCharsets.UTF_8)
+                0x1027 -> pass = String(data, i, len, StandardCharsets.UTF_8)
             }
             i += len
         }
-        return ""
+        return ssid to pass
     }
 }

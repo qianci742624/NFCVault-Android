@@ -24,30 +24,13 @@
 
       <div class="topbar-actions">
         <button id="reorder-pill-top" class="nav-pill reorder-top-only" type="button" hidden>排序</button>
-        <button id="root-pill" class="nav-pill" type="button" aria-expanded="false" aria-controls="root-sheet">
-          <span class="pill-dot" id="root-dot" aria-hidden="true"></span>
-          <span id="root-pill-text">Root</span>
+        <button id="settings-pill" class="nav-pill" type="button" aria-expanded="false" aria-controls="settings-sheet">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>设置</span>
         </button>
-
-        <div class="theme-segment" role="radiogroup" aria-label="外观主题">
-          <button type="button" class="theme-btn" data-theme-value="auto" aria-pressed="true" aria-label="跟随系统">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="7.5"></circle>
-              <path d="M12 4.5a7.5 7.5 0 0 1 0 15z" fill="currentColor" stroke="none"></path>
-            </svg>
-          </button>
-          <button type="button" class="theme-btn" data-theme-value="light" aria-pressed="false" aria-label="浅色">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="4"></circle>
-              <path d="M12 3v1.8M12 19.2V21M5.6 5.6l1.3 1.3M17.1 17.1l1.3 1.3M3 12h1.8M19.2 12H21M5.6 18.4l1.3-1.3M17.1 6.9l1.3-1.3"></path>
-            </svg>
-          </button>
-          <button type="button" class="theme-btn" data-theme-value="dark" aria-pressed="false" aria-label="深色">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M19.8 14.2A8 8 0 0 1 9.8 4.2a8 8 0 1 0 10 10Z"></path>
-            </svg>
-          </button>
-        </div>
       </div>
     </div>
   </nav>
@@ -104,7 +87,7 @@
               <h2>读取贴纸</h2>
               <div class="head-actions">
                 <button id="clear-form" type="button" class="mini-action" disabled>一键清除</button>
-                <button id="scan-toggle" type="button" class="mini-action accent-action">感应中</button>
+                <button id="scan-toggle" type="button" class="mini-action accent-action">开始读取</button>
               </div>
             </div>
 
@@ -377,8 +360,9 @@
 
       <div class="sheet-cta-stack">
         <button id="edit-save" type="submit" class="btn-primary">保存修改</button>
-        <button id="edit-write-tag" type="button" class="btn-soft" hidden>写入到实体 NFC 贴纸</button>
-        <button id="edit-sim-uid" type="button" class="btn-soft" hidden>Root 模拟此卡号</button>
+        <button id="edit-local-trigger" type="button" class="btn-soft" hidden>本机触发（免贴纸直达）</button>
+        <button id="edit-write-tag" type="button" class="btn-ghost" hidden>写入到实体 NFC 贴纸</button>
+        <button id="edit-sim-uid" type="button" class="btn-ghost" hidden>Root 模拟此卡号</button>
         <div class="sheet-row-2">
           <button id="edit-copy" type="button" class="btn-ghost">复制信息</button>
           <button id="edit-delete" type="button" class="btn-danger">删除卡片</button>
@@ -387,69 +371,156 @@
     </form>
   </aside>
 
-  <!-- Root Engine Sheet -->
-  <div id="root-backdrop" class="sheet-backdrop" aria-hidden="true"></div>
-  <aside id="root-sheet" class="bottom-sheet" aria-hidden="true" aria-label="Root 引擎">
+  <!-- Unified Settings Bottom Sheet (Appearance, NFC & Interaction, Root Engine) -->
+  <div id="settings-backdrop" class="sheet-backdrop" aria-hidden="true"></div>
+  <aside id="settings-sheet" class="bottom-sheet" aria-hidden="true" aria-label="设置">
     <div class="sheet-handle" aria-hidden="true"></div>
     <div class="sheet-head">
       <div>
-        <span class="micro-pill">NXP · mount --bind</span>
-        <h3>Root 权限与 UID 引擎</h3>
+        <span class="micro-pill">NFC 卡包 · v1.6</span>
+        <h3>设置</h3>
       </div>
-      <div class="sheet-head-actions">
+      <button id="settings-close" type="button" class="icon-close" aria-label="关闭">×</button>
+    </div>
+
+    <!-- Group 1: Appearance & Layout -->
+    <div class="settings-section">
+      <p class="settings-group-title">外观与显示</p>
+      <div class="settings-card">
+        <div class="setting-row-stack">
+          <div class="setting-label-row">
+            <span>外观模式</span>
+          </div>
+          <div class="seg-control" role="radiogroup" aria-label="外观模式">
+            <button type="button" class="seg-choice theme-btn" data-theme-value="auto" aria-pressed="true">跟随系统</button>
+            <button type="button" class="seg-choice theme-btn" data-theme-value="light" aria-pressed="false">浅色</button>
+            <button type="button" class="seg-choice theme-btn" data-theme-value="dark" aria-pressed="false">深色</button>
+          </div>
+        </div>
+
+        <div class="setting-row-stack">
+          <div class="setting-label-row">
+            <span>卡叠间距</span>
+          </div>
+          <div class="seg-control" role="radiogroup" aria-label="卡叠间距">
+            <button type="button" class="seg-choice density-btn" data-density="compact" aria-pressed="false">紧凑</button>
+            <button type="button" class="seg-choice density-btn" data-density="normal" aria-pressed="true">标准</button>
+            <button type="button" class="seg-choice density-btn" data-density="relaxed" aria-pressed="false">舒展</button>
+          </div>
+        </div>
+
+        <label class="switch-row setting-switch">
+          <div>
+            <span>新卡默认隐藏信息</span>
+            <p class="micro-note">保存新卡片时默认仅对外显示卡名</p>
+          </div>
+          <input id="setting-default-hide" type="checkbox">
+        </label>
+      </div>
+    </div>
+
+    <!-- Group 2: NFC & Interaction -->
+    <div class="settings-section">
+      <p class="settings-group-title">NFC 与交互</p>
+      <div class="settings-card">
+        <label class="switch-row setting-switch">
+          <div>
+            <span>进入读取页自动开始读取</span>
+            <p class="micro-note">关闭时需手动点「开始读取」才拦截贴纸跳转</p>
+          </div>
+          <input id="setting-auto-read" type="checkbox">
+        </label>
+
+        <label class="switch-row setting-switch">
+          <div>
+            <span>全屏模拟保持屏幕常亮</span>
+            <p class="micro-note">防止刷卡等待时自动息屏中断模拟</p>
+          </div>
+          <input id="setting-keep-awake" type="checkbox" checked>
+        </label>
+
+        <label class="switch-row setting-switch">
+          <div>
+            <span>触感震动反馈</span>
+            <p class="micro-note">切卡、长按、拖拽排序与感应成功时震动</p>
+          </div>
+          <input id="setting-haptic" type="checkbox" checked>
+        </label>
+
+        <button id="setting-open-nfc" type="button" class="setting-nav-row">
+          <div>
+            <span>系统 NFC 与默认钱包设置</span>
+            <p class="micro-note">切换 HyperOS HCE 钱包以防小米钱包抢占</p>
+          </div>
+          <span class="nav-arrow" aria-hidden="true">›</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Group 3: Root & UID Engine -->
+    <div class="settings-section">
+      <div class="settings-group-head">
+        <p class="settings-group-title">Root 与 UID 引擎</p>
         <button id="root-refresh" type="button" class="mini-action">重新检测</button>
-        <button id="root-close" type="button" class="icon-close" aria-label="关闭">×</button>
+      </div>
+
+      <div class="settings-card settings-root-card">
+        <div class="kv-list">
+          <div class="kv-row">
+            <span>设备</span>
+            <strong id="dev-model">—</strong>
+          </div>
+          <div class="kv-row">
+            <span>Root 状态</span>
+            <span class="root-state-wrap">
+              <span class="pill-dot" id="root-dot" aria-hidden="true"></span>
+              <strong id="root-state">检测中…</strong>
+            </span>
+          </div>
+          <div class="kv-row">
+            <span>当前 UID</span>
+            <code id="root-active-uid">系统默认</code>
+          </div>
+        </div>
+
+        <div class="field-group root-select-group">
+          <label for="conf-select">NXP 配置文件（无痕 mount --bind）</label>
+          <select id="conf-select">
+            <option value="">检测中…</option>
+          </select>
+        </div>
+
+        <label class="switch-row setting-switch">
+          <div>
+            <span>同步写入 SAK</span>
+            <p class="micro-note">刷部分 MIFARE 门禁读卡器时开启</p>
+          </div>
+          <input id="sync-sak" type="checkbox">
+        </label>
+
+        <div class="root-actions">
+          <button id="restore-uid" type="button" class="btn-ghost">还原系统默认 UID</button>
+        </div>
+
+        <p id="root-status" class="status-line" role="status" aria-live="polite"></p>
+
+        <details class="guide-disclosure">
+          <summary>
+            <span>执行日志与 HyperOS 说明</span>
+            <span class="chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="guide-body">
+            <p class="micro-note">本工具通过 mount --bind 临时覆盖配置文件，点「还原」或重启手机即彻底恢复原状。</p>
+            <pre id="root-log" class="log-box">等待检测…</pre>
+            <button id="copy-root-log" type="button" class="mini-action">复制日志</button>
+          </div>
+        </details>
       </div>
     </div>
-
-    <div class="kv-list">
-      <div class="kv-row">
-        <span>设备</span>
-        <strong id="dev-model">—</strong>
-      </div>
-      <div class="kv-row">
-        <span>Root 状态</span>
-        <strong id="root-state">检测中…</strong>
-      </div>
-      <div class="kv-row">
-        <span>当前 UID</span>
-        <code id="root-active-uid">系统默认</code>
-      </div>
-    </div>
-
-    <div class="field-group root-select-group">
-      <label for="conf-select">NXP 配置文件</label>
-      <select id="conf-select">
-        <option value="">检测中…</option>
-      </select>
-    </div>
-
-    <label class="switch-row">
-      <div>
-        <span>同步写入 SAK</span>
-        <p class="micro-note">刷部分 MIFARE 门禁读卡器时开启</p>
-      </div>
-      <input id="sync-sak" type="checkbox">
-    </label>
-
-    <div class="root-actions">
-      <button id="restore-uid" type="button" class="btn-ghost">还原系统默认 UID</button>
-    </div>
-
-    <p id="root-status" class="status-line" role="status" aria-live="polite"></p>
-
-    <details class="guide-disclosure">
-      <summary>
-        <span>执行日志与 HyperOS 说明</span>
-        <span class="chevron" aria-hidden="true"></span>
-      </summary>
-      <div class="guide-body">
-        <p class="micro-note">系统设置 → 更多连接 → NFC → 默认钱包建议设为「使用 HCE 钱包」，避免刷卡时被小米钱包抢占。</p>
-        <pre id="root-log" class="log-box">等待检测…</pre>
-        <button id="copy-root-log" type="button" class="mini-action">复制日志</button>
-      </div>
-    </details>
   </aside>
+
+  <!-- Non-blocking Floating Feedback Toast -->
+  <div id="app-toast" class="app-toast" role="status" aria-live="polite"></div>
 
   <!-- 3-Tab Floating Dock: 卡包 / 读取 / 写入 (Root stays solely in top-right) -->
   <nav class="floating-dock" aria-label="主导航">

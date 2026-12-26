@@ -394,7 +394,7 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
 
 /* True Google Wallet tight overlap: every upper card reveals a crisp ~68px header strip */
 .wallet-card + .wallet-card {
-  margin-top: -138px;
+  margin-top: var(--stack-overlap, -134px);
 }
 
 .wallet-card.is-pressing {
@@ -1539,4 +1539,195 @@ section.tab-panel.is-active {
 
 .wallet-card[data-card-theme="pearl"]:not(.has-custom-bg) .quick-emulate-btn.is-active .nfc-wave-icon {
   color: #1a6e61;
+}
+
+
+/* ==========================================================================
+   v9 Additions: Settings Sheet, Card Stack Density & Floating Toast
+   ========================================================================== */
+:root[data-density="compact"] { --stack-overlap: -146px; }
+:root[data-density="normal"]  { --stack-overlap: -134px; }
+:root[data-density="relaxed"] { --stack-overlap: -108px; }
+
+.nav-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.settings-section {
+  margin-top: 16px;
+}
+
+.settings-section:first-of-type {
+  margin-top: 4px;
+}
+
+.settings-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.settings-group-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 0 4px 7px;
+}
+
+.settings-group-head .settings-group-title {
+  padding-bottom: 0;
+}
+
+.settings-card {
+  background: var(--well);
+  border: 1px solid var(--hairline);
+  border-radius: 18px;
+  padding: 4px 14px;
+}
+
+.settings-root-card {
+  padding: 6px 14px 14px;
+}
+
+.settings-root-card .kv-list {
+  border-top: 0;
+}
+
+.settings-root-card select {
+  background-color: var(--surface);
+}
+
+.settings-root-card .guide-disclosure {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+}
+
+.setting-row-stack {
+  padding: 11px 0;
+  border-bottom: 1px solid var(--hairline);
+  display: grid;
+  gap: 8px;
+}
+
+.setting-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.seg-control {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+}
+
+.seg-choice {
+  height: 30px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.seg-choice[aria-pressed="true"] {
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  box-shadow: var(--shadow-thumb);
+}
+
+.setting-switch {
+  margin-top: 0;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.settings-card > .setting-switch:last-child,
+.settings-card > .setting-nav-row:last-child {
+  border-bottom: 0;
+}
+
+.setting-nav-row {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  padding: 11px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.setting-nav-row span:first-child {
+  font-size: 13px;
+  font-weight: 600;
+  display: block;
+}
+
+.nav-arrow {
+  font-size: 19px;
+  line-height: 1;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.root-state-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Floating Toast Notification */
+.app-toast {
+  position: fixed;
+  left: 50%;
+  top: calc(var(--safe-top) + 58px);
+  z-index: 90;
+  max-width: min(360px, calc(100vw - 32px));
+  padding: 9px 16px;
+  border-radius: var(--r-pill);
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(-50%, -8px, 0) scale(0.96);
+  transition: opacity 0.22s ease, transform 0.26s var(--ease-spring), visibility 0.22s linear;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.app-toast.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translate3d(-50%, 0, 0) scale(1);
+}
+
+.app-toast[data-error="true"] {
+  background: var(--warn);
+  color: #ffffff;
 }

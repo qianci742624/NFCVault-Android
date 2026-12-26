@@ -19,8 +19,17 @@ let scannedData = null;
 let editingCardId = null;
 let focusCardId = null;
 let editSheetOpen = false;
-let rootSheetOpen = false;
+let settingsSheetOpen = false;
 let reorderMode = false;
+
+const SETTINGS_KEY = "nfcvault-settings-v1";
+let userSettings = {
+  density: "normal",
+  defaultHide: false,
+  autoRead: false,
+  keepAwake: true,
+  haptic: true,
+};
 
 // Physical Write State
 let selectedWriteSourceId = ""; // "__scanned__" | "__wipe__" | card.id
@@ -56,7 +65,7 @@ document.addEventListener("contextmenu", (e) => {
 // ---------------------------------------------------------------------------
 function syncBackInterceptor() {
   const inSubTab = !landscapeMedia.matches && currentTab !== "cards";
-  const shouldIntercept = editSheetOpen || rootSheetOpen || Boolean(focusCardId) || reorderMode || inSubTab;
+  const shouldIntercept = editSheetOpen || settingsSheetOpen || Boolean(focusCardId) || reorderMode || inSubTab;
   try {
     bridge?.setBackInterceptEnabled?.(shouldIntercept);
   } catch {}
@@ -67,8 +76,8 @@ function handleNativeBack() {
     closeEditSheet(false);
     return;
   }
-  if (rootSheetOpen) {
-    setRootSheetOpen(false);
+  if (settingsSheetOpen) {
+    setSettingsSheetOpen(false);
     return;
   }
   if (focusCardId) {
@@ -122,6 +131,84 @@ window.__vaultApplyInsets = (top, right, bottom, left) => {
   rootEl.style.setProperty("--safe-left", left + "px");
 };
 
+function showToast(msg, error = false) {
+  if (!msg) return;
+  const node = el("app-toast");
+  node.textContent = msg;
+  node.dataset.error = String(Boolean(error));
+  node.classList.add("is-visible");
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => {
+    node.classList.remove("is-visible");
+  }, 2400);
+}
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) userSettings = { ...userSettings, ...JSON.parse(raw) };
+  } catch {}
+}
+
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(userSettings)); } catch {}
+}
+
+const densityButtons = [...document.querySelectorAll(".density-btn")];
+
+function applySettings() {
+  const validDensity = ["compact", "normal", "relaxed"].includes(userSettings.density)
+    ? userSettings.density : "normal";
+  rootEl.setAttribute("data-density", validDensity);
+  for (const btn of densityButtons) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.density === validDensity));
+  }
+  el("setting-default-hide").checked = Boolean(userSettings.defaultHide);
+  el("setting-auto-read").checked = Boolean(userSettings.autoRead);
+  el("setting-keep-awake").checked = Boolean(userSettings.keepAwake);
+  el("setting-haptic").checked = Boolean(userSettings.haptic);
+  try { bridge?.setHapticEnabled?.(Boolean(userSettings.haptic)); } catch {}
+  try { bridge?.setKeepScreenOn?.(Boolean(focusCardId && userSettings.keepAwake)); } catch {}
+}
+
+loadSettings();
+applySettings();
+
+for (const btn of densityButtons) {
+  btn.addEventListener("click", () => {
+    userSettings.density = btn.dataset.density;
+    saveSettings();
+    applySettings();
+    try { bridge?.triggerHaptic?.(false); } catch {}
+  });
+}
+
+el("setting-default-hide").addEventListener("change", (e) => {
+  userSettings.defaultHide = e.target.checked;
+  el("create-hide-info").checked = userSettings.defaultHide;
+  saveSettings();
+  updateClearButtonState();
+});
+
+el("setting-auto-read").addEventListener("change", (e) => {
+  userSettings.autoRead = e.target.checked;
+  saveSettings();
+});
+
+el("setting-keep-awake").addEventListener("change", (e) => {
+  userSettings.keepAwake = e.target.checked;
+  saveSettings();
+  try { bridge?.setKeepScreenOn?.(Boolean(focusCardId && userSettings.keepAwake)); } catch {}
+});
+
+el("setting-haptic").addEventListener("change", (e) => {
+  userSettings.haptic = e.target.checked;
+  saveSettings();
+  try { bridge?.setHapticEnabled?.(userSettings.haptic); } catch {}
+});
+
+el("setting-open-nfc").addEventListener("click", () => bridge?.openNfcSettings());
+
 // ---------------------------------------------------------------------------
 // 3. 3-Tab Navigation (卡包 / 读取 / 写入) & Landscape Split Switch
 // ---------------------------------------------------------------------------
@@ -148,8 +235,10 @@ function selectSplitTab(name, armHardware = true) {
     }
   } else {
     bridge?.stopWriteMode();
-    if (armHardware && !hwState.activeHceId) {
+    if (armHardware && userSettings.autoRead && !hwState.activeHceId) {
       bridge?.setScanMode(true);
+    } else if (armHardware && !userSettings.autoRead) {
+      bridge?.setScanMode(false);
     }
   }
 }
@@ -172,7 +261,7 @@ function selectTab(name) {
 
   if (currentTab === "read") {
     selectSplitTab("read", false);
-    bridge?.setScanMode(true);
+    bridge?.setScanMode(Boolean(userSettings.autoRead));
   } else if (currentTab === "write") {
     selectSplitTab("write", false);
     renderWriteSources();
@@ -605,6 +694,7 @@ function startEmulatingCard(card) {
   renderFocusStage();
   el("focus-stage").classList.add("is-open");
   el("focus-stage").setAttribute("aria-hidden", "false");
+  try { bridge?.setKeepScreenOn?.(Boolean(userSettings.keepAwake)); } catch {}
   syncBackInterceptor();
   renderWallet();
 }
@@ -615,6 +705,7 @@ function stopAllEmulationAndCloseFocus() {
   el("focus-stage").setAttribute("aria-hidden", "true");
   el("focus-tap-badge").classList.remove("is-visible");
   el("focus-beacon").classList.remove("is-tapped");
+  try { bridge?.setKeepScreenOn?.(false); } catch {}
   stopEmulationOnly();
   syncBackInterceptor();
 }
@@ -1027,13 +1118,13 @@ function updateScanUi() {
   const on = Boolean(hwState.scanMode);
   const toggleBtn = el("scan-toggle");
   const radar = el("radar-box");
-  toggleBtn.textContent = on ? "感应中" : "开始读取";
+  toggleBtn.textContent = on ? "停止读取" : "开始读取";
   toggleBtn.classList.toggle("is-scanning", on);
   radar.classList.toggle("is-scanning", on);
-  el("radar-title").textContent = on ? "请直接贴近 NFC 贴纸" : "读取已暂停";
+  el("radar-title").textContent = on ? "读取中 · 请贴近 NFC 贴纸" : "未开启读取拦截";
   el("radar-sub").textContent = on
     ? "已拦截系统跳转，贴近手机背面即可静默读取"
-    : "点右上角「开始读取」恢复贴纸感应";
+    : "当前碰贴纸会正常跳转；点击「开始读取」后再贴近读卡";
 }
 
 function updateClearButtonState() {
@@ -1058,7 +1149,7 @@ function clearCreateForm(showFeedback = false, deleteStagedBg = true) {
   el("input-ssid").value = "";
   el("input-pass").value = "";
   el("input-uid").value = "";
-  el("create-hide-info").checked = false;
+  el("create-hide-info").checked = Boolean(userSettings.defaultHide);
   if (deleteStagedBg && createBgFile) bridge?.deleteCardImage(createBgFile);
   createBgFile = "";
   renderCreateBgPreview();
@@ -1256,6 +1347,8 @@ function openEditSheet(cardId) {
     el("edit-raw-summary").textContent = card.summary || "已保存的原始 NDEF 字节数据";
   }
 
+  const canLocalTrigger = Boolean(card.ndefBase64 || (card.kind !== "uid" && card.payloadText));
+  el("edit-local-trigger").hidden = !canLocalTrigger;
   el("edit-write-tag").hidden = !card.ndefBase64;
 
   const uidBtn = el("edit-sim-uid");
@@ -1364,6 +1457,25 @@ el("edit-form").addEventListener("submit", (e) => {
   closeEditSheet(true);
 });
 
+el("edit-local-trigger").addEventListener("click", () => {
+  const card = cards.find((c) => c.id === editingCardId);
+  if (!card) return;
+  closeEditSheet(false);
+  try {
+    const rawRes = bridge?.triggerLocalCard?.(
+      card.ndefBase64 || "",
+      card.kind || "",
+      card.payloadText || card.summary || "",
+      card.wifiPass || "",
+      card.uid || ""
+    );
+    const res = rawRes ? JSON.parse(rawRes) : { ok: false, message: "当前环境不支持本机触发" };
+    showToast(res.message || (res.ok ? "已本机触发" : "本机触发失败"), !res.ok);
+  } catch {
+    showToast("本机触发异常，请检查卡片内容", true);
+  }
+});
+
 el("edit-write-tag").addEventListener("click", () => {
   const card = cards.find((c) => c.id === editingCardId);
   if (!card || !card.ndefBase64) return;
@@ -1422,22 +1534,22 @@ el("edit-delete").addEventListener("click", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 12. Topbar Root Sheet
+// 12. Unified Settings Sheet (Appearance, NFC, Root Engine)
 // ---------------------------------------------------------------------------
-function setRootSheetOpen(open) {
-  rootSheetOpen = Boolean(open);
-  el("root-backdrop").classList.toggle("is-open", rootSheetOpen);
-  el("root-backdrop").setAttribute("aria-hidden", String(!rootSheetOpen));
-  el("root-sheet").classList.toggle("is-open", rootSheetOpen);
-  el("root-sheet").setAttribute("aria-hidden", String(!rootSheetOpen));
-  el("root-pill").setAttribute("aria-expanded", String(rootSheetOpen));
-  if (rootSheetOpen) bridge?.probeRootAsync();
+function setSettingsSheetOpen(open) {
+  settingsSheetOpen = Boolean(open);
+  el("settings-backdrop").classList.toggle("is-open", settingsSheetOpen);
+  el("settings-backdrop").setAttribute("aria-hidden", String(!settingsSheetOpen));
+  el("settings-sheet").classList.toggle("is-open", settingsSheetOpen);
+  el("settings-sheet").setAttribute("aria-hidden", String(!settingsSheetOpen));
+  el("settings-pill").setAttribute("aria-expanded", String(settingsSheetOpen));
+  if (settingsSheetOpen) bridge?.probeRootAsync();
   syncBackInterceptor();
 }
 
-el("root-pill").addEventListener("click", () => setRootSheetOpen(!rootSheetOpen));
-el("root-backdrop").addEventListener("click", () => setRootSheetOpen(false));
-el("root-close").addEventListener("click", () => setRootSheetOpen(false));
+el("settings-pill").addEventListener("click", () => setSettingsSheetOpen(!settingsSheetOpen));
+el("settings-backdrop").addEventListener("click", () => setSettingsSheetOpen(false));
+el("settings-close").addEventListener("click", () => setSettingsSheetOpen(false));
 
 function setRootStatus(msg, error = false) {
   const node = el("root-status");
@@ -1621,6 +1733,7 @@ loadCards();
 renderWallet();
 renderCreateBgPreview();
 renderWriteSources();
+el("create-hide-info").checked = Boolean(userSettings.defaultHide);
 updateClearButtonState();
 syncBackInterceptor();
 bridge?.probeRootAsync();

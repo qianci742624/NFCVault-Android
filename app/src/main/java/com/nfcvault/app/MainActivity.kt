@@ -18,6 +18,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
+import android.view.WindowManager
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -52,6 +53,8 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
     private var foregroundPendingIntent: PendingIntent? = null
 
     private var currentThemeMode: String = "auto"
+    @Volatile
+    private var hapticEnabled: Boolean = true
 
     @Volatile
     private var nfcMode: String = MODE_IDLE
@@ -286,8 +289,10 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             } catch (_: Exception) {
             }
         } else {
+            // Do NOT intercept NFC tags when not reading/writing so physical stickers
+            // trigger normal Android system jumps (Alipay, browser, etc.) as expected.
             disableReaderModeInternal()
-            enableForegroundDispatchInternal()
+            disableForegroundDispatchInternal()
 
             if (store.getActiveHceCardId().isNotEmpty()) {
                 try {
@@ -350,6 +355,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
     }
 
     private fun hapticTick(heavy: Boolean = false) {
+        if (!hapticEnabled) return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -472,6 +478,44 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         @JavascriptInterface
         fun triggerHaptic(heavy: Boolean) {
             runOnUiThread { hapticTick(heavy) }
+        }
+
+        @JavascriptInterface
+        fun setHapticEnabled(enabled: Boolean) {
+            hapticEnabled = enabled
+        }
+
+        @JavascriptInterface
+        fun setKeepScreenOn(enabled: Boolean) {
+            runOnUiThread {
+                if (enabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun triggerLocalCard(
+            ndefBase64: String,
+            kind: String,
+            payloadText: String,
+            wifiPass: String,
+            uid: String
+        ): String {
+            val res = LocalTriggerEngine.trigger(
+                this@MainActivity,
+                ndefBase64,
+                kind,
+                payloadText,
+                wifiPass,
+                uid
+            )
+            if (res.optBoolean("ok")) {
+                runOnUiThread { hapticTick(false) }
+            }
+            return res.toString()
         }
 
         @JavascriptInterface
