@@ -404,15 +404,17 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
 
 /* Apple Wallet-style smooth drawer parting when opening a stacked card */
 .wallet-card.is-stack-parted-below {
-  transform: translate3d(0, 62px, 0) scale(0.972);
+  transform: translate3d(0, 42px, 0) scale(0.982);
   opacity: 0;
   pointer-events: none;
+  transition: transform 0.22s var(--ease-exit), opacity 0.16s ease;
 }
 
 .wallet-card.is-stack-parted-above {
-  transform: translate3d(0, -16px, 0) scale(0.982);
+  transform: translate3d(0, -14px, 0) scale(0.986);
   opacity: 0;
   pointer-events: none;
+  transition: transform 0.22s var(--ease-exit), opacity 0.16s ease;
 }
 
 /* True Google Wallet tight overlap: every upper card reveals a crisp ~68px header strip */
@@ -668,7 +670,7 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   min-height: 198px;
   border-radius: 20px;
   padding: 18px 20px 16px;
-  box-shadow: var(--shadow-focus);
+  box-shadow: var(--shadow-pass);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -677,7 +679,11 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   cursor: pointer;
   contain: layout style paint;
   will-change: transform;
-  transition: transform 0.22s var(--ease-fluid), box-shadow 0.30s var(--ease-fluid);
+  transition: transform 0.18s var(--ease-fluid);
+}
+
+.focus-stage.is-open .focus-card {
+  box-shadow: var(--shadow-focus);
 }
 
 .focus-stage.is-closing .focus-card {
@@ -685,8 +691,8 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
 }
 
 .focus-card.is-pressing {
-  transform: scale(0.98);
-  transition: transform 0.14s var(--ease-fluid);
+  transform: scale(0.984);
+  transition: transform 0.12s var(--ease-fluid);
 }
 
 .card-grain {
@@ -741,6 +747,8 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
 
 /* Pixel-exact visual mirror of .quick-emulate-btn for seamless FLIP badge handoff */
 .focus-quick-mirror {
+  position: relative;
+  overflow: visible;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -756,10 +764,11 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   opacity: 1;
   transform: scale(1);
   will-change: opacity, transform;
-  transition: opacity 0.14s ease, transform 0.16s ease;
+  transition: opacity 0.12s ease, transform 0.14s ease;
 }
 
-.focus-quick-mirror .wallet-active-dot {
+.focus-quick-mirror .wallet-active-dot,
+.focus-quick-mirror .quick-pulse {
   display: none;
 }
 
@@ -768,8 +777,19 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   padding: 0 10px;
 }
 
+.focus-quick-mirror.is-active .quick-pulse {
+  display: block;
+}
+
+.focus-quick-mirror.is-active .wallet-active-dot,
+.focus-quick-mirror.is-active .nfc-wave-icon {
+  position: relative;
+  z-index: 1;
+}
+
 .focus-quick-mirror.is-active .wallet-active-dot {
   display: block;
+  animation: quickDotBreath 2s ease-in-out infinite;
 }
 
 .focus-quick-mirror.is-active .nfc-wave-icon {
@@ -785,16 +805,21 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   color: #1a6e61;
 }
 
-.focus-stage.is-open .focus-quick-mirror {
-  opacity: 0;
-  transform: scale(0.84);
-  transition: opacity 0.15s ease, transform 0.18s ease;
+.focus-card[data-card-theme="pearl"]:not(.has-custom-bg) .focus-quick-mirror .quick-pulse {
+  border-color: rgba(26, 110, 97, 0.60);
 }
 
+.focus-stage.is-open .focus-quick-mirror {
+  opacity: 0;
+  transform: scale(0.86);
+  transition: opacity 0.14s ease, transform 0.16s ease;
+}
+
+/* Finishes well before close WAAPI lands so handoff is 100% settled & zero-twitch */
 .focus-stage.is-closing .focus-quick-mirror {
   opacity: 1;
   transform: scale(1);
-  transition: opacity 0.18s ease 0.08s, transform 0.22s var(--ease-fluid) 0.08s;
+  transition: opacity 0.15s ease 0.03s, transform 0.17s var(--ease-fluid) 0.03s;
 }
 
 .focus-card-bottom {
@@ -1718,7 +1743,7 @@ code { font-family: var(--font-mono); font-size: 12px; }
   color: inherit;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 0.24s ease, color 0.24s ease, transform 0.24s var(--ease-overshoot);
+  transition: background-color 0.12s ease, color 0.14s ease, transform 0.22s var(--ease-overshoot);
 }
 
 .quick-emulate-btn:active {

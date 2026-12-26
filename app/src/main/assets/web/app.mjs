@@ -779,10 +779,48 @@ function applyStackParting(activeCardId) {
   });
 }
 
-function clearStackParting() {
+function clearStackParting(mode = "all") {
   for (const n of document.querySelectorAll("#wallet-stack .wallet-card")) {
-    n.classList.remove("is-stack-parted-below", "is-stack-parted-above");
+    if (mode === "above") {
+      n.classList.remove("is-stack-parted-above");
+    } else if (mode === "below") {
+      n.classList.remove("is-stack-parted-below");
+    } else {
+      n.classList.remove("is-stack-parted-below", "is-stack-parted-above");
+    }
   }
+}
+
+function hasCardsBelowInStack(cardId) {
+  const stackCards = [...document.querySelectorAll("#wallet-stack .wallet-card")];
+  const idx = stackCards.findIndex((n) => n.dataset.cardId === cardId);
+  return idx !== -1 && idx < stackCards.length - 1;
+}
+
+// Measure true unscaled layout rect even while CSS .is-pressing transition is unwinding
+function measureUnscaledRect(node) {
+  if (!node) return null;
+  const prevTrans = node.style.transition;
+  const prevTransform = node.style.transform;
+  node.classList.remove("is-pressing");
+  node.style.transition = "none";
+  node.style.transform = "none";
+  const rect = node.getBoundingClientRect();
+  node.style.transform = prevTransform;
+  node.style.transition = prevTrans;
+  return rect;
+}
+
+// Lock ripple & breathing-dot CSS animations to timeline epoch 0 so mirror & real card match frame-for-frame
+function syncRipplePhase(container) {
+  if (!container || typeof container.getAnimations !== "function") return;
+  try {
+    for (const a of container.getAnimations({ subtree: true })) {
+      if (a.animationName === "quickWave" || a.animationName === "quickDotBreath") {
+        a.startTime = 0;
+      }
+    }
+  } catch {}
 }
 
 function stopHardwareEmulation(withHaptic = true) {
@@ -852,7 +890,15 @@ function openFocusOverlayWithFlip(cardId, mirrorStartActive) {
   }
 
   const sourceEl = findStackCardEl(cardId);
+  // Capture true visual rect (if user just tapped) and immediately clear any .is-pressing transition on sourceEl
   const fromRect = midAirRect || (sourceEl ? sourceEl.getBoundingClientRect() : null);
+  if (sourceEl) {
+    const prevT = sourceEl.style.transition;
+    sourceEl.classList.remove("is-pressing");
+    sourceEl.style.transition = "none";
+    sourceEl.getBoundingClientRect();
+    sourceEl.style.transition = prevT;
+  }
 
   emuState.mode = "fullscreen";
   emuState.focusCardId = cardId;
@@ -863,17 +909,18 @@ function openFocusOverlayWithFlip(cardId, mirrorStartActive) {
   renderFocusStage();
   if (mirrorEl) {
     mirrorEl.classList.toggle("is-active", Boolean(mirrorStartActive));
+    if (mirrorStartActive) syncRipplePhase(mirrorEl);
   }
 
   if (sourceEl) sourceEl.classList.add("is-flip-hidden");
 
-  // Mount stage invisibly (backdrop=0, mirror=1) so we can measure exact resting fullscreen rect
+  // Mount stage invisibly (backdrop=0, mirror=1) so we can measure exact unscaled resting fullscreen rect
   stageEl.classList.remove("is-closing", "is-open");
   stageEl.classList.add("is-stage-mounted");
   stageEl.setAttribute("aria-hidden", "false");
 
-  const toRect = focusCardEl.getBoundingClientRect();
-  if (fromRect && fromRect.width > 40 && toRect.width > 40 && typeof focusCardEl.animate === "function") {
+  const toRect = measureUnscaledRect(focusCardEl);
+  if (fromRect && fromRect.width > 40 && toRect && toRect.width > 40 && typeof focusCardEl.animate === "function") {
     const dx = (fromRect.left + fromRect.width / 2) - (toRect.left + toRect.width / 2);
     const dy = (fromRect.top + fromRect.height / 2) - (toRect.top + toRect.height / 2);
     const sx = fromRect.width / toRect.width;
@@ -882,13 +929,14 @@ function openFocusOverlayWithFlip(cardId, mirrorStartActive) {
     const scaleX = sx;
     const scaleY = useUniform ? sx : sy;
 
+    // Pure transform-only WAAPI -> 100% GPU compositor thread at locked 120Hz
     const anim = focusCardEl.animate(
       [
-        { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})`, boxShadow: "var(--shadow-pass)" },
-        { transform: "translate3d(0, 0, 0) scale(1, 1)", boxShadow: "var(--shadow-focus)" },
+        { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})` },
+        { transform: "translate3d(0, 0, 0) scale(1, 1)" },
       ],
       {
-        duration: 380,
+        duration: 340,
         easing: "cubic-bezier(0.22, 1, 0.36, 1)",
         fill: "both",
       }
@@ -957,7 +1005,7 @@ function stopAllEmulationAndCloseFocus(instant = false) {
   const focusCardEl = el("focus-card");
   const mirrorEl = el("focus-card-quick-mirror");
 
-  // Capture current visual rect BEFORE cancelling any mid-flight open animation
+  // 1. Capture live on-screen rect BEFORE cancelling WAAPI or pressing state
   const currentRect = focusCardEl.getBoundingClientRect();
   cancelActiveFlipAnim();
 
@@ -965,19 +1013,25 @@ function stopAllEmulationAndCloseFocus(instant = false) {
   el("focus-beacon").classList.remove("is-tapped");
   try { bridge?.setKeepScreenOn?.(false); } catch {}
 
-  // Immediately glide parted sibling cards back toward their natural slots
-  clearStackParting();
-
   const targetEl = !instant ? findStackCardEl(closingId) : null;
-  if (targetEl && (stageEl.classList.contains("is-open") || stageEl.classList.contains("is-stage-mounted")) && typeof focusCardEl.animate === "function") {
-    const baseRect = focusCardEl.getBoundingClientRect();
-    const toRect = targetEl.getBoundingClientRect();
-    const inView = toRect.bottom > 0 && toRect.top < window.innerHeight && toRect.width > 40;
+  const coveredBelow = Boolean(targetEl && hasCardsBelowInStack(closingId));
 
-    if (inView && baseRect.width > 40 && currentRect.width > 40) {
+  // Cards above are behind the closing card -> glide back immediately.
+  // Cards below overlap its lower half -> stay parted until upper card lands at z-index: 1,
+  // then glide smoothly OVER it (zero z-index snap or frozen pause!).
+  clearStackParting(coveredBelow ? "above" : "all");
+
+  if (targetEl && (stageEl.classList.contains("is-open") || stageEl.classList.contains("is-stage-mounted")) && typeof focusCardEl.animate === "function") {
+    // 2. Measure true 100% unscaled rects (immune to .is-pressing scale(0.984) transition!)
+    const baseRect = measureUnscaledRect(focusCardEl);
+    const toRect = measureUnscaledRect(targetEl);
+    const inView = toRect && toRect.bottom > 0 && toRect.top < window.innerHeight && toRect.width > 40;
+
+    if (inView && baseRect && baseRect.width > 40 && currentRect.width > 40) {
       emuState.closingCardId = closingId;
       if (mirrorEl) {
         mirrorEl.classList.toggle("is-active", keepInline);
+        if (keepInline) syncRipplePhase(mirrorEl);
       }
 
       const startDx = (currentRect.left + currentRect.width / 2) - (baseRect.left + baseRect.width / 2);
@@ -998,18 +1052,21 @@ function stopAllEmulationAndCloseFocus(instant = false) {
         emuState.mode = "inline";
         try { bridge?.triggerHaptic?.(false); } catch {}
         syncWalletCardStates();
+        syncRipplePhase(targetEl);
       } else {
         stopHardwareEmulation(true);
       }
       syncBackInterceptor();
 
+      // Pure transform-only WAAPI -> 100% GPU compositor thread; crisp duration avoids sluggish tail
+      const closeDuration = coveredBelow ? 235 : 265;
       const anim = focusCardEl.animate(
         [
-          { transform: `translate3d(${startDx}px, ${startDy}px, 0) scale(${startSx}, ${startSy})`, boxShadow: "var(--shadow-focus)" },
-          { transform: `translate3d(${endDx}px, ${endDy}px, 0) scale(${endSx}, ${endSy})`, boxShadow: "var(--shadow-pass)" },
+          { transform: `translate3d(${startDx}px, ${startDy}px, 0) scale(${startSx}, ${startSy})` },
+          { transform: `translate3d(${endDx}px, ${endDy}px, 0) scale(${endSx}, ${endSy})` },
         ],
         {
-          duration: 310,
+          duration: closeDuration,
           easing: "cubic-bezier(0.22, 1, 0.36, 1)",
           fill: "both",
         }
@@ -1021,15 +1078,24 @@ function stopAllEmulationAndCloseFocus(instant = false) {
         // Same-frame pixel handoff: reveal landed stack card & hide focus overlay together
         emuState.activeAnim = null;
         emuState.closingCardId = "";
+        if (keepInline) syncRipplePhase(targetEl);
         clearFlipHiddenCards();
         stageEl.classList.remove("is-closing", "is-stage-mounted");
         anim.cancel();
+        if (coveredBelow) {
+          // Now that upper card sits cleanly at its real stack z-index, glide lower cards smoothly over it
+          requestAnimationFrame(() => {
+            if (flipGen !== myGen) return;
+            clearStackParting("below");
+          });
+        }
       };
       return;
     }
   }
 
   emuState.closingCardId = "";
+  clearStackParting();
   stageEl.classList.remove("is-open", "is-closing", "is-stage-mounted");
   stageEl.setAttribute("aria-hidden", "true");
   clearFlipHiddenCards();
@@ -1139,6 +1205,7 @@ function updateQuickButtonVisual(quickBtn, active) {
     quickBtn.append(pulse1, pulse2, tapRipple, dot);
   }
   quickBtn.append(existingWave || createWaveSvg());
+  if (active) syncRipplePhase(quickBtn);
 }
 
 function isCardInlineActive(cardId) {
