@@ -377,8 +377,7 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   transition:
     margin-top 0.36s var(--ease-spring),
     transform 0.28s var(--ease-spring),
-    box-shadow 0.28s var(--ease-spring),
-    opacity 0.18s ease;
+    box-shadow 0.28s var(--ease-spring);
 }
 
 /* True Google Wallet tight overlap: every upper card reveals a crisp ~68px header strip */
@@ -508,22 +507,46 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   align-items: flex-start;
   justify-content: center;
   padding: calc(clamp(68px, 11dvh, 124px) + var(--safe-top)) max(22px, var(--safe-right)) calc(32px + var(--safe-bottom)) max(22px, var(--safe-left));
-  background: var(--focus-bg);
-  backdrop-filter: saturate(180%) blur(28px);
-  -webkit-backdrop-filter: saturate(180%) blur(28px);
-  opacity: 0;
+  background: transparent;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.28s var(--ease-spring), visibility 0.28s linear;
 }
 
 .focus-stage.is-open {
-  opacity: 1;
   visibility: visible;
   pointer-events: auto;
 }
 
+.focus-stage.is-closing {
+  visibility: visible;
+  pointer-events: none;
+}
+
+.focus-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--focus-bg);
+  backdrop-filter: saturate(180%) blur(28px);
+  -webkit-backdrop-filter: saturate(180%) blur(28px);
+  opacity: 0;
+  transition: opacity 0.26s var(--ease-spring);
+}
+
+.focus-stage.is-open .focus-backdrop {
+  opacity: 1;
+}
+
+.focus-stage.is-closing .focus-backdrop {
+  opacity: 0;
+  transition: opacity 0.24s ease;
+}
+
 .focus-inner {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
   width: min(390px, 100%);
   display: flex;
   flex-direction: column;
@@ -542,6 +565,13 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
 .focus-stage.is-open .focus-meta {
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
+}
+
+.focus-stage.is-closing .focus-beacon,
+.focus-stage.is-closing .focus-meta {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0) scale(0.95);
+  transition: opacity 0.16s ease, transform 0.22s var(--ease-spring);
 }
 
 /* Raised Circular Contactless Beacon (Google Pay Proportion) */
@@ -596,8 +626,14 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   flex-direction: column;
   justify-content: space-between;
   gap: 14px;
+  pointer-events: auto;
   cursor: pointer;
-  transition: transform 0.2s var(--ease-spring);
+  will-change: transform;
+  transition: transform 0.2s var(--ease-spring), box-shadow 0.26s var(--ease-spring);
+}
+
+.focus-stage.is-closing .focus-card {
+  box-shadow: var(--shadow-pass);
 }
 
 .focus-card.is-pressing {
@@ -2056,7 +2092,7 @@ section.tab-panel.is-active {
    About / GitHub Row & First-Launch Disclaimer Modal
    ========================================================================== */
 .wallet-card.is-flip-hidden {
-  opacity: 0 !important;
+  visibility: hidden !important;
   pointer-events: none;
 }
 

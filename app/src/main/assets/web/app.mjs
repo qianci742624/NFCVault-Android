@@ -785,6 +785,7 @@ function openFocusOverlayWithFlip(cardId) {
 
   focusCardEl.style.transition = "none";
   focusCardEl.style.transform = "";
+  stageEl.classList.remove("is-closing");
   stageEl.classList.add("is-open");
   stageEl.setAttribute("aria-hidden", "false");
 
@@ -855,17 +856,18 @@ function stopAllEmulationAndCloseFocus(instant = false) {
     const inView = toRect.bottom > 0 && toRect.top < window.innerHeight && toRect.width > 40;
 
     if (inView && fromRect.width > 40) {
-      // Lock underlying stack card hidden until the fly-back animation lands cleanly
+      // Lock underlying stack card hidden while solid #focus-card flies back cleanly
       flipClosingCardId = closingId;
       const dx = (toRect.left + toRect.width / 2) - (fromRect.left + fromRect.width / 2);
       const dy = (toRect.top + toRect.height / 2) - (fromRect.top + fromRect.height / 2);
       const sx = toRect.width / fromRect.width;
       const sy = toRect.height / fromRect.height;
 
-      focusCardEl.style.transition = "transform 0.30s cubic-bezier(0.32, 0.72, 0, 1)";
-      focusCardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
       stageEl.classList.remove("is-open");
+      stageEl.classList.add("is-closing");
       stageEl.setAttribute("aria-hidden", "true");
+      focusCardEl.style.transition = "transform 0.29s cubic-bezier(0.32, 0.72, 0, 1), box-shadow 0.26s ease";
+      focusCardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
 
       if (keepInline) {
         try { bridge?.triggerHaptic?.(false); } catch {}
@@ -876,18 +878,19 @@ function stopAllEmulationAndCloseFocus(instant = false) {
 
       setTimeout(() => {
         if (flipGen !== myGen) return;
+        // Same-frame handoff: reveal landed stack card & hide focus stage together
         flipClosingCardId = null;
+        clearFlipHiddenCards();
+        stageEl.classList.remove("is-closing");
         focusCardEl.style.transition = "";
         focusCardEl.style.transform = "";
-        clearFlipHiddenCards();
-        renderWallet();
-      }, 310);
+      }, 300);
       return;
     }
   }
 
   flipClosingCardId = null;
-  stageEl.classList.remove("is-open");
+  stageEl.classList.remove("is-open", "is-closing");
   stageEl.setAttribute("aria-hidden", "true");
   focusCardEl.style.transition = "";
   focusCardEl.style.transform = "";
@@ -1905,7 +1908,7 @@ window.__vaultEvents = {
       focusCardId = null;
       const stageEl = el("focus-stage");
       const focusCardEl = el("focus-card");
-      stageEl.classList.remove("is-open");
+      stageEl.classList.remove("is-open", "is-closing");
       stageEl.setAttribute("aria-hidden", "true");
       el("focus-beacon").classList.remove("is-tapped");
       focusCardEl.style.transition = "";
