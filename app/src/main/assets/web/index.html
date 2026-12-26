@@ -390,11 +390,42 @@
         <div class="setting-row-stack">
           <div class="setting-label-row">
             <span>外观模式</span>
+            <span id="theme-current-label" class="setting-value-hint">跟随系统</span>
           </div>
-          <div class="seg-control" role="radiogroup" aria-label="外观模式">
-            <button type="button" class="seg-choice theme-btn" data-theme-value="auto" aria-pressed="true">跟随系统</button>
-            <button type="button" class="seg-choice theme-btn" data-theme-value="light" aria-pressed="false">浅色</button>
-            <button type="button" class="seg-choice theme-btn" data-theme-value="dark" aria-pressed="false">深色</button>
+          <div class="theme-grid" role="radiogroup" aria-label="外观模式">
+            <button type="button" class="theme-card theme-btn" data-theme-value="auto" aria-pressed="true">
+              <span class="theme-preview theme-preview-auto" aria-hidden="true">
+                <span class="tp-half tp-light">
+                  <span class="tp-card"></span>
+                  <span class="tp-bar"></span>
+                </span>
+                <span class="tp-half tp-dark">
+                  <span class="tp-card"></span>
+                  <span class="tp-bar"></span>
+                </span>
+              </span>
+              <span class="theme-card-label">跟随系统</span>
+            </button>
+
+            <button type="button" class="theme-card theme-btn" data-theme-value="light" aria-pressed="false">
+              <span class="theme-preview theme-preview-light" aria-hidden="true">
+                <span class="tp-card">
+                  <span class="tp-chip"></span>
+                </span>
+                <span class="tp-bar"></span>
+              </span>
+              <span class="theme-card-label">浅色</span>
+            </button>
+
+            <button type="button" class="theme-card theme-btn" data-theme-value="dark" aria-pressed="false">
+              <span class="theme-preview theme-preview-dark" aria-hidden="true">
+                <span class="tp-card">
+                  <span class="tp-chip"></span>
+                </span>
+                <span class="tp-bar"></span>
+              </span>
+              <span class="theme-card-label">深色</span>
+            </button>
           </div>
         </div>
 

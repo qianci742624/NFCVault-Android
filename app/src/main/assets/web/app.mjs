@@ -106,6 +106,10 @@ function applyTheme(mode, persist = true) {
   for (const btn of themeButtons) {
     btn.setAttribute("aria-pressed", String(btn.dataset.themeValue === valid));
   }
+  const labelNode = el("theme-current-label");
+  if (labelNode) {
+    labelNode.textContent = valid === "light" ? "浅色" : (valid === "dark" ? "深色" : "跟随系统");
+  }
   if (persist) {
     try { localStorage.setItem(THEME_KEY, valid); } catch {}
   }
@@ -118,7 +122,7 @@ try { initTheme = localStorage.getItem(THEME_KEY) || "auto"; } catch {}
 applyTheme(initTheme, false);
 
 for (const btn of themeButtons) {
-  btn.addEventListener("click", () => applyTheme(btn.dataset.themeValue));
+  btn.addEventListener("click", () => { applyTheme(btn.dataset.themeValue); try { bridge?.triggerHaptic?.(false); } catch {} });
 }
 darkMedia.addEventListener("change", () => {
   if (rootEl.getAttribute("data-theme") === "auto") applyTheme("auto", false);
