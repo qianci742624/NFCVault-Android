@@ -505,9 +505,9 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   inset: 0;
   z-index: 55;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: calc(24px + var(--safe-top)) max(22px, var(--safe-right)) calc(32px + var(--safe-bottom)) max(22px, var(--safe-left));
+  padding: calc(clamp(68px, 11dvh, 124px) + var(--safe-top)) max(22px, var(--safe-right)) calc(32px + var(--safe-bottom)) max(22px, var(--safe-left));
   background: var(--focus-bg);
   backdrop-filter: saturate(180%) blur(28px);
   -webkit-backdrop-filter: saturate(180%) blur(28px);
@@ -528,7 +528,7 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 26px;
+  gap: 0;
 }
 
 .focus-beacon,
@@ -544,11 +544,12 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   transform: translate3d(0, 0, 0) scale(1);
 }
 
-/* Centered Circular Contactless Beacon */
+/* Raised Circular Contactless Beacon (Google Pay Proportion) */
 .focus-beacon {
   position: relative;
-  width: 68px;
-  height: 68px;
+  width: 78px;
+  height: 78px;
+  margin-bottom: clamp(46px, 7.5dvh, 72px);
   border-radius: 50%;
   background: var(--accent-soft);
   color: var(--accent);
@@ -558,8 +559,8 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
 }
 
 .focus-beacon svg {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   position: relative;
   z-index: 1;
 }
@@ -703,30 +704,20 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
 
 .focus-meta {
   width: 100%;
+  margin-top: 16px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   text-align: center;
 }
 
 .focus-caption {
-  font-size: 15px;
-  font-weight: 620;
+  font-size: 15.5px;
+  font-weight: 640;
   letter-spacing: -0.01em;
   line-height: 22px;
   color: var(--text);
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.focus-status {
-  font-size: 12.5px;
-  line-height: 20px;
-  min-height: 20px;
-  color: var(--muted);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1131,14 +1122,24 @@ code { font-family: var(--font-mono); font-size: 12px; }
 
   .tab-panel { display: flex !important; flex-direction: column; animation: none; }
 
+  .focus-stage {
+    align-items: center;
+    padding-top: calc(16px + var(--safe-top));
+  }
+
   .focus-inner {
     width: min(440px, 90vw);
-    gap: 16px;
   }
 
   .focus-beacon {
-    width: 52px;
-    height: 52px;
+    width: 56px;
+    height: 56px;
+    margin-bottom: 18px;
+  }
+
+  .focus-beacon svg {
+    width: 24px;
+    height: 24px;
   }
 }
 

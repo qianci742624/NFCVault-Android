@@ -654,13 +654,15 @@ function bindSimpleGestures(element, onTap, onLongPress) {
     startX = e.clientX;
     startY = e.clientY;
     element.classList.add("is-pressing");
-    timer = setTimeout(() => {
-      longPressed = true;
-      timer = null;
-      element.classList.remove("is-pressing");
-      try { bridge?.triggerHaptic?.(true); } catch {}
-      onLongPress?.();
-    }, 430);
+    if (typeof onLongPress === "function") {
+      timer = setTimeout(() => {
+        longPressed = true;
+        timer = null;
+        element.classList.remove("is-pressing");
+        try { bridge?.triggerHaptic?.(true); } catch {}
+        onLongPress();
+      }, 430);
+    }
   });
 
   element.addEventListener("pointermove", (e) => {
@@ -893,27 +895,12 @@ function renderFocusStage() {
     el("focus-caption").textContent = card.name;
   }
 
-  const isHce = card.id === hwState.activeHceId;
-  const isRoot = card.id === hwState.activeRootCardId;
-  if (hwState.lastApduStatus) {
-    el("focus-status").textContent = hwState.lastApduStatus;
-  } else if (isHce && isRoot) {
-    el("focus-status").textContent = "HCE + Root UID 模拟中 · 轻点取消";
-  } else if (isHce) {
-    el("focus-status").textContent = hwState.listenOnly
-      ? "纯被读模式已就绪 · 轻点卡片取消模拟"
-      : "贴近读卡器或另一部手机 · 轻点取消";
-  } else if (isRoot) {
-    el("focus-status").textContent = "Root 静态 UID 已生效 · 轻点卡片取消";
-  } else {
-    el("focus-status").textContent = "准备模拟 · 轻点卡片取消";
-  }
 }
 
 bindSimpleGestures(
   el("focus-card"),
   () => stopAllEmulationAndCloseFocus(),
-  () => { if (focusCardId) openEditSheet(focusCardId); }
+  null
 );
 
 let stageBackdropDown = false;
