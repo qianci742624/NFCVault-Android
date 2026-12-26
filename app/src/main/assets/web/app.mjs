@@ -144,7 +144,7 @@ try { initTheme = localStorage.getItem(THEME_KEY) || "auto"; } catch {}
 applyTheme(initTheme, false);
 
 for (const btn of themeButtons) {
-  btn.addEventListener("click", () => { applyTheme(btn.dataset.themeValue); try { bridge?.triggerHaptic?.(false); } catch {} });
+  btn.addEventListener("click", () => { applyTheme(btn.dataset.themeValue); emitHaptic(false) });
 }
 darkMedia.addEventListener("change", () => {
   if (rootEl.getAttribute("data-theme") === "auto") applyTheme("auto", false);
@@ -180,6 +180,11 @@ function saveSettings() {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(userSettings)); } catch {}
 }
 
+function emitHaptic(heavy = false) {
+  if (!userSettings.haptic) return;
+  try { bridge?.triggerHaptic?.(Boolean(heavy)); } catch {}
+}
+
 const densityButtons = [...document.querySelectorAll(".density-btn")];
 
 function applySettings() {
@@ -196,6 +201,12 @@ function applySettings() {
   el("setting-default-hide").checked = Boolean(userSettings.defaultHide);
   el("setting-auto-read").checked = Boolean(userSettings.autoRead);
   el("setting-auto-write").checked = Boolean(userSettings.autoWrite);
+  if (typeof bridge?.getHapticPreference === "function") {
+    try {
+      const pref = bridge.getHapticPreference();
+      if (pref === 0 || pref === 1) userSettings.haptic = pref === 1;
+    } catch {}
+  }
   el("setting-keep-awake").checked = Boolean(userSettings.keepAwake);
   el("setting-haptic").checked = Boolean(userSettings.haptic);
   try { bridge?.setHapticEnabled?.(Boolean(userSettings.haptic)); } catch {}
@@ -210,7 +221,7 @@ for (const btn of densityButtons) {
     userSettings.density = btn.dataset.density;
     saveSettings();
     applySettings();
-    try { bridge?.triggerHaptic?.(false); } catch {}
+    emitHaptic(false)
   });
 }
 
@@ -298,7 +309,7 @@ el("disclaimer-accept").addEventListener("click", () => {
   try { localStorage.setItem(DISCLAIMER_KEY, DISCLAIMER_VERSION); } catch {}
   disclaimerMandatory = false;
   closeDisclaimerModal();
-  try { bridge?.triggerHaptic?.(false); } catch {}
+  emitHaptic(false)
 });
 
 el("disclaimer-decline").addEventListener("click", () => {
@@ -578,7 +589,7 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
     cardEl.classList.add("is-dragging");
     stackEl.classList.add("is-dragging-active");
     try { cardEl.setPointerCapture(e.pointerId); } catch {}
-    try { bridge?.triggerHaptic?.(false); } catch {}
+    emitHaptic(false)
   };
 
   const updateDrag = (e) => {
@@ -596,7 +607,7 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
 
     if (nextIdx !== targetIndex) {
       targetIndex = nextIdx;
-      try { bridge?.triggerHaptic?.(false); } catch {}
+      emitHaptic(false)
       siblingEls.forEach((sib, idx) => {
         if (idx === cardIndex) return;
         if (targetIndex > cardIndex && idx > cardIndex && idx <= targetIndex) {
@@ -649,7 +660,7 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
       cardEl.classList.remove("is-pressing");
       cardEl.classList.add("is-armed");
       try { cardEl.setPointerCapture(activePointerId); } catch {}
-      try { bridge?.triggerHaptic?.(true); } catch {}
+      emitHaptic(true)
     }, 340);
   });
 
@@ -722,7 +733,7 @@ function bindSimpleGestures(element, onTap, onLongPress) {
         longPressed = true;
         timer = null;
         element.classList.remove("is-pressing");
-        try { bridge?.triggerHaptic?.(true); } catch {}
+        emitHaptic(true)
         onLongPress();
       }, 430);
     }
@@ -847,7 +858,7 @@ function stopHardwareEmulation(withHaptic = true) {
     }
   }
   if (withHaptic) {
-    try { bridge?.triggerHaptic?.(false); } catch {}
+    emitHaptic(false)
   }
   syncWalletCardStates();
 }
@@ -1058,7 +1069,7 @@ function stopAllEmulationAndCloseFocus(instant = false) {
 
       if (keepInline) {
         emuState.mode = "inline";
-        try { bridge?.triggerHaptic?.(false); } catch {}
+        emitHaptic(false)
         syncWalletCardStates();
         syncRipplePhase(targetEl);
       } else {
@@ -1112,7 +1123,7 @@ function stopAllEmulationAndCloseFocus(instant = false) {
   clearFlipHiddenCards();
   if (keepInline) {
     emuState.mode = "inline";
-    try { bridge?.triggerHaptic?.(false); } catch {}
+    emitHaptic(false)
     syncWalletCardStates();
   } else {
     stopHardwareEmulation(true);
@@ -1510,7 +1521,7 @@ function renderWriteSources() {
       if (userSettings.autoWrite || hwState.writeMode) {
         armSelectedWriteSource();
       }
-      try { bridge?.triggerHaptic?.(false); } catch {}
+      emitHaptic(false)
     });
 
     list.append(btn);
@@ -1634,7 +1645,7 @@ function clearCreateForm(showFeedback = false, deleteStagedBg = true) {
   updateClearButtonState();
   renderWriteSources();
   if (showFeedback) {
-    try { bridge?.triggerHaptic?.(false); } catch {}
+    emitHaptic(false)
   }
 }
 
@@ -2188,7 +2199,7 @@ window.__vaultEvents = {
       createBgFile = info.fileName;
       renderCreateBgPreview();
     }
-    try { bridge?.triggerHaptic?.(false); } catch {}
+    emitHaptic(false)
   },
 
   onBackgroundStopped() {

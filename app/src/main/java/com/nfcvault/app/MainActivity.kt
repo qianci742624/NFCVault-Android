@@ -21,6 +21,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import android.util.Base64
 import android.webkit.JavascriptInterface
@@ -47,6 +48,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
+    private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var store: VaultStore
     private lateinit var rootEngine: RootUidEngine
@@ -130,6 +132,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         applySystemBars(isSystemDark())
 
         store = VaultStore(applicationContext)
+        hapticEnabled = store.isHapticEnabled()
         if (!store.isBackgroundEmulationEnabled()) {
             store.clearActiveHce()
             HceKeepAliveService.stop(this)
@@ -147,22 +150,45 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         }
         foregroundPendingIntent = PendingIntent.getActivity(this, 0, nfcIntent, piFlags)
 
-        val root = FrameLayout(this)
-        webView = WebView(this).apply {
+        rootContainer = FrameLayout(this).apply {
+            isHapticFeedbackEnabled = hapticEnabled
+        }
+        webView = object : WebView(this) {
+            override fun performHapticFeedback(feedbackConstant: Int): Boolean {
+                if (!hapticEnabled) return false
+                if (feedbackConstant == HapticFeedbackConstants.LONG_PRESS &&
+                    hitTestResult.type != HitTestResult.EDIT_TEXT_TYPE
+                ) {
+                    return false
+                }
+                return super.performHapticFeedback(feedbackConstant)
+            }
+
+            override fun performHapticFeedback(feedbackConstant: Int, flags: Int): Boolean {
+                if (!hapticEnabled) return false
+                if (feedbackConstant == HapticFeedbackConstants.LONG_PRESS &&
+                    hitTestResult.type != HitTestResult.EDIT_TEXT_TYPE
+                ) {
+                    return false
+                }
+                return super.performHapticFeedback(feedbackConstant, flags)
+            }
+        }.apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
+            isHapticFeedbackEnabled = hapticEnabled
             setBackgroundColor(if (isSystemDark()) Color.parseColor("#080809") else Color.parseColor("#F6F5F2"))
             setOnLongClickListener { view ->
                 val hit = (view as? WebView)?.hitTestResult
                 hit?.type != WebView.HitTestResult.EDIT_TEXT_TYPE
             }
         }
-        root.addView(webView)
-        setContentView(root)
+        rootContainer.addView(webView)
+        setContentView(rootContainer)
 
-        setupWindowInsets(root)
+        setupWindowInsets(rootContainer)
         configureWebView()
 
         backCallback = object : OnBackPressedCallback(false) {
@@ -544,12 +570,25 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
         @JavascriptInterface
         fun triggerHaptic(heavy: Boolean) {
+            if (!hapticEnabled) return
             nfcExecutor.execute { hapticTick(heavy) }
         }
 
         @JavascriptInterface
+        fun getHapticPreference(): Int = store.getHapticPreferenceState()
+
+        @JavascriptInterface
         fun setHapticEnabled(enabled: Boolean) {
             hapticEnabled = enabled
+            store.setHapticEnabled(enabled)
+            runOnUiThread {
+                if (::rootContainer.isInitialized) {
+                    rootContainer.isHapticFeedbackEnabled = enabled
+                }
+                if (::webView.isInitialized) {
+                    webView.isHapticFeedbackEnabled = enabled
+                }
+            }
         }
 
         @JavascriptInterface

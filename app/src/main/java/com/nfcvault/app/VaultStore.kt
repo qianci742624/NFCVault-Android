@@ -69,6 +69,17 @@ class VaultStore(context: Context) {
         prefs.edit().putBoolean(KEY_BG_EMULATION, enabled).apply()
     }
 
+    fun isHapticEnabled(): Boolean = prefs.getBoolean(KEY_HAPTIC_ENABLED, true)
+
+    fun getHapticPreferenceState(): Int {
+        if (!prefs.contains(KEY_HAPTIC_ENABLED)) return -1
+        return if (prefs.getBoolean(KEY_HAPTIC_ENABLED, true)) 1 else 0
+    }
+
+    fun setHapticEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HAPTIC_ENABLED, enabled).apply()
+    }
+
     fun getAcceptedDisclaimerVersion(): String = prefs.getString(KEY_DISCLAIMER_VER, "") ?: ""
 
     fun setAcceptedDisclaimerVersion(version: String) {
@@ -110,6 +121,7 @@ class VaultStore(context: Context) {
         private const val KEY_ACTIVE_HCE_NAME = "active_hce_name"
         private const val KEY_ACTIVE_HCE_NDEF = "active_hce_ndef"
         private const val KEY_BG_EMULATION = "background_emulation_enabled"
+        private const val KEY_HAPTIC_ENABLED = "haptic_enabled"
         private const val KEY_DISCLAIMER_VER = "accepted_disclaimer_version"
         private const val KEY_ACTIVE_ROOT_CARD_ID = "active_root_card_id"
         private const val KEY_ACTIVE_ROOT_UID = "active_root_uid"
