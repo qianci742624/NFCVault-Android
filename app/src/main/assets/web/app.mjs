@@ -20,7 +20,6 @@ let editingCardId = null;
 let focusCardId = null;
 let editSheetOpen = false;
 let settingsSheetOpen = false;
-let reorderMode = false;
 
 const SETTINGS_KEY = "nfcvault-settings-v1";
 let userSettings = {
@@ -65,7 +64,7 @@ document.addEventListener("contextmenu", (e) => {
 // ---------------------------------------------------------------------------
 function syncBackInterceptor() {
   const inSubTab = !landscapeMedia.matches && currentTab !== "cards";
-  const shouldIntercept = editSheetOpen || settingsSheetOpen || Boolean(focusCardId) || reorderMode || inSubTab;
+  const shouldIntercept = editSheetOpen || settingsSheetOpen || Boolean(focusCardId) || inSubTab;
   try {
     bridge?.setBackInterceptEnabled?.(shouldIntercept);
   } catch {}
@@ -82,10 +81,6 @@ function handleNativeBack() {
   }
   if (focusCardId) {
     stopAllEmulationAndCloseFocus();
-    return;
-  }
-  if (reorderMode) {
-    setReorderMode(false);
     return;
   }
   if (!landscapeMedia.matches && currentTab !== "cards") {
@@ -249,10 +244,6 @@ function selectSplitTab(name, armHardware = true) {
 
 function selectTab(name) {
   currentTab = ["cards", "read", "write"].includes(name) ? name : "cards";
-  if (currentTab !== "cards" && reorderMode) {
-    reorderMode = false;
-    updateReorderUi();
-  }
   for (const btn of dockButtons) {
     const active = btn.dataset.tab === currentTab;
     btn.classList.toggle("is-active", active);
@@ -363,56 +354,9 @@ function createWaveSvg() {
   return svg;
 }
 
-function createGripSvg() {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("class", "drag-grip-icon");
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of ["M5 9h14", "M5 15h14"]) {
-    const p = document.createElementNS(ns, "path");
-    p.setAttribute("d", d);
-    svg.append(p);
-  }
-  return svg;
-}
-
 // ---------------------------------------------------------------------------
-// 5. Reorder Mode & Smooth Stack Drag-and-Drop Engine
+// 5. Long-Press Stack Gesture & Drag-to-Reorder Engine
 // ---------------------------------------------------------------------------
-function updateReorderUi() {
-  const canReorder = cards.length >= 2;
-  if (!canReorder) reorderMode = false;
-
-  const btn1 = el("reorder-toggle");
-  const btn2 = el("reorder-pill-top");
-  btn1.hidden = !canReorder;
-  btn2.hidden = !canReorder;
-
-  btn1.textContent = reorderMode ? "完成" : "排序";
-  btn2.textContent = reorderMode ? "完成排序" : "排序";
-  btn1.classList.toggle("is-active-mode", reorderMode);
-  btn2.classList.toggle("is-active-mode", reorderMode);
-
-  el("wallet-tip").textContent = reorderMode
-    ? "上下拖动卡片调整顺序 · 点右上角完成"
-    : "点卡面全屏 · 点右上角快捷开关 · 长按编辑";
-  el("wallet-stack").classList.toggle("is-reorder-mode", reorderMode);
-}
-
-function setReorderMode(on) {
-  reorderMode = Boolean(on) && cards.length >= 2;
-  updateReorderUi();
-  renderWallet();
-  syncBackInterceptor();
-}
-
-el("reorder-toggle").addEventListener("click", () => setReorderMode(!reorderMode));
-el("reorder-pill-top").addEventListener("click", () => setReorderMode(!reorderMode));
 
 function getScrollContainer() {
   const pane = document.querySelector(".pane-primary");
@@ -503,6 +447,13 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
     renderWriteSources();
   };
 
+  // Prevent Android WebView from hijacking vertical drag into page scroll once armed
+  cardEl.addEventListener("touchmove", (e) => {
+    if (armed || dragging) {
+      e.preventDefault();
+    }
+  }, { passive: false });
+
   cardEl.addEventListener("pointerdown", (e) => {
     if (e.button && e.button !== 0) return;
     if (e.target.closest(".quick-emulate-btn")) return;
@@ -513,20 +464,15 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
     dragging = false;
     cancelledByScroll = false;
 
-    if (reorderMode) {
-      cardEl.classList.add("is-armed");
-      try { cardEl.setPointerCapture(e.pointerId); } catch {}
-      return;
-    }
-
     cardEl.classList.add("is-pressing");
     holdTimer = setTimeout(() => {
       holdTimer = null;
       armed = true;
       cardEl.classList.remove("is-pressing");
       cardEl.classList.add("is-armed");
+      try { cardEl.setPointerCapture(activePointerId); } catch {}
       try { bridge?.triggerHaptic?.(true); } catch {}
-    }, 360);
+    }, 340);
   });
 
   cardEl.addEventListener("pointermove", (e) => {
@@ -535,12 +481,8 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
     const dy = Math.abs(e.clientY - startY);
 
     if (dragging) { e.preventDefault(); updateDrag(e); return; }
-    if (reorderMode) {
-      if (dy > 6) { e.preventDefault(); beginDrag(e); updateDrag(e); }
-      return;
-    }
     if (armed) {
-      if (dy > 12 && cards.length >= 2) { e.preventDefault(); beginDrag(e); updateDrag(e); }
+      if (dy > 8 && cards.length >= 2) { e.preventDefault(); beginDrag(e); updateDrag(e); }
       return;
     }
     if (dx > 10 || dy > 10) {
@@ -557,7 +499,6 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
     cardEl.classList.remove("is-pressing", "is-armed");
 
     if (dragging) { finishDrag(true); return; }
-    if (reorderMode) return;
     if (armed) { armed = false; openEditSheet(card.id); return; }
 
     if (!cancelledByScroll) {
@@ -794,7 +735,6 @@ function renderWallet() {
   el("card-count").textContent = `${cards.length} 张`;
   el("empty-state").hidden = cards.length > 0;
   el("wallet-tip").hidden = cards.length === 0;
-  updateReorderUi();
 
   const stack = el("wallet-stack");
   stack.replaceChildren();
@@ -834,34 +774,30 @@ function renderWallet() {
     const right = document.createElement("div");
     right.className = "wallet-card-right";
 
-    if (reorderMode) {
-      right.append(createGripSvg());
-    } else {
-      if (!hidden) {
-        const kindSpan = document.createElement("span");
-        kindSpan.className = "wallet-card-kind";
-        kindSpan.textContent = kindLabel(card.kind);
-        right.append(kindSpan);
-      }
-      const quickBtn = document.createElement("button");
-      quickBtn.type = "button";
-      quickBtn.className = "quick-emulate-btn" + (isHce || isRoot ? " is-active" : "");
-      quickBtn.setAttribute("aria-label", isHce || isRoot ? "停止快捷模拟" : "快捷模拟");
-      quickBtn.setAttribute("aria-pressed", String(isHce || isRoot));
-      if (isHce || isRoot) {
-        const dot = document.createElement("span");
-        dot.className = "wallet-active-dot";
-        quickBtn.append(dot);
-      }
-      quickBtn.append(createWaveSvg());
-      quickBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
-      quickBtn.addEventListener("pointerup", (e) => e.stopPropagation());
-      quickBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        toggleInlineEmulation(card);
-      });
-      right.append(quickBtn);
+    if (!hidden) {
+      const kindSpan = document.createElement("span");
+      kindSpan.className = "wallet-card-kind";
+      kindSpan.textContent = kindLabel(card.kind);
+      right.append(kindSpan);
     }
+    const quickBtn = document.createElement("button");
+    quickBtn.type = "button";
+    quickBtn.className = "quick-emulate-btn" + (isHce || isRoot ? " is-active" : "");
+    quickBtn.setAttribute("aria-label", isHce || isRoot ? "停止快捷模拟" : "快捷模拟");
+    quickBtn.setAttribute("aria-pressed", String(isHce || isRoot));
+    if (isHce || isRoot) {
+      const dot = document.createElement("span");
+      dot.className = "wallet-active-dot";
+      quickBtn.append(dot);
+    }
+    quickBtn.append(createWaveSvg());
+    quickBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    quickBtn.addEventListener("pointerup", (e) => e.stopPropagation());
+    quickBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleInlineEmulation(card);
+    });
+    right.append(quickBtn);
 
     top.append(nameEl, right);
     item.append(top);
