@@ -750,11 +750,18 @@ function bindSimpleGestures(element, onTap, onLongPress) {
 // ---------------------------------------------------------------------------
 let focusOpenedAt = 0;
 
+function snapToDevicePixel(val) {
+  const dpr = window.devicePixelRatio || 1;
+  return Math.round(val * dpr) / dpr;
+}
+
 function cancelActiveFlipAnim() {
   if (emuState.activeAnim) {
     try { emuState.activeAnim.cancel(); } catch {}
     emuState.activeAnim = null;
   }
+  const focusCardEl = el("focus-card");
+  if (focusCardEl) focusCardEl.style.transformOrigin = "";
 }
 
 function findStackCardEl(cardId) {
@@ -890,15 +897,8 @@ function openFocusOverlayWithFlip(cardId, mirrorStartActive) {
   }
 
   const sourceEl = findStackCardEl(cardId);
-  // Capture true visual rect (if user just tapped) and immediately clear any .is-pressing transition on sourceEl
-  const fromRect = midAirRect || (sourceEl ? sourceEl.getBoundingClientRect() : null);
-  if (sourceEl) {
-    const prevT = sourceEl.style.transition;
-    sourceEl.classList.remove("is-pressing");
-    sourceEl.style.transition = "none";
-    sourceEl.getBoundingClientRect();
-    sourceEl.style.transition = prevT;
-  }
+  // Measure unscaled resting source rect so .is-pressing scale(0.988) never creates a start hitch
+  const fromRect = midAirRect || (sourceEl ? measureUnscaledRect(sourceEl) : null);
 
   emuState.mode = "fullscreen";
   emuState.focusCardId = cardId;
@@ -921,19 +921,21 @@ function openFocusOverlayWithFlip(cardId, mirrorStartActive) {
 
   const toRect = measureUnscaledRect(focusCardEl);
   if (fromRect && fromRect.width > 40 && toRect && toRect.width > 40 && typeof focusCardEl.animate === "function") {
-    const dx = (fromRect.left + fromRect.width / 2) - (toRect.left + toRect.width / 2);
-    const dy = (fromRect.top + fromRect.height / 2) - (toRect.top + toRect.height / 2);
-    const sx = fromRect.width / toRect.width;
-    const sy = fromRect.height / toRect.height;
-    const useUniform = Math.abs(sx - sy) < 0.035;
-    const scaleX = sx;
-    const scaleY = useUniform ? sx : sy;
+    const dx = snapToDevicePixel(fromRect.left - toRect.left);
+    const dy = snapToDevicePixel(fromRect.top - toRect.top);
+    const sameSize = Math.abs(fromRect.width - toRect.width) < 1.25 && Math.abs(fromRect.height - toRect.height) < 1.25;
+    const startTransform = sameSize
+      ? `translate3d(${dx}px, ${dy}px, 0)`
+      : `translate3d(${dx}px, ${dy}px, 0) scale(${fromRect.width / toRect.width}, ${fromRect.height / toRect.height})`;
+    const endTransform = sameSize ? "translate3d(0, 0, 0)" : "translate3d(0, 0, 0) scale(1, 1)";
+
+    focusCardEl.style.transformOrigin = "0 0";
 
     // Pure transform-only WAAPI -> 100% GPU compositor thread at locked 120Hz
     const anim = focusCardEl.animate(
       [
-        { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})` },
-        { transform: "translate3d(0, 0, 0) scale(1, 1)" },
+        { transform: startTransform },
+        { transform: endTransform },
       ],
       {
         duration: 340,
@@ -947,6 +949,7 @@ function openFocusOverlayWithFlip(cardId, mirrorStartActive) {
       if (flipGen !== myGen || emuState.activeAnim !== anim) return;
       emuState.activeAnim = null;
       anim.cancel();
+      focusCardEl.style.transformOrigin = "";
     };
 
     // Trigger backdrop fade, beacon rise, mirror fade-out & stack parting on next frame
@@ -1034,15 +1037,20 @@ function stopAllEmulationAndCloseFocus(instant = false) {
         if (keepInline) syncRipplePhase(mirrorEl);
       }
 
-      const startDx = (currentRect.left + currentRect.width / 2) - (baseRect.left + baseRect.width / 2);
-      const startDy = (currentRect.top + currentRect.height / 2) - (baseRect.top + baseRect.height / 2);
-      const startSx = currentRect.width / baseRect.width;
-      const startSy = Math.abs(startSx - currentRect.height / baseRect.height) < 0.035 ? startSx : (currentRect.height / baseRect.height);
+      const startSameSize = Math.abs(currentRect.width - baseRect.width) < 1.25 && Math.abs(currentRect.height - baseRect.height) < 1.25;
+      const endSameSize = Math.abs(toRect.width - baseRect.width) < 1.25 && Math.abs(toRect.height - baseRect.height) < 1.25;
 
-      const endDx = (toRect.left + toRect.width / 2) - (baseRect.left + baseRect.width / 2);
-      const endDy = (toRect.top + toRect.height / 2) - (baseRect.top + baseRect.height / 2);
-      const endSx = toRect.width / baseRect.width;
-      const endSy = Math.abs(endSx - toRect.height / baseRect.height) < 0.035 ? endSx : (toRect.height / baseRect.height);
+      const startDx = snapToDevicePixel(currentRect.left - baseRect.left);
+      const startDy = snapToDevicePixel(currentRect.top - baseRect.top);
+      const endDx = snapToDevicePixel(toRect.left - baseRect.left);
+      const endDy = snapToDevicePixel(toRect.top - baseRect.top);
+
+      const startTransform = (startSameSize && endSameSize)
+        ? `translate3d(${startDx}px, ${startDy}px, 0)`
+        : `translate3d(${startDx}px, ${startDy}px, 0) scale(${currentRect.width / baseRect.width}, ${currentRect.height / baseRect.height})`;
+      const endTransform = (startSameSize && endSameSize)
+        ? `translate3d(${endDx}px, ${endDy}px, 0)`
+        : `translate3d(${endDx}px, ${endDy}px, 0) scale(${endSameSize ? 1 : toRect.width / baseRect.width}, ${endSameSize ? 1 : toRect.height / baseRect.height})`;
 
       stageEl.classList.remove("is-open");
       stageEl.classList.add("is-closing");
@@ -1058,12 +1066,14 @@ function stopAllEmulationAndCloseFocus(instant = false) {
       }
       syncBackInterceptor();
 
+      focusCardEl.style.transformOrigin = "0 0";
+
       // Pure transform-only WAAPI -> 100% GPU compositor thread; crisp duration avoids sluggish tail
       const closeDuration = coveredBelow ? 235 : 265;
       const anim = focusCardEl.animate(
         [
-          { transform: `translate3d(${startDx}px, ${startDy}px, 0) scale(${startSx}, ${startSy})` },
-          { transform: `translate3d(${endDx}px, ${endDy}px, 0) scale(${endSx}, ${endSy})` },
+          { transform: startTransform },
+          { transform: endTransform },
         ],
         {
           duration: closeDuration,
@@ -1082,6 +1092,7 @@ function stopAllEmulationAndCloseFocus(instant = false) {
         clearFlipHiddenCards();
         stageEl.classList.remove("is-closing", "is-stage-mounted");
         anim.cancel();
+        focusCardEl.style.transformOrigin = "";
         if (coveredBelow) {
           // Now that upper card sits cleanly at its real stack z-index, glide lower cards smoothly over it
           requestAnimationFrame(() => {
@@ -1129,7 +1140,9 @@ function renderFocusStage() {
 
   el("focus-card-name").textContent = card.name;
   const hidden = Boolean(card.hideInfo);
-  el("focus-card-kind").textContent = hidden ? "" : kindLabel(card.kind);
+  const focusKindEl = el("focus-card-kind");
+  focusKindEl.textContent = hidden ? "" : kindLabel(card.kind);
+  focusKindEl.hidden = hidden;
   el("focus-card-bottom").hidden = hidden;
   if (!hidden) {
     const fullContent = card.payloadText || card.summary || "";
