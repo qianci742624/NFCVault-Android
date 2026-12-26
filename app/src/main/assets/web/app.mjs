@@ -744,7 +744,6 @@ function openFocusOverlayWithFlip(cardId) {
 
   focusCardId = cardId;
   focusOpenedAt = Date.now();
-  el("focus-tap-badge").classList.remove("is-visible");
   el("focus-beacon").classList.remove("is-tapped");
 
   renderFocusStage();
@@ -806,7 +805,6 @@ function stopAllEmulationAndCloseFocus(instant = false) {
 
   const stageEl = el("focus-stage");
   const focusCardEl = el("focus-card");
-  el("focus-tap-badge").classList.remove("is-visible");
   el("focus-beacon").classList.remove("is-tapped");
   try { bridge?.setKeepScreenOn?.(false); } catch {}
 
@@ -976,9 +974,18 @@ function renderWallet() {
     quickBtn.setAttribute("aria-label", isHce || isRoot ? "停止快捷模拟" : "快捷模拟");
     quickBtn.setAttribute("aria-pressed", String(isHce || isRoot));
     if (isHce || isRoot) {
+      const pulse1 = document.createElement("span");
+      pulse1.className = "quick-pulse";
+      pulse1.setAttribute("aria-hidden", "true");
+      const pulse2 = document.createElement("span");
+      pulse2.className = "quick-pulse quick-pulse-2";
+      pulse2.setAttribute("aria-hidden", "true");
+      const tapRipple = document.createElement("span");
+      tapRipple.className = "quick-tap-ripple";
+      tapRipple.setAttribute("aria-hidden", "true");
       const dot = document.createElement("span");
       dot.className = "wallet-active-dot";
-      quickBtn.append(dot);
+      quickBtn.append(pulse1, pulse2, tapRipple, dot);
     }
     quickBtn.append(createWaveSvg());
     quickBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -1832,8 +1839,7 @@ window.__vaultEvents = {
       const focusCardEl = el("focus-card");
       stageEl.classList.remove("is-open");
       stageEl.setAttribute("aria-hidden", "true");
-      el("focus-tap-badge").classList.remove("is-visible");
-      el("focus-beacon").classList.remove("is-tapped");
+          el("focus-beacon").classList.remove("is-tapped");
       focusCardEl.style.transition = "";
       focusCardEl.style.transform = "";
       clearFlipHiddenCards();
@@ -1923,15 +1929,27 @@ window.__vaultEvents = {
   },
 
   onEmulationTapped() {
-    const badge = el("focus-tap-badge");
     const beacon = el("focus-beacon");
-    badge.classList.add("is-visible");
-    beacon.classList.add("is-tapped");
+    if (beacon) {
+      beacon.classList.remove("is-tapped");
+      void beacon.offsetWidth;
+      beacon.classList.add("is-tapped");
+    }
+
+    const activeQuickBtns = [...document.querySelectorAll(".quick-emulate-btn.is-active")];
+    for (const btn of activeQuickBtns) {
+      btn.classList.remove("is-tapped");
+      void btn.offsetWidth;
+      btn.classList.add("is-tapped");
+    }
+
     clearTimeout(window.__tapTimer);
     window.__tapTimer = setTimeout(() => {
-      badge.classList.remove("is-visible");
-      beacon.classList.remove("is-tapped");
-    }, 2200);
+      beacon?.classList.remove("is-tapped");
+      for (const btn of document.querySelectorAll(".quick-emulate-btn.is-tapped")) {
+        btn.classList.remove("is-tapped");
+      }
+    }, 1800);
   },
 
   onRootProbe(info) {

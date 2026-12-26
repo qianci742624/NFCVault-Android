@@ -724,31 +724,7 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   white-space: nowrap;
 }
 
-/* Reserved layout slot: fades in/out without ever shifting card or beacon */
-.tap-toast {
-  margin-top: 4px;
-  height: 26px;
-  padding: 0 13px;
-  border-radius: var(--r-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 650;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transform: translate3d(0, 4px, 0) scale(0.94);
-  transition: opacity 0.22s ease, transform 0.24s var(--ease-spring), visibility 0.22s linear;
-}
 
-.tap-toast.is-visible {
-  opacity: 1;
-  visibility: visible;
-  transform: translate3d(0, 0, 0) scale(1);
-}
 
 /* Notice & Empty State */
 .notice-card {
@@ -1551,6 +1527,8 @@ section.tab-panel.is-active {
    v8 Additions: Quick Inline Emulation Toggle Button on Card Top-Right
    ========================================================================== */
 .quick-emulate-btn {
+  position: relative;
+  overflow: visible;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1565,7 +1543,7 @@ section.tab-panel.is-active {
   color: inherit;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 0.2s ease, transform 0.14s ease;
+  transition: background-color 0.24s ease, color 0.24s ease, transform 0.24s var(--ease-overshoot);
 }
 
 .quick-emulate-btn:active {
@@ -1574,13 +1552,86 @@ section.tab-panel.is-active {
 }
 
 .quick-emulate-btn.is-active {
-  background: rgba(52, 211, 153, 0.18);
+  background: rgba(52, 211, 153, 0.20);
   padding: 0 10px;
+}
+
+.quick-emulate-btn.is-active .wallet-active-dot,
+.quick-emulate-btn.is-active .nfc-wave-icon {
+  position: relative;
+  z-index: 1;
+}
+
+.quick-emulate-btn.is-active .wallet-active-dot {
+  animation: quickDotBreath 2s ease-in-out infinite;
 }
 
 .quick-emulate-btn.is-active .nfc-wave-icon {
   opacity: 0.96;
   color: #6ee7b7;
+  transition: color 0.2s ease, opacity 0.2s ease;
+}
+
+.quick-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-pill);
+  border: 1.5px solid rgba(52, 211, 153, 0.72);
+  opacity: 0;
+  pointer-events: none;
+  animation: quickWave 2.1s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+
+.quick-pulse-2 {
+  animation-delay: -1.05s;
+}
+
+.quick-tap-ripple {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-pill);
+  border: 2px solid #10b981;
+  opacity: 0;
+  transform: scale(0.96);
+  pointer-events: none;
+}
+
+@keyframes quickWave {
+  0% { transform: scale(1); opacity: 0.65; }
+  100% { transform: scale(1.26, 1.52); opacity: 0; }
+}
+
+@keyframes quickDotBreath {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(0.82); opacity: 0.72; }
+}
+
+@keyframes quickTapBurst {
+  0% { transform: scale(1); opacity: 0.92; }
+  100% { transform: scale(1.36, 1.66); opacity: 0; }
+}
+
+/* Inline Trigger Feedback (mirrors fullscreen emerald beacon feedback) */
+.quick-emulate-btn.is-tapped {
+  transform: scale(1.12) !important;
+  background: #10b981 !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 16px rgba(16, 185, 129, 0.45);
+}
+
+.quick-emulate-btn.is-tapped .nfc-wave-icon {
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+
+.quick-emulate-btn.is-tapped .wallet-active-dot {
+  background: #ffffff !important;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.32) !important;
+  animation: none !important;
+}
+
+.quick-emulate-btn.is-tapped .quick-tap-ripple {
+  animation: quickTapBurst 0.68s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .wallet-card[data-card-theme="pearl"]:not(.has-custom-bg) .quick-emulate-btn.is-active {
@@ -1589,6 +1640,10 @@ section.tab-panel.is-active {
 
 .wallet-card[data-card-theme="pearl"]:not(.has-custom-bg) .quick-emulate-btn.is-active .nfc-wave-icon {
   color: #1a6e61;
+}
+
+.wallet-card[data-card-theme="pearl"]:not(.has-custom-bg) .quick-pulse {
+  border-color: rgba(26, 110, 97, 0.60);
 }
 
 

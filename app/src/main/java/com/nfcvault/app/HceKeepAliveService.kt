@@ -104,7 +104,7 @@ class HceKeepAliveService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_nfc)
             .setContentTitle("正在后台模拟：$cardName")
-            .setContentText("贴近读卡器即可感应 · 点右侧随时停止")
+            .setContentText("靠近读卡器即可感应")
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
