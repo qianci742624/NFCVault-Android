@@ -14,6 +14,7 @@
   --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
 
   --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-overshoot: cubic-bezier(0.34, 1.38, 0.64, 1);
 
   --bg: #f6f5f2;
   --bg-glow-1: rgba(212, 229, 222, 0.42);
@@ -265,6 +266,13 @@ h1, h2, h3, p { margin: 0; }
   max-width: 500px;
   margin: 0 auto;
   padding: 18px max(18px, var(--safe-right)) calc(108px + var(--safe-bottom)) max(18px, var(--safe-left));
+  transform-origin: center top;
+  transition: transform 0.38s var(--ease-spring), filter 0.34s ease;
+}
+
+body.has-sheet-open .shell {
+  transform: scale(0.962);
+  filter: brightness(0.94);
 }
 
 .masthead { padding: 2px 2px 18px; }
@@ -366,7 +374,11 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   gap: 10px;
   cursor: pointer;
   touch-action: pan-y;
-  transition: transform 0.24s var(--ease-spring), box-shadow 0.24s var(--ease-spring);
+  transition:
+    margin-top 0.36s var(--ease-spring),
+    transform 0.28s var(--ease-spring),
+    box-shadow 0.28s var(--ease-spring),
+    opacity 0.18s ease;
 }
 
 /* True Google Wallet tight overlap: every upper card reveals a crisp ~68px header strip */
@@ -516,12 +528,19 @@ h2, h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 28px;
-  transform: translate3d(0, 26px, 0) scale(0.93);
-  transition: transform 0.34s var(--ease-spring);
+  gap: 26px;
 }
 
-.focus-stage.is-open .focus-inner {
+.focus-beacon,
+.focus-meta {
+  opacity: 0;
+  transform: translate3d(0, 12px, 0) scale(0.94);
+  transition: opacity 0.26s ease, transform 0.36s var(--ease-spring), background-color 0.25s ease, color 0.25s ease;
+}
+
+.focus-stage.is-open .focus-beacon,
+.focus-stage.is-open .focus-meta {
+  opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
 }
 
@@ -1058,7 +1077,22 @@ code { font-family: var(--font-mono); font-size: 12px; }
   -webkit-backdrop-filter: saturate(190%) blur(28px);
 }
 
+.dock-indicator {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 0;
+  border-radius: var(--r-pill);
+  background: var(--well);
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, width;
+  transition: transform 0.36s var(--ease-spring), width 0.36s var(--ease-spring), opacity 0.2s ease;
+}
+
 .dock-btn {
+  position: relative;
+  z-index: 1;
   height: 40px;
   padding: 0 18px;
   border: 0;
@@ -1073,9 +1107,10 @@ code { font-family: var(--font-mono); font-size: 12px; }
   gap: 7px;
   cursor: pointer;
   white-space: nowrap;
+  transition: color 0.22s ease, transform 0.14s ease;
 }
 .dock-btn svg { width: 16px; height: 16px; }
-.dock-btn.is-active { background: var(--well); color: var(--text); }
+.dock-btn.is-active { color: var(--text); }
 
 /* Landscape Split-View */
 @media (min-width: 720px), (orientation: landscape) and (min-width: 560px) {
@@ -1231,8 +1266,9 @@ code { font-family: var(--font-mono); font-size: 12px; }
 /* Long-Press Drag-and-Drop Reorder Mechanics */
 .wallet-card.is-armed {
   touch-action: none !important;
-  transform: translateY(-6px) scale(1.024);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.32);
+  transition: transform 0.30s var(--ease-overshoot), box-shadow 0.24s ease;
+  transform: translateY(-7px) scale(1.028);
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.34);
 }
 
 .wallet-card.is-dragging {
@@ -1956,4 +1992,231 @@ section.tab-panel.is-active {
 .app-toast[data-error="true"] {
   background: var(--warn);
   color: #ffffff;
+}
+
+
+/* ==========================================================================
+   v13 Additions: Dual Contactless Ripples, FLIP Helpers, Sheet Drag,
+   About / GitHub Row & First-Launch Disclaimer Modal
+   ========================================================================== */
+.wallet-card.is-flip-hidden {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+.beacon-pulse-2 {
+  animation-delay: -1.05s;
+}
+
+.beacon-tap-ripple {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2.5px solid #10b981;
+  opacity: 0;
+  transform: scale(0.95);
+  pointer-events: none;
+}
+
+.focus-beacon.is-tapped {
+  transform: scale(1.12) !important;
+  transition: transform 0.26s var(--ease-overshoot), background-color 0.2s ease, color 0.2s ease;
+}
+
+.focus-beacon.is-tapped .beacon-tap-ripple {
+  animation: tapBurst 0.68s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes tapBurst {
+  0%   { transform: scale(1); opacity: 0.9; }
+  100% { transform: scale(2.15); opacity: 0; }
+}
+
+.bottom-sheet.is-sheet-dragging {
+  transition: none !important;
+}
+
+.sheet-handle {
+  cursor: grab;
+  padding: 6px 28px;
+  margin: -6px auto 8px;
+  width: auto;
+  height: auto;
+  background: transparent;
+}
+
+.sheet-handle::after {
+  content: "";
+  display: block;
+  width: 38px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--hairline-strong);
+}
+
+/* About & GitHub Open-Source Row */
+.setting-icon-text {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.github-mark {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.github-mark svg {
+  width: 17px;
+  height: 17px;
+}
+
+.ext-arrow {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.setting-version-row {
+  border-bottom: 0 !important;
+  padding: 11px 0 !important;
+}
+
+/* First-Launch Mandatory / Reviewable Disclaimer Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(12, 12, 14, 0.56);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.28s var(--ease-spring), visibility 0.28s linear;
+}
+
+.modal-backdrop.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.disclaimer-modal {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  z-index: 100;
+  width: min(410px, calc(100vw - 32px));
+  max-height: min(82dvh, 640px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 20px 18px;
+  border-radius: 26px;
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.34);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(-50%, -46%, 0) scale(0.93);
+  transition:
+    transform 0.36s var(--ease-spring),
+    opacity 0.24s ease,
+    visibility 0.36s linear;
+}
+
+.disclaimer-modal.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(-50%, -50%, 0) scale(1);
+}
+
+.disclaimer-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.disclaimer-head h3 {
+  margin-top: 3px;
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+
+.disclaimer-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.disclaimer-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.disclaimer-body {
+  overflow-y: auto;
+  display: grid;
+  gap: 10px;
+  padding-right: 2px;
+  scrollbar-width: none;
+}
+
+.disclaimer-body::-webkit-scrollbar {
+  display: none;
+}
+
+.disclaimer-lead {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.disclaimer-clause {
+  padding: 11px 13px;
+  border-radius: 15px;
+  background: var(--well);
+  border: 1px solid var(--hairline);
+  display: grid;
+  gap: 4px;
+}
+
+.disclaimer-clause strong {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.disclaimer-clause p {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.disclaimer-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.disclaimer-actions.single-col {
+  grid-template-columns: 1fr;
 }

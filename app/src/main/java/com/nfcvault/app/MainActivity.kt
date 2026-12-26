@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.ClipData
@@ -7,8 +8,10 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.cardemulation.CardEmulation
@@ -33,6 +36,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
@@ -70,11 +74,19 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
     private var lastTagAtMs: Long = 0L
     @Volatile
     private var pendingImageTarget: String = "create"
+    @Volatile
+    private var isPickingImage: Boolean = false
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
 
+    private val notificationPermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            HceKeepAliveService.sync(this, store)
+        }
+
     private val imagePickerLauncher =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            isPickingImage = false
             val target = pendingImageTarget
             if (uri == null) {
                 val payload = JSONObject().apply {
@@ -112,6 +124,10 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         applySystemBars(isSystemDark())
 
         store = VaultStore(applicationContext)
+        if (!store.isBackgroundEmulationEnabled()) {
+            store.clearActiveHce()
+            HceKeepAliveService.stop(this)
+        }
         rootEngine = RootUidEngine(applicationContext, store)
         imageStore = CardImageStore(applicationContext)
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
@@ -155,6 +171,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
     override fun onResume() {
         super.onResume()
+        isPickingImage = false
         NdefHceService.onTapCompleted = {
             runOnUiThread {
                 hapticTick(false)
@@ -167,6 +184,14 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                 dispatchEvent("onApduStatus", payload.toString())
             }
         }
+        HceKeepAliveService.onStoppedFromNotification = {
+            runOnUiThread {
+                syncNfcRouting()
+                pushHardwareStatus()
+                dispatchEvent("onBackgroundStopped", "{}")
+            }
+        }
+        HceKeepAliveService.sync(this, store)
         syncNfcRouting()
         pushHardwareStatus()
     }
@@ -181,6 +206,19 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         try {
             cardEmulation?.unsetPreferredService(this)
         } catch (_: Exception) {
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!store.isBackgroundEmulationEnabled() && !isPickingImage) {
+            if (store.getActiveHceCardId().isNotEmpty()) {
+                store.clearActiveHce()
+                HceKeepAliveService.stop(this)
+                dispatchEvent("onBackgroundStopped", "{}")
+            }
+        } else if (store.isBackgroundEmulationEnabled() && store.getActiveHceCardId().isNotEmpty()) {
+            HceKeepAliveService.sync(this, store)
         }
     }
 
@@ -343,6 +381,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
             put("androidSdk", Build.VERSION.SDK_INT)
             put("listenOnly", listenOnlyActive)
+            put("backgroundEmulation", store.isBackgroundEmulationEnabled())
         }
         dispatchEvent("onHardwareStatus", status.toString())
     }
@@ -452,6 +491,11 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
     }
 
     override fun onDestroy() {
+        HceKeepAliveService.onStoppedFromNotification = null
+        if (!store.isBackgroundEmulationEnabled()) {
+            store.clearActiveHce()
+            HceKeepAliveService.stop(this)
+        }
         bgExecutor.shutdownNow()
         webView.removeJavascriptInterface("NFCVault")
         webView.destroy()
@@ -521,6 +565,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         @JavascriptInterface
         fun pickCardImage(target: String) {
             pendingImageTarget = if (target == "edit") "edit" else "create"
+            isPickingImage = true
             runOnUiThread {
                 try {
                     imagePickerLauncher.launch("image/*")
@@ -613,14 +658,15 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         }
 
         @JavascriptInterface
-        fun activateHceCard(cardId: String, ndefBase64: String): Boolean {
+        fun activateHceCard(cardId: String, cardName: String, ndefBase64: String): Boolean {
             if (ndefBase64.isEmpty()) return false
-            store.setActiveHceCard(cardId, ndefBase64)
+            store.setActiveHceCard(cardId, cardName, ndefBase64)
             pendingWriteBytes = null
             pendingWriteLabel = ""
             nfcMode = MODE_IDLE
             runOnUiThread {
                 hapticTick(false)
+                HceKeepAliveService.sync(this@MainActivity, store)
                 syncNfcRouting()
                 pushHardwareStatus()
             }
@@ -631,8 +677,65 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         fun stopHceEmulation() {
             store.clearActiveHce()
             runOnUiThread {
+                HceKeepAliveService.stop(this@MainActivity)
                 syncNfcRouting()
                 pushHardwareStatus()
+            }
+        }
+
+        @JavascriptInterface
+        fun getBackgroundEmulation(): Boolean = store.isBackgroundEmulationEnabled()
+
+        @JavascriptInterface
+        fun setBackgroundEmulation(enabled: Boolean) {
+            store.setBackgroundEmulationEnabled(enabled)
+            runOnUiThread {
+                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!granted) {
+                        try {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                HceKeepAliveService.sync(this@MainActivity, store)
+                pushHardwareStatus()
+            }
+        }
+
+        @JavascriptInterface
+        fun getAcceptedDisclaimerVersion(): String = store.getAcceptedDisclaimerVersion()
+
+        @JavascriptInterface
+        fun acceptDisclaimer(version: String) {
+            store.setAcceptedDisclaimerVersion(version)
+        }
+
+        @JavascriptInterface
+        fun exitApp() {
+            store.clearActiveHce()
+            HceKeepAliveService.stop(this@MainActivity)
+            runOnUiThread {
+                finishAffinity()
+            }
+        }
+
+        @JavascriptInterface
+        fun openExternalUrl(url: String): Boolean {
+            val trimmed = url.trim()
+            if (!trimmed.startsWith("https://")) return false
+            return try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                true
+            } catch (_: Exception) {
+                false
             }
         }
 

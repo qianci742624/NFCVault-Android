@@ -244,6 +244,8 @@
     <div class="focus-inner">
       <div class="focus-beacon" id="focus-beacon" aria-hidden="true">
         <span class="beacon-pulse"></span>
+        <span class="beacon-pulse beacon-pulse-2"></span>
+        <span class="beacon-tap-ripple"></span>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M6.8 9.2a6.4 6.4 0 0 1 0 5.6"></path>
           <path d="M10.4 6.6a10.4 10.4 0 0 1 0 10.8"></path>
@@ -376,7 +378,7 @@
     <div class="sheet-handle" aria-hidden="true"></div>
     <div class="sheet-head">
       <div>
-        <span class="micro-pill">NFC 卡包 · v1.6</span>
+        <span class="micro-pill">NFC 卡包 · v1.7</span>
         <h3>设置</h3>
       </div>
       <button id="settings-close" type="button" class="icon-close" aria-label="关闭">×</button>
@@ -453,6 +455,14 @@
     <div class="settings-section">
       <p class="settings-group-title">NFC 与交互</p>
       <div class="settings-card">
+        <label class="switch-row setting-switch">
+          <div>
+            <span>允许后台运行</span>
+            <p class="micro-note">关闭时切出应用自动停止 HCE 模拟；开启后通过通知栏保活继续模拟（Root UID 保持手动控制）</p>
+          </div>
+          <input id="setting-bg-emulation" type="checkbox">
+        </label>
+
         <label class="switch-row setting-switch">
           <div>
             <span>进入读取页自动开始读取</span>
@@ -547,13 +557,94 @@
         </details>
       </div>
     </div>
+
+    <!-- Group 4: About & Open Source -->
+    <div class="settings-section">
+      <p class="settings-group-title">关于与开源</p>
+      <div class="settings-card">
+        <button id="setting-open-github" type="button" class="setting-nav-row">
+          <div class="setting-icon-text">
+            <span class="github-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.54 2.87 8.39 6.84 9.75.5.09.68-.22.68-.49 0-.24-.01-1.04-.01-1.88-2.78.62-3.37-1.22-3.37-1.22-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.73 0 0 .84-.28 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.47.1 2.73.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"></path>
+              </svg>
+            </span>
+            <div>
+              <span>GitHub 开源项目</span>
+              <p class="micro-note">qianci742624/NFCVault-Android</p>
+            </div>
+          </div>
+          <span class="ext-arrow" aria-hidden="true">↗</span>
+        </button>
+
+        <button id="setting-open-disclaimer" type="button" class="setting-nav-row">
+          <div>
+            <span>免责协议</span>
+            <p class="micro-note">查看使用条款、合法范围与 Root 风险提示</p>
+          </div>
+          <span class="nav-arrow" aria-hidden="true">›</span>
+        </button>
+
+        <div class="kv-row setting-version-row">
+          <span>当前版本</span>
+          <code>v1.7.0 (13)</code>
+        </div>
+      </div>
+    </div>
   </aside>
+
+  <!-- First-Launch Mandatory / Reviewable Disclaimer Modal -->
+  <div id="disclaimer-backdrop" class="modal-backdrop" aria-hidden="true"></div>
+  <section id="disclaimer-modal" class="disclaimer-modal" role="dialog" aria-modal="true" aria-labelledby="disclaimer-title" aria-hidden="true">
+    <div class="disclaimer-head">
+      <div class="disclaimer-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3 19 6v6c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6l7-3Z"></path>
+          <path d="M12 8.5v4"></path>
+          <circle cx="12" cy="15.5" r="0.6" fill="currentColor"></circle>
+        </svg>
+      </div>
+      <div>
+        <span class="micro-pill">使用须知 · v1</span>
+        <h3 id="disclaimer-title">免责协议</h3>
+      </div>
+    </div>
+
+    <div class="disclaimer-body">
+      <p class="disclaimer-lead">使用「NFC 卡包」前，请仔细阅读并同意以下条款。不同意则无法继续使用本应用。</p>
+
+      <div class="disclaimer-clause">
+        <strong>1. 仅限合法自用</strong>
+        <p>本应用仅用于个人合法场景，包括本人门禁卡或 NFC 标签的个人备份、开发调试以及公开 NDEF 贴纸读写。严禁用于未经授权的门禁破解、复制他人卡片，或任何违反法律法规及第三方服务条款的行为。</p>
+      </div>
+
+      <div class="disclaimer-clause">
+        <strong>2. Root 权限与硬件风险</strong>
+        <p>静态 UID 模拟依赖 Root 权限，通过无痕挂载（mount --bind）临时覆盖系统 NFC 配置文件。虽支持一键还原与重启恢复，但不同机型与系统版本存在差异，启用 Root 功能所导致的系统异常或兼容性风险由使用者自行承担。</p>
+      </div>
+
+      <div class="disclaimer-clause">
+        <strong>3. 开源免责声明</strong>
+        <p>本项目按“原样（AS IS）”开源提供，不作任何明示或暗示的担保。因使用或滥用本应用产生的任何直接、间接损失或法律责任，均由使用者自行承担，开发者不承担连带责任。</p>
+      </div>
+    </div>
+
+    <div id="disclaimer-actions-mandatory" class="disclaimer-actions">
+      <button id="disclaimer-decline" type="button" class="btn-ghost">不同意并退出</button>
+      <button id="disclaimer-accept" type="button" class="btn-primary">已阅读并同意</button>
+    </div>
+
+    <div id="disclaimer-actions-review" class="disclaimer-actions single-col" hidden>
+      <button id="disclaimer-close" type="button" class="btn-primary">我知道了</button>
+    </div>
+  </section>
 
   <!-- Non-blocking Floating Feedback Toast -->
   <div id="app-toast" class="app-toast" role="status" aria-live="polite"></div>
 
   <!-- 3-Tab Floating Dock: 卡包 / 读取 / 写入 (Root stays solely in top-right) -->
   <nav class="floating-dock" aria-label="主导航">
+    <span id="dock-indicator" class="dock-indicator" aria-hidden="true"></span>
     <button type="button" class="dock-btn is-active" data-tab="cards" aria-current="page">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="3.5" y="5.5" width="17" height="13" rx="3.5"></rect>

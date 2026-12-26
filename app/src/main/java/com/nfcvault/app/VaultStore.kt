@@ -35,9 +35,12 @@ class VaultStore(context: Context) {
 
     fun getActiveHceCardId(): String = prefs.getString(KEY_ACTIVE_HCE_ID, "") ?: ""
 
-    fun setActiveHceCard(cardId: String, ndefBase64: String) {
+    fun getActiveHceCardName(): String = prefs.getString(KEY_ACTIVE_HCE_NAME, "") ?: ""
+
+    fun setActiveHceCard(cardId: String, cardName: String, ndefBase64: String) {
         prefs.edit()
             .putString(KEY_ACTIVE_HCE_ID, cardId)
+            .putString(KEY_ACTIVE_HCE_NAME, cardName)
             .putString(KEY_ACTIVE_HCE_NDEF, ndefBase64)
             .apply()
     }
@@ -45,6 +48,7 @@ class VaultStore(context: Context) {
     fun clearActiveHce() {
         prefs.edit()
             .remove(KEY_ACTIVE_HCE_ID)
+            .remove(KEY_ACTIVE_HCE_NAME)
             .remove(KEY_ACTIVE_HCE_NDEF)
             .apply()
     }
@@ -57,6 +61,18 @@ class VaultStore(context: Context) {
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun isBackgroundEmulationEnabled(): Boolean = prefs.getBoolean(KEY_BG_EMULATION, false)
+
+    fun setBackgroundEmulationEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BG_EMULATION, enabled).apply()
+    }
+
+    fun getAcceptedDisclaimerVersion(): String = prefs.getString(KEY_DISCLAIMER_VER, "") ?: ""
+
+    fun setAcceptedDisclaimerVersion(version: String) {
+        prefs.edit().putString(KEY_DISCLAIMER_VER, version.trim()).apply()
     }
 
     fun getActiveRootUid(): String = prefs.getString(KEY_ACTIVE_ROOT_UID, "") ?: ""
@@ -91,7 +107,10 @@ class VaultStore(context: Context) {
 
     companion object {
         private const val KEY_ACTIVE_HCE_ID = "active_hce_id"
+        private const val KEY_ACTIVE_HCE_NAME = "active_hce_name"
         private const val KEY_ACTIVE_HCE_NDEF = "active_hce_ndef"
+        private const val KEY_BG_EMULATION = "background_emulation_enabled"
+        private const val KEY_DISCLAIMER_VER = "accepted_disclaimer_version"
         private const val KEY_ACTIVE_ROOT_CARD_ID = "active_root_card_id"
         private const val KEY_ACTIVE_ROOT_UID = "active_root_uid"
         private const val KEY_ACTIVE_ROOT_PATH = "active_root_path"
