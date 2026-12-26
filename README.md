@@ -2,7 +2,7 @@
 
 一款 Android NFC 卡片管理工具：把 NFC 贴纸读进手机卡包，随时用 HCE 模拟刷出、写入其他实体贴纸，或在本机直接触发卡片内容。
 
-当前正式版：**v1.0.0**（正式签名）
+当前正式版：**v1.1.0**（正式签名）
 
 下载：[Releases](https://github.com/qianci742624/NFCVault-Android/releases)
 
