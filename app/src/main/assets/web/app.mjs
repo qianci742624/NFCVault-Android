@@ -17,10 +17,17 @@ let editBgFile = "";
 let editTempBgFiles = [];
 let scannedData = null;
 let editingCardId = null;
-let focusCardId = null;
-let flipClosingCardId = null;
-let inlineEmulatingCardId = "";
+const emuState = {
+  mode: "idle",        // "idle" | "inline" | "fullscreen"
+  activeCardId: "",    // currently emulating card ID
+  inlineCardId: "",    // card explicitly activated via top-right quick toggle
+  focusCardId: "",     // card currently open in fullscreen stage
+  closingCardId: "",   // card currently flying back to stack
+  activeAnim: null,    // active Web Animations API Animation on #focus-card
+};
 let hasInitialHwSync = false;
+let hasProbedRoot = false;
+let rootProbeDeferredTimer = null;
 let editSheetOpen = false;
 let settingsSheetOpen = false;
 let disclaimerOpen = false;
@@ -80,7 +87,7 @@ function syncSheetDepthClass() {
 
 function syncBackInterceptor() {
   const inSubTab = !landscapeMedia.matches && currentTab !== "cards";
-  const shouldIntercept = disclaimerOpen || editSheetOpen || settingsSheetOpen || Boolean(focusCardId) || inSubTab;
+  const shouldIntercept = disclaimerOpen || editSheetOpen || settingsSheetOpen || Boolean(emuState.focusCardId) || inSubTab;
   try {
     bridge?.setBackInterceptEnabled?.(shouldIntercept);
   } catch {}
@@ -99,7 +106,7 @@ function handleNativeBack() {
     setSettingsSheetOpen(false);
     return;
   }
-  if (focusCardId) {
+  if (emuState.focusCardId) {
     stopAllEmulationAndCloseFocus();
     return;
   }
@@ -192,7 +199,7 @@ function applySettings() {
   el("setting-keep-awake").checked = Boolean(userSettings.keepAwake);
   el("setting-haptic").checked = Boolean(userSettings.haptic);
   try { bridge?.setHapticEnabled?.(Boolean(userSettings.haptic)); } catch {}
-  try { bridge?.setKeepScreenOn?.(Boolean(focusCardId && userSettings.keepAwake)); } catch {}
+  try { bridge?.setKeepScreenOn?.(Boolean(emuState.focusCardId && userSettings.keepAwake)); } catch {}
 }
 
 loadSettings();
@@ -227,7 +234,7 @@ el("setting-auto-write").addEventListener("change", (e) => {
 el("setting-keep-awake").addEventListener("change", (e) => {
   userSettings.keepAwake = e.target.checked;
   saveSettings();
-  try { bridge?.setKeepScreenOn?.(Boolean(focusCardId && userSettings.keepAwake)); } catch {}
+  try { bridge?.setKeepScreenOn?.(Boolean(emuState.focusCardId && userSettings.keepAwake)); } catch {}
 });
 
 el("setting-haptic").addEventListener("change", (e) => {
@@ -405,7 +412,28 @@ function selectTab(name, forceArmWrite = false) {
   updateDockIndicator();
   syncBackInterceptor();
   window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  syncTopbarScrolled();
 }
+
+let topbarIsScrolled = false;
+function syncTopbarScrolled() {
+  const bar = el("topbar");
+  if (!bar) return;
+  const p1 = document.querySelector(".pane-primary");
+  const p2 = document.querySelector(".secondary-grid");
+  const scrolled =
+    (window.scrollY || document.documentElement.scrollTop || 0) > 8 ||
+    Boolean(p1 && p1.scrollTop > 8) ||
+    Boolean(p2 && p2.scrollTop > 8);
+  if (scrolled !== topbarIsScrolled) {
+    topbarIsScrolled = scrolled;
+    bar.classList.toggle("is-scrolled", scrolled);
+  }
+}
+
+window.addEventListener("scroll", syncTopbarScrolled, { passive: true });
+document.querySelector(".pane-primary")?.addEventListener("scroll", syncTopbarScrolled, { passive: true });
+document.querySelector(".secondary-grid")?.addEventListener("scroll", syncTopbarScrolled, { passive: true });
 
 function updateDockIndicator(instant = false) {
   const indicator = el("dock-indicator");
@@ -652,12 +680,8 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
     if (armed) { armed = false; openEditSheet(card.id); return; }
 
     if (!cancelledByScroll) {
-      if (card.id === hwState.activeHceId || card.id === hwState.activeRootCardId) {
-        if (focusCardId === card.id) {
-          stopAllEmulationAndCloseFocus();
-        } else {
-          openFocusOverlayWithFlip(card.id);
-        }
+      if (emuState.focusCardId === card.id) {
+        stopAllEmulationAndCloseFocus();
       } else {
         startEmulatingCard(card);
       }
@@ -722,48 +746,14 @@ function bindSimpleGestures(element, onTap, onLongPress) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Emulation Engine (Inline Quick-Toggle + Fullscreen Focus Stage)
+// 6. Unified Emulation State Machine & Interruptible WAAPI FLIP Stage
 // ---------------------------------------------------------------------------
 let focusOpenedAt = 0;
 
-function stopEmulationOnly() {
-  hwState.lastApduStatus = "";
-  const prevRootCard = hwState.activeRootCardId;
-  hwState.activeHceId = "";
-  inlineEmulatingCardId = "";
-  bridge?.stopHceEmulation();
-  if (prevRootCard) {
-    const c = cards.find((item) => item.id === prevRootCard);
-    if (!c || !c.ndefBase64) {
-      hwState.activeRootCardId = "";
-      hwState.activeRootUid = "";
-      bridge?.restoreRootUidAsync();
-    }
-  }
-  try { bridge?.triggerHaptic?.(false); } catch {}
-  renderWallet();
-}
-
-function toggleInlineEmulation(card) {
-  if (!card) return;
-  const isInlineRunning = card.id === inlineEmulatingCardId &&
-    (card.id === hwState.activeHceId || card.id === hwState.activeRootCardId);
-  if (isInlineRunning) {
-    stopEmulationOnly();
-    return;
-  }
-  hwState.lastApduStatus = "";
-  if (card.ndefBase64) {
-    inlineEmulatingCardId = card.id;
-    hwState.activeHceId = card.id;
-    bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
-    renderWallet();
-  } else if (card.uid) {
-    inlineEmulatingCardId = card.id;
-    setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
-    bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
-  } else {
-    openEditSheet(card.id);
+function cancelActiveFlipAnim() {
+  if (emuState.activeAnim) {
+    try { emuState.activeAnim.cancel(); } catch {}
+    emuState.activeAnim = null;
   }
 }
 
@@ -778,65 +768,148 @@ function clearFlipHiddenCards() {
   }
 }
 
-function openFocusOverlayWithFlip(cardId) {
+function applyStackParting(activeCardId) {
+  const stackCards = [...document.querySelectorAll("#wallet-stack .wallet-card")];
+  const activeIdx = stackCards.findIndex((n) => n.dataset.cardId === activeCardId);
+  stackCards.forEach((node, idx) => {
+    node.classList.remove("is-stack-parted-below", "is-stack-parted-above");
+    if (activeIdx === -1 || idx === activeIdx) return;
+    if (idx > activeIdx) node.classList.add("is-stack-parted-below");
+    else node.classList.add("is-stack-parted-above");
+  });
+}
+
+function clearStackParting() {
+  for (const n of document.querySelectorAll("#wallet-stack .wallet-card")) {
+    n.classList.remove("is-stack-parted-below", "is-stack-parted-above");
+  }
+}
+
+function stopHardwareEmulation(withHaptic = true) {
+  hwState.lastApduStatus = "";
+  const prevRootCard = hwState.activeRootCardId;
+  hwState.activeHceId = "";
+  emuState.activeCardId = "";
+  emuState.inlineCardId = "";
+  emuState.mode = "idle";
+  bridge?.stopHceEmulation();
+  if (prevRootCard) {
+    const c = cards.find((item) => item.id === prevRootCard);
+    if (!c || !c.ndefBase64) {
+      hwState.activeRootCardId = "";
+      hwState.activeRootUid = "";
+      bridge?.restoreRootUidAsync();
+    }
+  }
+  if (withHaptic) {
+    try { bridge?.triggerHaptic?.(false); } catch {}
+  }
+  syncWalletCardStates();
+}
+
+function toggleInlineEmulation(card) {
+  if (!card) return;
+  const isInlineRunning = card.id === emuState.inlineCardId &&
+    (card.id === hwState.activeHceId || card.id === hwState.activeRootCardId || card.id === emuState.activeCardId);
+  if (isInlineRunning) {
+    stopHardwareEmulation(true);
+    return;
+  }
+  hwState.lastApduStatus = "";
+  if (card.ndefBase64) {
+    emuState.mode = "inline";
+    emuState.activeCardId = card.id;
+    emuState.inlineCardId = card.id;
+    hwState.activeHceId = card.id;
+    syncWalletCardStates();
+    bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
+  } else if (card.uid) {
+    emuState.mode = "inline";
+    emuState.activeCardId = card.id;
+    emuState.inlineCardId = card.id;
+    syncWalletCardStates();
+    setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
+    bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
+  } else {
+    openEditSheet(card.id);
+  }
+}
+
+function openFocusOverlayWithFlip(cardId, mirrorStartActive) {
   const myGen = ++flipGen;
-  const sourceEl = findStackCardEl(cardId);
-  // Capture visual source rect cleanly before hiding source card
-  const fromRect = sourceEl ? sourceEl.getBoundingClientRect() : null;
   const stageEl = el("focus-stage");
   const focusCardEl = el("focus-card");
+  const mirrorEl = el("focus-card-quick-mirror");
 
-  focusCardId = cardId;
-  flipClosingCardId = null;
+  // Support seamless mid-flight interruption if closing the same card
+  const interruptingSame = Boolean(emuState.closingCardId === cardId && emuState.activeAnim);
+  const midAirRect = interruptingSame ? focusCardEl.getBoundingClientRect() : null;
+  cancelActiveFlipAnim();
+
+  if (!interruptingSame) {
+    clearStackParting();
+    clearFlipHiddenCards();
+  }
+
+  const sourceEl = findStackCardEl(cardId);
+  const fromRect = midAirRect || (sourceEl ? sourceEl.getBoundingClientRect() : null);
+
+  emuState.mode = "fullscreen";
+  emuState.focusCardId = cardId;
+  emuState.closingCardId = "";
   focusOpenedAt = Date.now();
   el("focus-beacon").classList.remove("is-tapped");
 
   renderFocusStage();
-  clearFlipHiddenCards();
+  if (mirrorEl) {
+    mirrorEl.classList.toggle("is-active", Boolean(mirrorStartActive));
+  }
+
   if (sourceEl) sourceEl.classList.add("is-flip-hidden");
 
-  focusCardEl.style.transition = "none";
-  focusCardEl.style.transform = "";
-  stageEl.classList.remove("is-closing");
-  stageEl.classList.add("is-open");
+  // Mount stage invisibly (backdrop=0, mirror=1) so we can measure exact resting fullscreen rect
+  stageEl.classList.remove("is-closing", "is-open");
+  stageEl.classList.add("is-stage-mounted");
   stageEl.setAttribute("aria-hidden", "false");
 
   const toRect = focusCardEl.getBoundingClientRect();
-  if (fromRect && fromRect.width > 40 && toRect.width > 40) {
+  if (fromRect && fromRect.width > 40 && toRect.width > 40 && typeof focusCardEl.animate === "function") {
     const dx = (fromRect.left + fromRect.width / 2) - (toRect.left + toRect.width / 2);
     const dy = (fromRect.top + fromRect.height / 2) - (toRect.top + toRect.height / 2);
     const sx = fromRect.width / toRect.width;
     const sy = fromRect.height / toRect.height;
-    // If height difference is negligible, keep uniform scale to guarantee crisp 1:1 text
-    const useUniform = Math.abs(sx - sy) < 0.03;
+    const useUniform = Math.abs(sx - sy) < 0.035;
     const scaleX = sx;
     const scaleY = useUniform ? sx : sy;
 
-    focusCardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})`;
-    focusCardEl.getBoundingClientRect();
+    const anim = focusCardEl.animate(
+      [
+        { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})`, boxShadow: "var(--shadow-pass)" },
+        { transform: "translate3d(0, 0, 0) scale(1, 1)", boxShadow: "var(--shadow-focus)" },
+      ],
+      {
+        duration: 380,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        fill: "both",
+      }
+    );
+    emuState.activeAnim = anim;
 
+    anim.onfinish = () => {
+      if (flipGen !== myGen || emuState.activeAnim !== anim) return;
+      emuState.activeAnim = null;
+      anim.cancel();
+    };
+
+    // Trigger backdrop fade, beacon rise, mirror fade-out & stack parting on next frame
     requestAnimationFrame(() => {
       if (flipGen !== myGen) return;
-      focusCardEl.style.transition = "transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.34s cubic-bezier(0.22, 1, 0.36, 1)";
-      focusCardEl.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
-
-      let done = false;
-      const cleanup = () => {
-        if (done || flipGen !== myGen) return;
-        done = true;
-        focusCardEl.removeEventListener("transitionend", onEnd);
-        focusCardEl.style.transition = "";
-        focusCardEl.style.transform = "";
-      };
-      const onEnd = (e) => {
-        if (e.target === focusCardEl && e.propertyName === "transform") cleanup();
-      };
-      focusCardEl.addEventListener("transitionend", onEnd);
-      setTimeout(cleanup, 460);
+      stageEl.classList.add("is-open");
+      applyStackParting(cardId);
     });
   } else {
-    focusCardEl.style.transition = "";
-    focusCardEl.style.transform = "";
+    stageEl.classList.add("is-open");
+    applyStackParting(cardId);
   }
 
   try { bridge?.setKeepScreenOn?.(Boolean(userSettings.keepAwake)); } catch {}
@@ -850,103 +923,128 @@ function startEmulatingCard(card) {
     return;
   }
 
+  const wasThisCardInline = card.id === emuState.inlineCardId;
+  const alreadyRunningThis = card.id === hwState.activeHceId || card.id === hwState.activeRootCardId;
+
   hwState.lastApduStatus = "";
-  // Switching to a different card in fullscreen supersedes any previous inline card
-  if (inlineEmulatingCardId && inlineEmulatingCardId !== card.id) {
-    inlineEmulatingCardId = "";
+  // Switching from Card A (inline) -> Card B (fullscreen) clears Card A inline cleanly
+  if (emuState.inlineCardId && emuState.inlineCardId !== card.id) {
+    emuState.inlineCardId = "";
+    syncWalletCardStates();
   }
 
-  // Launch FLIP first so underlying stack card never flashes the inline active badge
-  openFocusOverlayWithFlip(card.id);
+  emuState.activeCardId = card.id;
+  openFocusOverlayWithFlip(card.id, wasThisCardInline);
 
-  if (card.ndefBase64) {
-    hwState.activeHceId = card.id;
-    bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
-  } else if (card.uid) {
-    setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
-    bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
+  if (!alreadyRunningThis) {
+    if (card.ndefBase64) {
+      hwState.activeHceId = card.id;
+      bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
+    } else if (card.uid) {
+      setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
+      bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
+    }
   }
 }
 
 function stopAllEmulationAndCloseFocus(instant = false) {
-  const closingId = focusCardId;
-  const keepInline = Boolean(closingId && closingId === inlineEmulatingCardId);
-  const myGen = ++flipGen;
-  focusCardId = null;
+  const closingId = emuState.focusCardId;
+  if (!closingId && !emuState.closingCardId) return;
 
+  const keepInline = Boolean(closingId && closingId === emuState.inlineCardId);
+  const myGen = ++flipGen;
   const stageEl = el("focus-stage");
   const focusCardEl = el("focus-card");
+  const mirrorEl = el("focus-card-quick-mirror");
+
+  // Capture current visual rect BEFORE cancelling any mid-flight open animation
+  const currentRect = focusCardEl.getBoundingClientRect();
+  cancelActiveFlipAnim();
+
+  emuState.focusCardId = "";
   el("focus-beacon").classList.remove("is-tapped");
   try { bridge?.setKeepScreenOn?.(false); } catch {}
 
+  // Immediately glide parted sibling cards back toward their natural slots
+  clearStackParting();
+
   const targetEl = !instant ? findStackCardEl(closingId) : null;
-  if (targetEl && stageEl.classList.contains("is-open")) {
-    const fromRect = focusCardEl.getBoundingClientRect();
+  if (targetEl && (stageEl.classList.contains("is-open") || stageEl.classList.contains("is-stage-mounted")) && typeof focusCardEl.animate === "function") {
+    const baseRect = focusCardEl.getBoundingClientRect();
     const toRect = targetEl.getBoundingClientRect();
     const inView = toRect.bottom > 0 && toRect.top < window.innerHeight && toRect.width > 40;
 
-    if (inView && fromRect.width > 40) {
-      // Lock underlying stack card hidden while solid #focus-card flies back cleanly
-      flipClosingCardId = closingId;
-      const dx = (toRect.left + toRect.width / 2) - (fromRect.left + fromRect.width / 2);
-      const dy = (toRect.top + toRect.height / 2) - (fromRect.top + fromRect.height / 2);
-      const sx = toRect.width / fromRect.width;
-      const sy = toRect.height / fromRect.height;
-      const useUniform = Math.abs(sx - sy) < 0.03;
-      const scaleX = sx;
-      const scaleY = useUniform ? sx : sy;
+    if (inView && baseRect.width > 40 && currentRect.width > 40) {
+      emuState.closingCardId = closingId;
+      if (mirrorEl) {
+        mirrorEl.classList.toggle("is-active", keepInline);
+      }
+
+      const startDx = (currentRect.left + currentRect.width / 2) - (baseRect.left + baseRect.width / 2);
+      const startDy = (currentRect.top + currentRect.height / 2) - (baseRect.top + baseRect.height / 2);
+      const startSx = currentRect.width / baseRect.width;
+      const startSy = Math.abs(startSx - currentRect.height / baseRect.height) < 0.035 ? startSx : (currentRect.height / baseRect.height);
+
+      const endDx = (toRect.left + toRect.width / 2) - (baseRect.left + baseRect.width / 2);
+      const endDy = (toRect.top + toRect.height / 2) - (baseRect.top + baseRect.height / 2);
+      const endSx = toRect.width / baseRect.width;
+      const endSy = Math.abs(endSx - toRect.height / baseRect.height) < 0.035 ? endSx : (toRect.height / baseRect.height);
 
       stageEl.classList.remove("is-open");
       stageEl.classList.add("is-closing");
       stageEl.setAttribute("aria-hidden", "true");
-      focusCardEl.style.transition = "transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.28s ease";
-      focusCardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})`;
 
       if (keepInline) {
+        emuState.mode = "inline";
         try { bridge?.triggerHaptic?.(false); } catch {}
+        syncWalletCardStates();
       } else {
-        stopEmulationOnly();
+        stopHardwareEmulation(true);
       }
       syncBackInterceptor();
 
-      let landed = false;
-      const finishClose = () => {
-        if (landed || flipGen !== myGen) return;
-        landed = true;
-        focusCardEl.removeEventListener("transitionend", onEnd);
-        // Same-frame handoff: reveal landed stack card & hide focus stage together
-        flipClosingCardId = null;
+      const anim = focusCardEl.animate(
+        [
+          { transform: `translate3d(${startDx}px, ${startDy}px, 0) scale(${startSx}, ${startSy})`, boxShadow: "var(--shadow-focus)" },
+          { transform: `translate3d(${endDx}px, ${endDy}px, 0) scale(${endSx}, ${endSy})`, boxShadow: "var(--shadow-pass)" },
+        ],
+        {
+          duration: 310,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          fill: "both",
+        }
+      );
+      emuState.activeAnim = anim;
+
+      anim.onfinish = () => {
+        if (flipGen !== myGen || emuState.activeAnim !== anim) return;
+        // Same-frame pixel handoff: reveal landed stack card & hide focus overlay together
+        emuState.activeAnim = null;
+        emuState.closingCardId = "";
         clearFlipHiddenCards();
-        stageEl.classList.remove("is-closing");
-        focusCardEl.style.transition = "";
-        focusCardEl.style.transform = "";
+        stageEl.classList.remove("is-closing", "is-stage-mounted");
+        anim.cancel();
       };
-      const onEnd = (e) => {
-        if (e.target === focusCardEl && e.propertyName === "transform") finishClose();
-      };
-      focusCardEl.addEventListener("transitionend", onEnd);
-      setTimeout(finishClose, 380);
       return;
     }
   }
 
-  flipClosingCardId = null;
-  stageEl.classList.remove("is-open", "is-closing");
+  emuState.closingCardId = "";
+  stageEl.classList.remove("is-open", "is-closing", "is-stage-mounted");
   stageEl.setAttribute("aria-hidden", "true");
-  focusCardEl.style.transition = "";
-  focusCardEl.style.transform = "";
   clearFlipHiddenCards();
   if (keepInline) {
+    emuState.mode = "inline";
     try { bridge?.triggerHaptic?.(false); } catch {}
-    renderWallet();
+    syncWalletCardStates();
   } else {
-    stopEmulationOnly();
+    stopHardwareEmulation(true);
   }
   syncBackInterceptor();
 }
 
 function renderFocusStage() {
-  const card = cards.find((c) => c.id === focusCardId);
+  const card = cards.find((c) => c.id === emuState.focusCardId);
   if (!card) return;
 
   const focusCardEl = el("focus-card");
@@ -990,7 +1088,6 @@ function renderFocusStage() {
   } else {
     el("focus-caption").textContent = card.name;
   }
-
 }
 
 bindSimpleGestures(
@@ -1004,7 +1101,7 @@ el("focus-stage").addEventListener("pointerdown", (e) => {
   stageBackdropDown = (e.target === el("focus-stage"));
 });
 el("focus-stage").addEventListener("pointerup", (e) => {
-  if (stageBackdropDown && e.target === el("focus-stage") && Date.now() - focusOpenedAt > 260) {
+  if (stageBackdropDown && e.target === el("focus-stage") && Date.now() - focusOpenedAt > 240) {
     stopAllEmulationAndCloseFocus();
   }
   stageBackdropDown = false;
@@ -1014,8 +1111,58 @@ el("focus-stage").addEventListener("pointercancel", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. Render Google Wallet Overlapping Card Stack
+// 7. Render Google Wallet Overlapping Card Stack + In-Place State Sync
 // ---------------------------------------------------------------------------
+function updateQuickButtonVisual(quickBtn, active) {
+  const wasActive = quickBtn.classList.contains("is-active");
+  if (wasActive === active) return;
+
+  quickBtn.classList.toggle("is-active", active);
+  quickBtn.classList.remove("is-tapped");
+  quickBtn.setAttribute("aria-label", active ? "停止快捷模拟" : "快捷模拟");
+  quickBtn.setAttribute("aria-pressed", String(active));
+
+  const existingWave = quickBtn.querySelector(".nfc-wave-icon");
+  quickBtn.replaceChildren();
+  if (active) {
+    const pulse1 = document.createElement("span");
+    pulse1.className = "quick-pulse";
+    pulse1.setAttribute("aria-hidden", "true");
+    const pulse2 = document.createElement("span");
+    pulse2.className = "quick-pulse quick-pulse-2";
+    pulse2.setAttribute("aria-hidden", "true");
+    const tapRipple = document.createElement("span");
+    tapRipple.className = "quick-tap-ripple";
+    tapRipple.setAttribute("aria-hidden", "true");
+    const dot = document.createElement("span");
+    dot.className = "wallet-active-dot";
+    quickBtn.append(pulse1, pulse2, tapRipple, dot);
+  }
+  quickBtn.append(existingWave || createWaveSvg());
+}
+
+function isCardInlineActive(cardId) {
+  const isHce = cardId === hwState.activeHceId;
+  const isRoot = cardId === hwState.activeRootCardId;
+  const isHiddenForFlip = cardId === emuState.focusCardId || cardId === emuState.closingCardId;
+  return (cardId === emuState.inlineCardId && (isHce || isRoot || cardId === emuState.activeCardId)) ||
+    (isRoot && !isHce && !isHiddenForFlip);
+}
+
+// Fast in-place state sync: NEVER destroys or recreates card DOM nodes during animations
+function syncWalletCardStates() {
+  const stackCards = document.querySelectorAll("#wallet-stack .wallet-card");
+  for (const item of stackCards) {
+    const cardId = item.dataset.cardId || "";
+    const isHiddenForFlip = cardId === emuState.focusCardId || cardId === emuState.closingCardId;
+    item.classList.toggle("is-flip-hidden", isHiddenForFlip);
+    const quickBtn = item.querySelector(".quick-emulate-btn");
+    if (quickBtn) {
+      updateQuickButtonVisual(quickBtn, isCardInlineActive(cardId));
+    }
+  }
+}
+
 function renderWallet() {
   el("card-count").textContent = `${cards.length} 张`;
   el("empty-state").hidden = cards.length > 0;
@@ -1025,11 +1172,8 @@ function renderWallet() {
   stack.replaceChildren();
 
   cards.forEach((card, idx) => {
-    const isHce = card.id === hwState.activeHceId;
-    const isRoot = card.id === hwState.activeRootCardId;
-    const isHiddenForFlip = card.id === focusCardId || card.id === flipClosingCardId;
-    const isInlineActive = (card.id === inlineEmulatingCardId && (isHce || isRoot)) ||
-      (isRoot && !isHce && !isHiddenForFlip);
+    const isHiddenForFlip = card.id === emuState.focusCardId || card.id === emuState.closingCardId;
+    const isInlineActive = isCardInlineActive(card.id);
     const hidden = Boolean(card.hideInfo);
     const hasCustomBg = Boolean(card.bgImage);
 
@@ -1076,24 +1220,12 @@ function renderWallet() {
     }
     const quickBtn = document.createElement("button");
     quickBtn.type = "button";
-    quickBtn.className = "quick-emulate-btn" + (isInlineActive ? " is-active" : "");
-    quickBtn.setAttribute("aria-label", isInlineActive ? "停止快捷模拟" : "快捷模拟");
-    quickBtn.setAttribute("aria-pressed", String(isInlineActive));
-    if (isInlineActive) {
-      const pulse1 = document.createElement("span");
-      pulse1.className = "quick-pulse";
-      pulse1.setAttribute("aria-hidden", "true");
-      const pulse2 = document.createElement("span");
-      pulse2.className = "quick-pulse quick-pulse-2";
-      pulse2.setAttribute("aria-hidden", "true");
-      const tapRipple = document.createElement("span");
-      tapRipple.className = "quick-tap-ripple";
-      tapRipple.setAttribute("aria-hidden", "true");
-      const dot = document.createElement("span");
-      dot.className = "wallet-active-dot";
-      quickBtn.append(pulse1, pulse2, tapRipple, dot);
-    }
+    quickBtn.className = "quick-emulate-btn";
+    quickBtn.setAttribute("aria-label", "快捷模拟");
+    quickBtn.setAttribute("aria-pressed", "false");
     quickBtn.append(createWaveSvg());
+    if (isInlineActive) updateQuickButtonVisual(quickBtn, true);
+
     quickBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
     quickBtn.addEventListener("pointerup", (e) => e.stopPropagation());
     quickBtn.addEventListener("click", (e) => {
@@ -1140,7 +1272,7 @@ function renderWallet() {
     stack.append(item);
   });
 
-  if (focusCardId) renderFocusStage();
+  if (emuState.focusCardId) renderFocusStage();
 }
 
 // ---------------------------------------------------------------------------
@@ -1625,6 +1757,7 @@ function openEditSheet(cardId) {
 
   el("edit-backdrop").classList.add("is-open");
   el("edit-backdrop").setAttribute("aria-hidden", "false");
+  el("edit-sheet").removeAttribute("inert");
   el("edit-sheet").classList.add("is-open");
   el("edit-sheet").setAttribute("aria-hidden", "false");
   syncSheetDepthClass();
@@ -1643,6 +1776,7 @@ function closeEditSheet(committed = false) {
   el("edit-backdrop").setAttribute("aria-hidden", "true");
   el("edit-sheet").classList.remove("is-open");
   el("edit-sheet").setAttribute("aria-hidden", "true");
+  el("edit-sheet").setAttribute("inert", "");
   syncSheetDepthClass();
   syncBackInterceptor();
 }
@@ -1744,7 +1878,7 @@ el("edit-write-tag").addEventListener("click", () => {
   const card = cards.find((c) => c.id === editingCardId);
   if (!card || !card.ndefBase64) return;
   const cardId = card.id;
-  if (focusCardId) stopAllEmulationAndCloseFocus(true);
+  if (emuState.focusCardId) stopAllEmulationAndCloseFocus(true);
   closeEditSheet(false);
   selectedWriteSourceId = cardId;
   if (landscapeMedia.matches) {
@@ -1758,11 +1892,14 @@ el("edit-sim-uid").addEventListener("click", () => {
   const card = cards.find((c) => c.id === editingCardId);
   if (!card || !card.uid) return;
   if (card.id === hwState.activeRootCardId) {
-    if (inlineEmulatingCardId === card.id) inlineEmulatingCardId = "";
+    if (emuState.inlineCardId === card.id) emuState.inlineCardId = "";
     setRootStatus("正在还原系统默认 UID…", false);
     bridge?.restoreRootUidAsync();
   } else {
-    inlineEmulatingCardId = card.id;
+    emuState.inlineCardId = card.id;
+    emuState.activeCardId = card.id;
+    emuState.mode = "inline";
+    syncWalletCardStates();
     setRootStatus(`正在写入静态 UID ${card.uid}…`, false);
     bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
   }
@@ -1782,8 +1919,8 @@ el("edit-delete").addEventListener("click", () => {
   const delId = editingCardId;
   const target = cards.find((c) => c.id === delId);
   if (target?.bgImage) bridge?.deleteCardImage(target.bgImage);
-  if (delId === inlineEmulatingCardId) inlineEmulatingCardId = "";
-  if (delId === focusCardId) {
+  if (delId === emuState.inlineCardId) emuState.inlineCardId = "";
+  if (delId === emuState.focusCardId) {
     stopAllEmulationAndCloseFocus();
   } else if (delId === hwState.activeHceId) {
     hwState.lastApduStatus = "";
@@ -1805,14 +1942,27 @@ el("edit-delete").addEventListener("click", () => {
 // ---------------------------------------------------------------------------
 function setSettingsSheetOpen(open) {
   settingsSheetOpen = Boolean(open);
+  const sheet = el("settings-sheet");
   el("settings-backdrop").classList.toggle("is-open", settingsSheetOpen);
   el("settings-backdrop").setAttribute("aria-hidden", String(!settingsSheetOpen));
-  el("settings-sheet").classList.toggle("is-open", settingsSheetOpen);
-  el("settings-sheet").setAttribute("aria-hidden", String(!settingsSheetOpen));
+  if (settingsSheetOpen) {
+    sheet.removeAttribute("inert");
+  } else {
+    sheet.setAttribute("inert", "");
+  }
+  sheet.classList.toggle("is-open", settingsSheetOpen);
+  sheet.setAttribute("aria-hidden", String(!settingsSheetOpen));
   el("settings-pill").setAttribute("aria-expanded", String(settingsSheetOpen));
-  if (settingsSheetOpen) bridge?.probeRootAsync();
   syncSheetDepthClass();
   syncBackInterceptor();
+
+  // Never run su / DOM rebuild during the slide-in animation; use cached probe or defer until settled
+  clearTimeout(rootProbeDeferredTimer);
+  if (settingsSheetOpen && !hasProbedRoot) {
+    rootProbeDeferredTimer = setTimeout(() => {
+      if (settingsSheetOpen && !hasProbedRoot) bridge?.probeRootAsync();
+    }, 420);
+  }
 }
 
 el("settings-pill").addEventListener("click", () => setSettingsSheetOpen(!settingsSheetOpen));
@@ -1871,10 +2021,8 @@ function bindSheetDragDismiss(sheetEl, backdropEl, onDismiss) {
     const progress = Math.max(0, Math.min(1, dy / Math.max(220, sheetEl.offsetHeight * 0.65)));
     if (backdropEl) backdropEl.style.opacity = String(1 - progress * 0.85);
     if (shellEl) {
-      const s = 0.964 + progress * 0.036;
-      const b = 0.94 + progress * 0.06;
+      const s = 0.968 + progress * 0.032;
       shellEl.style.transform = `scale(${s.toFixed(4)})`;
-      shellEl.style.filter = `brightness(${b.toFixed(4)})`;
     }
   });
 
@@ -1891,7 +2039,6 @@ function bindSheetDragDismiss(sheetEl, backdropEl, onDismiss) {
     if (backdropEl) backdropEl.style.opacity = "";
     if (shellEl) {
       shellEl.style.transform = "";
-      shellEl.style.filter = "";
     }
     if (dy > 90 || velocity > 0.50) {
       onDismiss();
@@ -1967,39 +2114,47 @@ window.__vaultEvents = {
   onBackgroundStopped() {
     hwState.activeHceId = "";
     hwState.lastApduStatus = "";
-    inlineEmulatingCardId = "";
-    flipClosingCardId = null;
-    if (focusCardId) {
-      const myGen = ++flipGen;
-      focusCardId = null;
+    emuState.mode = "idle";
+    emuState.activeCardId = "";
+    emuState.inlineCardId = "";
+    emuState.closingCardId = "";
+    if (emuState.focusCardId || emuState.activeAnim) {
+      flipGen++;
+      cancelActiveFlipAnim();
+      emuState.focusCardId = "";
       const stageEl = el("focus-stage");
-      const focusCardEl = el("focus-card");
-      stageEl.classList.remove("is-open", "is-closing");
+      stageEl.classList.remove("is-open", "is-closing", "is-stage-mounted");
       stageEl.setAttribute("aria-hidden", "true");
       el("focus-beacon").classList.remove("is-tapped");
-      focusCardEl.style.transition = "";
-      focusCardEl.style.transform = "";
+      clearStackParting();
       clearFlipHiddenCards();
       try { bridge?.setKeepScreenOn?.(false); } catch {}
       syncBackInterceptor();
-      void myGen;
     }
-    renderWallet();
+    syncWalletCardStates();
   },
 
   onHardwareStatus(state) {
     hwState = { ...hwState, ...state };
     if (!hasInitialHwSync) {
       hasInitialHwSync = true;
-      if (hwState.activeHceId && !focusCardId && !flipClosingCardId) {
-        inlineEmulatingCardId = hwState.activeHceId;
-      } else if (hwState.activeRootCardId && !focusCardId && !flipClosingCardId) {
-        inlineEmulatingCardId = hwState.activeRootCardId;
+      if (hwState.activeHceId && !emuState.focusCardId && !emuState.closingCardId) {
+        emuState.mode = "inline";
+        emuState.activeCardId = hwState.activeHceId;
+        emuState.inlineCardId = hwState.activeHceId;
+      } else if (hwState.activeRootCardId && !emuState.focusCardId && !emuState.closingCardId) {
+        emuState.mode = "inline";
+        emuState.activeCardId = hwState.activeRootCardId;
+        emuState.inlineCardId = hwState.activeRootCardId;
       }
-    } else if (inlineEmulatingCardId &&
-      inlineEmulatingCardId !== hwState.activeHceId &&
-      inlineEmulatingCardId !== hwState.activeRootCardId) {
-      inlineEmulatingCardId = "";
+    } else if (emuState.inlineCardId &&
+      emuState.inlineCardId !== hwState.activeHceId &&
+      emuState.inlineCardId !== hwState.activeRootCardId) {
+      emuState.inlineCardId = "";
+      if (emuState.mode === "inline") {
+        emuState.mode = "idle";
+        emuState.activeCardId = "";
+      }
     }
     if (typeof state.backgroundEmulation === "boolean") {
       userSettings.bgEmulation = state.backgroundEmulation;
@@ -2014,7 +2169,8 @@ window.__vaultEvents = {
     el("root-active-uid").textContent = hwState.activeRootUid || "系统默认";
     updateScanUi();
     updateWriteUi();
-    renderWallet();
+    // In-place sync only — NEVER tear down & rebuild card DOM during animations
+    syncWalletCardStates();
   },
 
   onTagScanned(info) {
@@ -2073,7 +2229,7 @@ window.__vaultEvents = {
   onApduStatus(info) {
     if (info?.message) {
       hwState.lastApduStatus = info.message;
-      if (focusCardId) renderFocusStage();
+      if (emuState.focusCardId) renderFocusStage();
     }
   },
 
@@ -2102,6 +2258,7 @@ window.__vaultEvents = {
   },
 
   onRootProbe(info) {
+    hasProbedRoot = true;
     const ok = Boolean(info.hasRoot);
     el("root-dot").dataset.on = String(ok);
     el("root-state").textContent = ok ? "已授权 (uid=0)" : "未授权";
@@ -2141,7 +2298,7 @@ renderCreateBgPreview();
 renderWriteSources();
 el("create-hide-info").checked = Boolean(userSettings.defaultHide);
 updateClearButtonState();
-requestAnimationFrame(() => updateDockIndicator(true));
+requestAnimationFrame(() => { updateDockIndicator(true); syncTopbarScrolled(); });
 checkFirstLaunchDisclaimer();
 syncBackInterceptor();
-bridge?.probeRootAsync();
+setTimeout(() => { if (!hasProbedRoot) bridge?.probeRootAsync(); }, 500);

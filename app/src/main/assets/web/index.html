@@ -11,7 +11,7 @@
   <script type="module" src="./app.mjs"></script>
 </head>
 <body>
-  <nav class="topbar" aria-label="顶部导航">
+  <nav id="topbar" class="topbar" aria-label="顶部导航">
     <div class="topbar-inner">
       <div class="brand-cluster">
         <span class="nav-brand">NFC 卡包</span>
@@ -35,17 +35,16 @@
   </nav>
 
   <main class="shell">
-    <header class="masthead">
-      <div class="header-line">
-        <h1>NFC 卡包</h1>
-        <span class="meta-tag" id="card-count">0 张</span>
-      </div>
-      <p class="subtitle" id="wallet-tip">点卡面全屏 · 长按编辑 / 拖动排序</p>
-    </header>
-
     <div class="workspace">
       <!-- Primary Pane: Google Wallet Overlapping Card Stack -->
       <div class="pane pane-primary tab-panel is-active" data-panel="cards">
+        <header class="masthead masthead-cards">
+          <div class="header-line">
+            <h1>NFC 卡包</h1>
+            <span class="meta-tag" id="card-count">0 张</span>
+          </div>
+          <p class="subtitle" id="wallet-tip">点卡面全屏 · 长按编辑 / 拖动排序</p>
+        </header>
         <section id="nfc-off-banner" class="notice-card" hidden>
           <div>
             <strong>NFC 未开启</strong>
@@ -78,14 +77,19 @@
 
         <div class="secondary-grid">
           <!-- Read / Create Sticker Panel -->
-          <section class="surface tab-panel is-split-active" data-panel="read">
-            <div class="section-head">
-              <h2>读取贴纸</h2>
-              <div class="head-actions">
-                <button id="clear-form" type="button" class="mini-action" disabled>一键清除</button>
-                <button id="scan-toggle" type="button" class="mini-action accent-action">开始读取</button>
+          <div class="tab-panel panel-stack is-split-active" data-panel="read">
+            <header class="masthead masthead-action">
+              <div class="header-line">
+                <h1>读取贴纸</h1>
+                <div class="head-actions">
+                  <button id="clear-form" type="button" class="mini-action" disabled>一键清除</button>
+                  <button id="scan-toggle" type="button" class="mini-action accent-action">开始读取</button>
+                </div>
               </div>
-            </div>
+              <p class="subtitle">贴近实体贴纸静默读取，或手动新建卡片</p>
+            </header>
+
+            <section class="surface">
 
             <div id="radar-box" class="radar-box">
               <div class="radar-icon" aria-hidden="true">
@@ -191,14 +195,22 @@
               <button id="save-card" type="submit" class="btn-primary">保存到卡包</button>
             </form>
             <p id="form-status" class="status-line" role="status" aria-live="polite"></p>
-          </section>
+            </section>
+          </div>
 
           <!-- Write to Physical NFC Sticker Panel -->
-          <section class="surface tab-panel" data-panel="write">
-            <div class="section-head">
-              <h2>写入贴纸</h2>
-              <button id="write-toggle" type="button" class="mini-action accent-action" disabled>等待选卡</button>
-            </div>
+          <div class="tab-panel panel-stack" data-panel="write">
+            <header class="masthead masthead-action">
+              <div class="header-line">
+                <h1>写入贴纸</h1>
+                <div class="head-actions">
+                  <button id="write-toggle" type="button" class="mini-action accent-action" disabled>等待选卡</button>
+                </div>
+              </div>
+              <p class="subtitle">选择卡包或刚读取的数据，写入实体空白贴纸</p>
+            </header>
+
+            <section class="surface">
 
             <div id="write-radar" class="radar-box">
               <div class="radar-icon" aria-hidden="true">
@@ -233,7 +245,8 @@
             </div>
 
             <p class="micro-note write-footnote">支持 NTAG213 / 215 / 216 等可写 NDEF 空白贴纸，写入完成后保持拦截防止自动跳转，可连续贴多张批量写入。</p>
-          </section>
+            </section>
+          </div>
         </div>
       </div>
     </div>
@@ -260,7 +273,17 @@
         <div class="card-grain" aria-hidden="true"></div>
         <div class="focus-card-top">
           <span id="focus-card-name" class="focus-card-name">—</span>
-          <span id="focus-card-kind" class="focus-card-kind"></span>
+          <div class="focus-card-right">
+            <span id="focus-card-kind" class="focus-card-kind"></span>
+            <span id="focus-card-quick-mirror" class="focus-quick-mirror" aria-hidden="true">
+              <span class="wallet-active-dot"></span>
+              <svg class="nfc-wave-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7.5 9.5a5.5 5.5 0 0 1 0 5"></path>
+                <path d="M11 7a9.5 9.5 0 0 1 0 10"></path>
+                <path d="M14.5 4.5a13.5 13.5 0 0 1 0 15"></path>
+              </svg>
+            </span>
+          </div>
         </div>
         <div id="focus-card-bottom" class="focus-card-bottom">
           <div id="focus-card-summary" class="focus-card-summary"></div>
@@ -279,7 +302,7 @@
 
   <!-- Edit Existing Card Bottom Sheet -->
   <div id="edit-backdrop" class="sheet-backdrop" aria-hidden="true"></div>
-  <aside id="edit-sheet" class="bottom-sheet" aria-hidden="true" aria-label="编辑卡片">
+  <aside id="edit-sheet" class="bottom-sheet" aria-hidden="true" inert aria-label="编辑卡片">
     <div class="sheet-handle" aria-hidden="true"></div>
     <div class="sheet-head">
       <div>
@@ -373,11 +396,11 @@
 
   <!-- Unified Settings Bottom Sheet (Appearance, NFC & Interaction, Root Engine) -->
   <div id="settings-backdrop" class="sheet-backdrop" aria-hidden="true"></div>
-  <aside id="settings-sheet" class="bottom-sheet" aria-hidden="true" aria-label="设置">
+  <aside id="settings-sheet" class="bottom-sheet" aria-hidden="true" inert aria-label="设置">
     <div class="sheet-handle" aria-hidden="true"></div>
     <div class="sheet-head">
       <div>
-        <span class="micro-pill">NFC 卡包 · v1.1.0</span>
+        <span class="micro-pill">NFC 卡包 · v1.2.0</span>
         <h3>设置</h3>
       </div>
       <button id="settings-close" type="button" class="icon-close" aria-label="关闭">×</button>
@@ -594,7 +617,7 @@
 
         <div class="kv-row setting-version-row">
           <span>当前版本</span>
-          <code>v1.1.0</code>
+          <code>v1.2.0</code>
         </div>
       </div>
     </div>

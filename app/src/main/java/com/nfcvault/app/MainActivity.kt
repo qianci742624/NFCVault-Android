@@ -76,12 +76,18 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
     private var pendingImageTarget: String = "create"
     @Volatile
     private var isPickingImage: Boolean = false
+    @Volatile
+    private var isActivityResumed: Boolean = false
+    @Volatile
+    private var currentRoutingKey: String = ""
+    private var keepScreenOnState: Boolean = false
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val nfcExecutor = Executors.newSingleThreadExecutor()
 
     private val notificationPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-            HceKeepAliveService.sync(this, store)
+            nfcExecutor.execute { HceKeepAliveService.sync(this, store) }
         }
 
     private val imagePickerLauncher =
@@ -171,41 +177,45 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         isPickingImage = false
+        currentRoutingKey = ""
         NdefHceService.onTapCompleted = {
-            runOnUiThread {
-                hapticTick(false)
-                dispatchEvent("onEmulationTapped", "{}")
-            }
+            nfcExecutor.execute { hapticTick(false) }
+            dispatchEvent("onEmulationTapped", "{}")
         }
         NdefHceService.onApduStatus = { msg ->
-            runOnUiThread {
-                val payload = JSONObject().apply { put("message", msg) }
-                dispatchEvent("onApduStatus", payload.toString())
-            }
+            val payload = JSONObject().apply { put("message", msg) }
+            dispatchEvent("onApduStatus", payload.toString())
         }
         HceKeepAliveService.onStoppedFromNotification = {
-            runOnUiThread {
-                syncNfcRouting()
+            nfcExecutor.execute {
+                syncNfcRouting(force = true)
                 pushHardwareStatus()
                 dispatchEvent("onBackgroundStopped", "{}")
             }
         }
-        HceKeepAliveService.sync(this, store)
-        syncNfcRouting()
-        pushHardwareStatus()
+        nfcExecutor.execute {
+            HceKeepAliveService.sync(this, store)
+            syncNfcRouting(force = true)
+            pushHardwareStatus()
+        }
     }
 
     override fun onPause() {
         super.onPause()
+        isActivityResumed = false
+        currentRoutingKey = ""
         NdefHceService.onTapCompleted = null
         NdefHceService.onApduStatus = null
-        disableReaderModeInternal()
-        disableForegroundDispatchInternal()
-        resetDiscoveryTechSafe()
-        try {
-            cardEmulation?.unsetPreferredService(this)
-        } catch (_: Exception) {
+        nfcExecutor.execute {
+            disableReaderModeInternal()
+            disableForegroundDispatchInternal()
+            resetDiscoveryTechSafe()
+            try {
+                cardEmulation?.unsetPreferredService(this)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -214,11 +224,11 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         if (!store.isBackgroundEmulationEnabled() && !isPickingImage) {
             if (store.getActiveHceCardId().isNotEmpty()) {
                 store.clearActiveHce()
-                HceKeepAliveService.stop(this)
+                nfcExecutor.execute { HceKeepAliveService.stop(this) }
                 dispatchEvent("onBackgroundStopped", "{}")
             }
         } else if (store.isBackgroundEmulationEnabled() && store.getActiveHceCardId().isNotEmpty()) {
-            HceKeepAliveService.sync(this, store)
+            nfcExecutor.execute { HceKeepAliveService.sync(this, store) }
         }
     }
 
@@ -303,11 +313,21 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         }
     }
 
-    private fun syncNfcRouting() {
+    private fun syncNfcRouting(force: Boolean = false) {
+        if (!isActivityResumed || isFinishing || isDestroyed) return
         val adapter = nfcAdapter ?: return
         if (!adapter.isEnabled) return
 
-        if (nfcMode == MODE_READ || nfcMode == MODE_WRITE) {
+        val desiredKey = when {
+            nfcMode == MODE_READ || nfcMode == MODE_WRITE -> "reader"
+            store.getActiveHceCardId().isNotEmpty() -> "hce"
+            else -> "idle"
+        }
+        // Skip redundant NFC Binder IPC when hardware routing mode is unchanged
+        // (e.g., switching HCE card A -> card B updates VaultStore payload instantly)
+        if (!force && desiredKey == currentRoutingKey) return
+
+        if (desiredKey == "reader") {
             disableForegroundDispatchInternal()
             resetDiscoveryTechSafe()
             try {
@@ -332,7 +352,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             disableReaderModeInternal()
             disableForegroundDispatchInternal()
 
-            if (store.getActiveHceCardId().isNotEmpty()) {
+            if (desiredKey == "hce") {
                 try {
                     val component = ComponentName(this, NdefHceService::class.java)
                     cardEmulation?.setPreferredService(this, component)
@@ -358,6 +378,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                 }
             }
         }
+        currentRoutingKey = desiredKey
     }
 
     private fun disableReaderModeInternal() {
@@ -497,6 +518,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             HceKeepAliveService.stop(this)
         }
         bgExecutor.shutdownNow()
+        nfcExecutor.shutdownNow()
         webView.removeJavascriptInterface("NFCVault")
         webView.destroy()
         super.onDestroy()
@@ -512,8 +534,9 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
         @JavascriptInterface
         fun setBackInterceptEnabled(enabled: Boolean) {
+            if (::backCallback.isInitialized && backCallback.isEnabled == enabled) return
             runOnUiThread {
-                if (::backCallback.isInitialized) {
+                if (::backCallback.isInitialized && backCallback.isEnabled != enabled) {
                     backCallback.isEnabled = enabled
                 }
             }
@@ -521,7 +544,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
         @JavascriptInterface
         fun triggerHaptic(heavy: Boolean) {
-            runOnUiThread { hapticTick(heavy) }
+            nfcExecutor.execute { hapticTick(heavy) }
         }
 
         @JavascriptInterface
@@ -531,6 +554,8 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
         @JavascriptInterface
         fun setKeepScreenOn(enabled: Boolean) {
+            if (keepScreenOnState == enabled) return
+            keepScreenOnState = enabled
             runOnUiThread {
                 if (enabled) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -616,7 +641,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             pendingWriteBytes = null
             pendingWriteLabel = ""
             nfcMode = if (enabled) MODE_READ else MODE_IDLE
-            runOnUiThread {
+            nfcExecutor.execute {
                 syncNfcRouting()
                 pushHardwareStatus()
             }
@@ -635,7 +660,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             pendingWriteBytes = decoded
             pendingWriteLabel = label
             nfcMode = MODE_WRITE
-            runOnUiThread {
+            nfcExecutor.execute {
                 syncNfcRouting()
                 pushHardwareStatus()
             }
@@ -651,7 +676,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             if (nfcMode == MODE_WRITE) {
                 nfcMode = MODE_IDLE
             }
-            runOnUiThread {
+            nfcExecutor.execute {
                 syncNfcRouting()
                 pushHardwareStatus()
             }
@@ -664,7 +689,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             pendingWriteBytes = null
             pendingWriteLabel = ""
             nfcMode = MODE_IDLE
-            runOnUiThread {
+            nfcExecutor.execute {
                 hapticTick(false)
                 HceKeepAliveService.sync(this@MainActivity, store)
                 syncNfcRouting()
@@ -676,7 +701,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         @JavascriptInterface
         fun stopHceEmulation() {
             store.clearActiveHce()
-            runOnUiThread {
+            nfcExecutor.execute {
                 HceKeepAliveService.stop(this@MainActivity)
                 syncNfcRouting()
                 pushHardwareStatus()
@@ -702,8 +727,10 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                         }
                     }
                 }
-                HceKeepAliveService.sync(this@MainActivity, store)
-                pushHardwareStatus()
+                nfcExecutor.execute {
+                    HceKeepAliveService.sync(this@MainActivity, store)
+                    pushHardwareStatus()
+                }
             }
         }
 
