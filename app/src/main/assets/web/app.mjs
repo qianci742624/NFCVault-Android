@@ -190,7 +190,7 @@ function selectTab(name) {
     }
   }
   syncBackInterceptor();
-  window.scrollTo({ top: 0, behavior: "instant" });
+  window.scrollTo({ top: 0, left: 0, behavior: "instant" });
 }
 
 for (const btn of dockButtons) {
@@ -307,7 +307,7 @@ function updateReorderUi() {
 
   el("wallet-tip").textContent = reorderMode
     ? "上下拖动卡片调整顺序 · 点右上角完成"
-    : "轻点模拟 · 长按编辑 · 长按拖动排序";
+    : "点卡面全屏 · 点右上角快捷开关 · 长按编辑";
   el("wallet-stack").classList.toggle("is-reorder-mode", reorderMode);
 }
 
@@ -412,6 +412,7 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
 
   cardEl.addEventListener("pointerdown", (e) => {
     if (e.button && e.button !== 0) return;
+    if (e.target.closest(".quick-emulate-btn")) return;
     activePointerId = e.pointerId;
     startX = e.clientX;
     startY = e.clientY;
@@ -472,6 +473,7 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
           stopAllEmulationAndCloseFocus();
         } else {
           focusCardId = card.id;
+          focusOpenedAt = Date.now();
           renderFocusStage();
           el("focus-stage").classList.add("is-open");
           el("focus-stage").setAttribute("aria-hidden", "false");
@@ -539,14 +541,54 @@ function bindSimpleGestures(element, onTap, onLongPress) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Focus Emulation Stage
+// 6. Emulation Engine (Inline Quick-Toggle + Fullscreen Focus Stage)
 // ---------------------------------------------------------------------------
+let focusOpenedAt = 0;
+
+function stopEmulationOnly() {
+  hwState.lastApduStatus = "";
+  const prevRootCard = hwState.activeRootCardId;
+  hwState.activeHceId = "";
+  bridge?.stopHceEmulation();
+  if (prevRootCard) {
+    const c = cards.find((item) => item.id === prevRootCard);
+    if (!c || !c.ndefBase64) {
+      hwState.activeRootCardId = "";
+      hwState.activeRootUid = "";
+      bridge?.restoreRootUidAsync();
+    }
+  }
+  try { bridge?.triggerHaptic?.(false); } catch {}
+  renderWallet();
+}
+
+function toggleInlineEmulation(card) {
+  if (!card) return;
+  const isActive = card.id === hwState.activeHceId || card.id === hwState.activeRootCardId;
+  if (isActive) {
+    stopEmulationOnly();
+    return;
+  }
+  hwState.lastApduStatus = "";
+  if (card.ndefBase64) {
+    hwState.activeHceId = card.id;
+    bridge?.activateHceCard(card.id, card.ndefBase64);
+    renderWallet();
+  } else if (card.uid) {
+    setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
+    bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
+  } else {
+    openEditSheet(card.id);
+  }
+}
+
 function startEmulatingCard(card) {
   if (!card) return;
   hwState.lastApduStatus = "";
   focusCardId = card.id;
 
   if (card.ndefBase64) {
+    hwState.activeHceId = card.id;
     bridge?.activateHceCard(card.id, card.ndefBase64);
   } else if (card.uid) {
     setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
@@ -557,30 +599,24 @@ function startEmulatingCard(card) {
     return;
   }
 
+  focusOpenedAt = Date.now();
+  el("focus-tap-badge").classList.remove("is-visible");
+  el("focus-beacon").classList.remove("is-tapped");
   renderFocusStage();
   el("focus-stage").classList.add("is-open");
   el("focus-stage").setAttribute("aria-hidden", "false");
   syncBackInterceptor();
+  renderWallet();
 }
 
 function stopAllEmulationAndCloseFocus() {
-  hwState.lastApduStatus = "";
-  const prevRootCard = hwState.activeRootCardId;
   focusCardId = null;
-
   el("focus-stage").classList.remove("is-open");
   el("focus-stage").setAttribute("aria-hidden", "true");
-  el("focus-tap-badge").hidden = true;
+  el("focus-tap-badge").classList.remove("is-visible");
   el("focus-beacon").classList.remove("is-tapped");
-
-  if (hwState.activeHceId) bridge?.stopHceEmulation();
-  if (prevRootCard) {
-    const c = cards.find((item) => item.id === prevRootCard);
-    if (!c || !c.ndefBase64) bridge?.restoreRootUidAsync();
-  }
-  try { bridge?.triggerHaptic?.(false); } catch {}
+  stopEmulationOnly();
   syncBackInterceptor();
-  renderWallet();
 }
 
 function renderFocusStage() {
@@ -642,8 +678,18 @@ bindSimpleGestures(
   () => { if (focusCardId) openEditSheet(focusCardId); }
 );
 
-el("focus-stage").addEventListener("click", (e) => {
-  if (e.target === el("focus-stage")) stopAllEmulationAndCloseFocus();
+let stageBackdropDown = false;
+el("focus-stage").addEventListener("pointerdown", (e) => {
+  stageBackdropDown = (e.target === el("focus-stage"));
+});
+el("focus-stage").addEventListener("pointerup", (e) => {
+  if (stageBackdropDown && e.target === el("focus-stage") && Date.now() - focusOpenedAt > 260) {
+    stopAllEmulationAndCloseFocus();
+  }
+  stageBackdropDown = false;
+});
+el("focus-stage").addEventListener("pointercancel", () => {
+  stageBackdropDown = false;
 });
 
 // ---------------------------------------------------------------------------
@@ -696,18 +742,30 @@ function renderWallet() {
     if (reorderMode) {
       right.append(createGripSvg());
     } else {
-      if (isHce || isRoot) {
-        const dot = document.createElement("span");
-        dot.className = "wallet-active-dot";
-        right.append(dot);
-      }
       if (!hidden) {
         const kindSpan = document.createElement("span");
         kindSpan.className = "wallet-card-kind";
         kindSpan.textContent = kindLabel(card.kind);
         right.append(kindSpan);
       }
-      right.append(createWaveSvg());
+      const quickBtn = document.createElement("button");
+      quickBtn.type = "button";
+      quickBtn.className = "quick-emulate-btn" + (isHce || isRoot ? " is-active" : "");
+      quickBtn.setAttribute("aria-label", isHce || isRoot ? "停止快捷模拟" : "快捷模拟");
+      quickBtn.setAttribute("aria-pressed", String(isHce || isRoot));
+      if (isHce || isRoot) {
+        const dot = document.createElement("span");
+        dot.className = "wallet-active-dot";
+        quickBtn.append(dot);
+      }
+      quickBtn.append(createWaveSvg());
+      quickBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+      quickBtn.addEventListener("pointerup", (e) => e.stopPropagation());
+      quickBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleInlineEmulation(card);
+      });
+      right.append(quickBtn);
     }
 
     top.append(nameEl, right);
@@ -747,9 +805,11 @@ function resolveWritePayload(sourceId) {
     return emptyB64 ? { ndefBase64: emptyB64, label: "清空实体贴纸", size: base64ByteLength(emptyB64) } : null;
   }
   if (sourceId === "__scanned__" && scannedData?.hasNdef) {
+    const rawSum = (scannedData.summary || "NFC 数据").trim();
+    const shortSum = rawSum.length > 36 ? rawSum.slice(0, 36) + "…" : rawSum;
     return {
       ndefBase64: scannedData.ndefBase64,
-      label: `刚读取 · ${scannedData.summary || "NFC 数据"}`,
+      label: `刚读取 · ${shortSum}`,
       size: base64ByteLength(scannedData.ndefBase64),
     };
   }
@@ -1514,11 +1574,11 @@ window.__vaultEvents = {
   onEmulationTapped() {
     const badge = el("focus-tap-badge");
     const beacon = el("focus-beacon");
-    badge.hidden = false;
+    badge.classList.add("is-visible");
     beacon.classList.add("is-tapped");
     clearTimeout(window.__tapTimer);
     window.__tapTimer = setTimeout(() => {
-      badge.hidden = true;
+      badge.classList.remove("is-visible");
       beacon.classList.remove("is-tapped");
     }, 2200);
   },
