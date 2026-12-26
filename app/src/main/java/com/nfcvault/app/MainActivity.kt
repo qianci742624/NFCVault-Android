@@ -30,11 +30,13 @@ import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
+import java.io.FileInputStream
 import java.io.IOException
 import java.util.concurrent.Executors
 
@@ -43,26 +45,62 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
     private lateinit var webView: WebView
     private lateinit var store: VaultStore
     private lateinit var rootEngine: RootUidEngine
+    private lateinit var imageStore: CardImageStore
+    private lateinit var backCallback: OnBackPressedCallback
     private var nfcAdapter: NfcAdapter? = null
     private var cardEmulation: CardEmulation? = null
     private var foregroundPendingIntent: PendingIntent? = null
 
     private var currentThemeMode: String = "auto"
+
     @Volatile
-    private var scanModeActive: Boolean = false
+    private var nfcMode: String = MODE_IDLE
+    @Volatile
+    private var pendingWriteBytes: ByteArray? = null
+    @Volatile
+    private var pendingWriteLabel: String = ""
     @Volatile
     private var listenOnlyActive: Boolean = false
     @Volatile
-    private var lastScannedUid: String = ""
+    private var lastTagUid: String = ""
     @Volatile
-    private var lastScannedAtMs: Long = 0L
+    private var lastTagAtMs: Long = 0L
+    @Volatile
+    private var pendingImageTarget: String = "create"
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
+
+    private val imagePickerLauncher =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            val target = pendingImageTarget
+            if (uri == null) {
+                val payload = JSONObject().apply {
+                    put("target", target)
+                    put("cancelled", true)
+                }
+                dispatchEvent("onCardImagePicked", payload.toString())
+                return@registerForActivityResult
+            }
+            bgExecutor.execute {
+                val fileName = imageStore.importFromUri(uri)
+                val payload = JSONObject().apply {
+                    put("target", target)
+                    put("ok", fileName != null)
+                    put("fileName", fileName ?: "")
+                    put("url", if (fileName != null) "/card-bg/$fileName" else "")
+                }
+                dispatchEvent("onCardImagePicked", payload.toString())
+            }
+        }
 
     companion object {
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val ENTRY_URL = "https://$ASSET_HOST/assets/web/index.html"
-        private const val TAG_DEBOUNCE_MS = 1800L
+        private const val MODE_IDLE = "idle"
+        private const val MODE_READ = "read"
+        private const val MODE_WRITE = "write"
+        private const val READ_DEBOUNCE_MS = 1800L
+        private const val WRITE_DEBOUNCE_MS = 2400L
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -72,6 +110,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
         store = VaultStore(applicationContext)
         rootEngine = RootUidEngine(applicationContext, store)
+        imageStore = CardImageStore(applicationContext)
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
         cardEmulation = nfcAdapter?.let { CardEmulation.getInstance(it) }
 
@@ -90,6 +129,10 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(if (isSystemDark()) Color.parseColor("#080809") else Color.parseColor("#F6F5F2"))
+            setOnLongClickListener { view ->
+                val hit = (view as? WebView)?.hitTestResult
+                hit?.type != WebView.HitTestResult.EDIT_TEXT_TYPE
+            }
         }
         root.addView(webView)
         setContentView(root)
@@ -97,16 +140,12 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         setupWindowInsets(root)
         configureWebView()
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+        backCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                }
+                dispatchEvent("onBackPressed", "{}")
             }
-        })
+        }
+        onBackPressedDispatcher.addCallback(this, backCallback)
 
         webView.loadUrl(ENTRY_URL)
     }
@@ -115,7 +154,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         super.onResume()
         NdefHceService.onTapCompleted = {
             runOnUiThread {
-                hapticTick()
+                hapticTick(false)
                 dispatchEvent("onEmulationTapped", "{}")
             }
         }
@@ -144,15 +183,13 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Consume any stray NFC tag intent while app is in foreground so Android NEVER
-        // launches Alipay / browser or other apps when a sticker touches the phone.
         val tag: Tag? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(NfcAdapter.EXTRA_TAG, Tag::class.java)
         } else {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(NfcAdapter.EXTRA_TAG)
         }
-        if (tag != null && scanModeActive) {
+        if (tag != null && (nfcMode == MODE_READ || nfcMode == MODE_WRITE)) {
             handleDiscoveredTag(tag)
         }
     }
@@ -163,17 +200,38 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
     }
 
     private fun handleDiscoveredTag(tag: Tag) {
+        val mode = nfcMode
+        if (mode != MODE_READ && mode != MODE_WRITE) return
+
         val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
         val now = System.currentTimeMillis()
-        if (uidHex.isNotEmpty() && uidHex == lastScannedUid && (now - lastScannedAtMs) < TAG_DEBOUNCE_MS) {
+        val debounceWindow = if (mode == MODE_WRITE) WRITE_DEBOUNCE_MS else READ_DEBOUNCE_MS
+        if (uidHex.isNotEmpty() && uidHex == lastTagUid && (now - lastTagAtMs) < debounceWindow) {
             return
         }
-        lastScannedUid = uidHex
-        lastScannedAtMs = now
+        lastTagUid = uidHex
+        lastTagAtMs = now
 
+        if (mode == MODE_WRITE) {
+            val bytes = pendingWriteBytes
+            if (bytes == null || bytes.isEmpty()) return
+            val result = NdefCodec.writeNdefToTag(tag, bytes)
+            result.put("label", pendingWriteLabel)
+            // If write failed (e.g., tag moved too fast), clear debounce so user can retry immediately
+            if (!result.optBoolean("ok")) {
+                lastTagAtMs = 0L
+            }
+            runOnUiThread {
+                hapticTick(result.optBoolean("ok"))
+                dispatchEvent("onTagWritten", result.toString())
+            }
+            return
+        }
+
+        // MODE_READ
         val inspected = NdefCodec.inspectTag(tag)
         runOnUiThread {
-            hapticTick()
+            hapticTick(false)
             dispatchEvent("onTagScanned", inspected.toString())
         }
     }
@@ -208,9 +266,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         val adapter = nfcAdapter ?: return
         if (!adapter.isEnabled) return
 
-        if (scanModeActive) {
-            // Scan mode: ReaderMode exclusively captures all tags and keeps holding them
-            // so the system NEVER dispatches the sticker to Alipay or external apps.
+        if (nfcMode == MODE_READ || nfcMode == MODE_WRITE) {
             disableForegroundDispatchInternal()
             resetDiscoveryTechSafe()
             try {
@@ -231,8 +287,6 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             }
         } else {
             disableReaderModeInternal()
-            // Keep ForegroundDispatch active as a safety net so stray sticker touches
-            // on the Wallet screen are swallowed instead of launching external apps.
             enableForegroundDispatchInternal()
 
             if (store.getActiveHceCardId().isNotEmpty()) {
@@ -274,7 +328,10 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         val status = JSONObject().apply {
             put("nfcSupported", nfcAdapter != null)
             put("nfcEnabled", nfcAdapter?.isEnabled == true)
-            put("scanMode", scanModeActive)
+            put("nfcMode", nfcMode)
+            put("scanMode", nfcMode == MODE_READ)
+            put("writeMode", nfcMode == MODE_WRITE)
+            put("writeLabel", pendingWriteLabel)
             put("activeHceId", store.getActiveHceCardId())
             put("activeRootCardId", store.getActiveRootCardId())
             put("activeRootUid", store.getActiveRootUid())
@@ -328,6 +385,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         val assetLoader = WebViewAssetLoader.Builder()
             .setDomain(ASSET_HOST)
             .addPathHandler("/assets/", StrictMimeAssetsHandler(applicationContext))
+            .addPathHandler("/card-bg/", CardBgPathHandler(imageStore))
             .build()
 
         webView.settings.apply {
@@ -403,8 +461,41 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         }
 
         @JavascriptInterface
+        fun setBackInterceptEnabled(enabled: Boolean) {
+            runOnUiThread {
+                if (::backCallback.isInitialized) {
+                    backCallback.isEnabled = enabled
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun triggerHaptic(heavy: Boolean) {
             runOnUiThread { hapticTick(heavy) }
+        }
+
+        @JavascriptInterface
+        fun pickCardImage(target: String) {
+            pendingImageTarget = if (target == "edit") "edit" else "create"
+            runOnUiThread {
+                try {
+                    imagePickerLauncher.launch("image/*")
+                } catch (_: Exception) {
+                    val payload = JSONObject().apply {
+                        put("target", pendingImageTarget)
+                        put("ok", false)
+                    }
+                    dispatchEvent("onCardImagePicked", payload.toString())
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun deleteCardImage(fileName: String) {
+            if (fileName.isBlank()) return
+            bgExecutor.execute {
+                imageStore.deleteImage(fileName)
+            }
         }
 
         @JavascriptInterface
@@ -420,6 +511,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                     "url" -> NdefCodec.buildUriMessage(value1)
                     "text" -> NdefCodec.buildTextMessage(value1)
                     "wifi" -> NdefCodec.buildWifiMessage(value1, value2)
+                    "empty" -> NdefCodec.buildEmptyMessage()
                     else -> ByteArray(0)
                 }
                 if (bytes.isEmpty()) "" else Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -430,11 +522,46 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
         @JavascriptInterface
         fun setScanMode(enabled: Boolean) {
-            if (scanModeActive != enabled) {
-                lastScannedUid = ""
-                lastScannedAtMs = 0L
+            lastTagUid = ""
+            lastTagAtMs = 0L
+            pendingWriteBytes = null
+            pendingWriteLabel = ""
+            nfcMode = if (enabled) MODE_READ else MODE_IDLE
+            runOnUiThread {
+                syncNfcRouting()
+                pushHardwareStatus()
             }
-            scanModeActive = enabled
+        }
+
+        @JavascriptInterface
+        fun startWriteMode(ndefBase64: String, label: String): Boolean {
+            val decoded = try {
+                if (ndefBase64.isBlank()) null else Base64.decode(ndefBase64, Base64.DEFAULT)
+            } catch (_: Exception) {
+                null
+            }
+            if (decoded == null || decoded.isEmpty()) return false
+            lastTagUid = ""
+            lastTagAtMs = 0L
+            pendingWriteBytes = decoded
+            pendingWriteLabel = label
+            nfcMode = MODE_WRITE
+            runOnUiThread {
+                syncNfcRouting()
+                pushHardwareStatus()
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun stopWriteMode() {
+            lastTagUid = ""
+            lastTagAtMs = 0L
+            pendingWriteBytes = null
+            pendingWriteLabel = ""
+            if (nfcMode == MODE_WRITE) {
+                nfcMode = MODE_IDLE
+            }
             runOnUiThread {
                 syncNfcRouting()
                 pushHardwareStatus()
@@ -445,7 +572,9 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         fun activateHceCard(cardId: String, ndefBase64: String): Boolean {
             if (ndefBase64.isEmpty()) return false
             store.setActiveHceCard(cardId, ndefBase64)
-            scanModeActive = false
+            pendingWriteBytes = null
+            pendingWriteLabel = ""
+            nfcMode = MODE_IDLE
             runOnUiThread {
                 hapticTick(false)
                 syncNfcRouting()
@@ -541,6 +670,18 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                     else -> "application/octet-stream"
                 }
                 WebResourceResponse(mime, "UTF-8", stream)
+            } catch (_: IOException) {
+                null
+            }
+        }
+    }
+
+    private class CardBgPathHandler(private val imageStore: CardImageStore) : WebViewAssetLoader.PathHandler {
+        override fun handle(path: String): WebResourceResponse? {
+            val clean = path.trimStart('/')
+            val file = imageStore.resolveSafeFile(clean) ?: return null
+            return try {
+                WebResourceResponse("image/jpeg", null, FileInputStream(file))
             } catch (_: IOException) {
                 null
             }
