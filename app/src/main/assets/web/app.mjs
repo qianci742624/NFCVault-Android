@@ -358,8 +358,14 @@ function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
   }
 }
 
+const TAB_ORDER = { cards: 0, read: 1, write: 2 };
+
 function selectTab(name, forceArmWrite = false) {
-  currentTab = ["cards", "read", "write"].includes(name) ? name : "cards";
+  const prevTab = currentTab;
+  const nextTab = ["cards", "read", "write"].includes(name) ? name : "cards";
+  const dir = (TAB_ORDER[nextTab] ?? 0) - (TAB_ORDER[prevTab] ?? 0);
+  currentTab = nextTab;
+
   for (const btn of dockButtons) {
     const active = btn.dataset.tab === currentTab;
     btn.classList.toggle("is-active", active);
@@ -367,7 +373,12 @@ function selectTab(name, forceArmWrite = false) {
     else btn.removeAttribute("aria-current");
   }
   for (const p of tabPanels) {
-    p.classList.toggle("is-active", p.dataset.panel === currentTab);
+    const active = p.dataset.panel === currentTab;
+    p.classList.remove("anim-from-right", "anim-from-left");
+    if (active && dir !== 0) {
+      p.classList.add(dir > 0 ? "anim-from-right" : "anim-from-left");
+    }
+    p.classList.toggle("is-active", active);
   }
 
   if (currentTab === "read") {
@@ -770,6 +781,7 @@ function clearFlipHiddenCards() {
 function openFocusOverlayWithFlip(cardId) {
   const myGen = ++flipGen;
   const sourceEl = findStackCardEl(cardId);
+  // Capture visual source rect cleanly before hiding source card
   const fromRect = sourceEl ? sourceEl.getBoundingClientRect() : null;
   const stageEl = el("focus-stage");
   const focusCardEl = el("focus-card");
@@ -795,15 +807,33 @@ function openFocusOverlayWithFlip(cardId) {
     const dy = (fromRect.top + fromRect.height / 2) - (toRect.top + toRect.height / 2);
     const sx = fromRect.width / toRect.width;
     const sy = fromRect.height / toRect.height;
-    focusCardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+    // If height difference is negligible, keep uniform scale to guarantee crisp 1:1 text
+    const useUniform = Math.abs(sx - sy) < 0.03;
+    const scaleX = sx;
+    const scaleY = useUniform ? sx : sy;
+
+    focusCardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})`;
     focusCardEl.getBoundingClientRect();
-    focusCardEl.style.transition = "transform 0.42s cubic-bezier(0.28, 0.9, 0.28, 1)";
-    focusCardEl.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
-    setTimeout(() => {
+
+    requestAnimationFrame(() => {
       if (flipGen !== myGen) return;
-      focusCardEl.style.transition = "";
-      focusCardEl.style.transform = "";
-    }, 430);
+      focusCardEl.style.transition = "transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.34s cubic-bezier(0.22, 1, 0.36, 1)";
+      focusCardEl.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
+
+      let done = false;
+      const cleanup = () => {
+        if (done || flipGen !== myGen) return;
+        done = true;
+        focusCardEl.removeEventListener("transitionend", onEnd);
+        focusCardEl.style.transition = "";
+        focusCardEl.style.transform = "";
+      };
+      const onEnd = (e) => {
+        if (e.target === focusCardEl && e.propertyName === "transform") cleanup();
+      };
+      focusCardEl.addEventListener("transitionend", onEnd);
+      setTimeout(cleanup, 460);
+    });
   } else {
     focusCardEl.style.transition = "";
     focusCardEl.style.transform = "";
@@ -862,12 +892,15 @@ function stopAllEmulationAndCloseFocus(instant = false) {
       const dy = (toRect.top + toRect.height / 2) - (fromRect.top + fromRect.height / 2);
       const sx = toRect.width / fromRect.width;
       const sy = toRect.height / fromRect.height;
+      const useUniform = Math.abs(sx - sy) < 0.03;
+      const scaleX = sx;
+      const scaleY = useUniform ? sx : sy;
 
       stageEl.classList.remove("is-open");
       stageEl.classList.add("is-closing");
       stageEl.setAttribute("aria-hidden", "true");
-      focusCardEl.style.transition = "transform 0.29s cubic-bezier(0.32, 0.72, 0, 1), box-shadow 0.26s ease";
-      focusCardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+      focusCardEl.style.transition = "transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.28s ease";
+      focusCardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})`;
 
       if (keepInline) {
         try { bridge?.triggerHaptic?.(false); } catch {}
@@ -876,15 +909,23 @@ function stopAllEmulationAndCloseFocus(instant = false) {
       }
       syncBackInterceptor();
 
-      setTimeout(() => {
-        if (flipGen !== myGen) return;
+      let landed = false;
+      const finishClose = () => {
+        if (landed || flipGen !== myGen) return;
+        landed = true;
+        focusCardEl.removeEventListener("transitionend", onEnd);
         // Same-frame handoff: reveal landed stack card & hide focus stage together
         flipClosingCardId = null;
         clearFlipHiddenCards();
         stageEl.classList.remove("is-closing");
         focusCardEl.style.transition = "";
         focusCardEl.style.transform = "";
-      }, 300);
+      };
+      const onEnd = (e) => {
+        if (e.target === focusCardEl && e.propertyName === "transform") finishClose();
+      };
+      focusCardEl.addEventListener("transitionend", onEnd);
+      setTimeout(finishClose, 380);
       return;
     }
   }
@@ -1011,6 +1052,11 @@ function renderWallet() {
       scrim.setAttribute("aria-hidden", "true");
       item.append(img, scrim);
     }
+
+    const grain = document.createElement("div");
+    grain.className = "card-grain";
+    grain.setAttribute("aria-hidden", "true");
+    item.append(grain);
 
     const top = document.createElement("div");
     top.className = "wallet-card-top";
@@ -1773,14 +1819,15 @@ el("settings-pill").addEventListener("click", () => setSettingsSheetOpen(!settin
 el("settings-backdrop").addEventListener("click", () => setSettingsSheetOpen(false));
 el("settings-close").addEventListener("click", () => setSettingsSheetOpen(false));
 
-// Smooth Finger-Tracking Pull-to-Dismiss for Bottom Sheets
-function bindSheetDragDismiss(sheetEl, onDismiss) {
+// Smooth Finger-Tracking Pull-to-Dismiss for Bottom Sheets (with live backdrop & shell depth sync)
+function bindSheetDragDismiss(sheetEl, backdropEl, onDismiss) {
   let tracking = false;
   let dragging = false;
   let startY = 0;
   let lastY = 0;
   let lastT = 0;
   let velocity = 0;
+  const shellEl = document.querySelector(".shell");
 
   sheetEl.addEventListener("pointerdown", (e) => {
     if (e.button && e.button !== 0) return;
@@ -1802,6 +1849,8 @@ function bindSheetDragDismiss(sheetEl, onDismiss) {
       if (dy > 8 && sheetEl.scrollTop <= 2) {
         dragging = true;
         sheetEl.classList.add("is-sheet-dragging");
+        backdropEl?.classList.add("is-sheet-dragging");
+        document.body.classList.add("is-sheet-dragging-live");
       } else if (dy < -8) {
         tracking = false;
         return;
@@ -1815,8 +1864,18 @@ function bindSheetDragDismiss(sheetEl, onDismiss) {
     lastY = e.clientY;
     lastT = now;
 
-    const clamped = Math.max(0, dy);
-    sheetEl.style.transform = `translate3d(-50%, ${clamped}px, 0)`;
+    // Gentle rubber-band resistance if pulled slightly above origin
+    const offset = dy >= 0 ? dy : dy * 0.14;
+    sheetEl.style.transform = `translate3d(-50%, ${offset}px, 0)`;
+
+    const progress = Math.max(0, Math.min(1, dy / Math.max(220, sheetEl.offsetHeight * 0.65)));
+    if (backdropEl) backdropEl.style.opacity = String(1 - progress * 0.85);
+    if (shellEl) {
+      const s = 0.964 + progress * 0.036;
+      const b = 0.94 + progress * 0.06;
+      shellEl.style.transform = `scale(${s.toFixed(4)})`;
+      shellEl.style.filter = `brightness(${b.toFixed(4)})`;
+    }
   });
 
   const endDrag = () => {
@@ -1825,9 +1884,16 @@ function bindSheetDragDismiss(sheetEl, onDismiss) {
     if (!dragging) return;
     dragging = false;
     sheetEl.classList.remove("is-sheet-dragging");
+    backdropEl?.classList.remove("is-sheet-dragging");
+    document.body.classList.remove("is-sheet-dragging-live");
     const dy = lastY - startY;
     sheetEl.style.transform = "";
-    if (dy > 92 || velocity > 0.55) {
+    if (backdropEl) backdropEl.style.opacity = "";
+    if (shellEl) {
+      shellEl.style.transform = "";
+      shellEl.style.filter = "";
+    }
+    if (dy > 90 || velocity > 0.50) {
       onDismiss();
     }
   };
@@ -1836,8 +1902,8 @@ function bindSheetDragDismiss(sheetEl, onDismiss) {
   sheetEl.addEventListener("pointercancel", endDrag);
 }
 
-bindSheetDragDismiss(el("edit-sheet"), () => closeEditSheet(false));
-bindSheetDragDismiss(el("settings-sheet"), () => setSettingsSheetOpen(false));
+bindSheetDragDismiss(el("edit-sheet"), el("edit-backdrop"), () => closeEditSheet(false));
+bindSheetDragDismiss(el("settings-sheet"), el("settings-backdrop"), () => setSettingsSheetOpen(false));
 
 function setRootStatus(msg, error = false) {
   const node = el("root-status");
