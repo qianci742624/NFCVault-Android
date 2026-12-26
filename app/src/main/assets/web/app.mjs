@@ -18,6 +18,9 @@ let editTempBgFiles = [];
 let scannedData = null;
 let editingCardId = null;
 let focusCardId = null;
+let flipClosingCardId = null;
+let inlineEmulatingCardId = "";
+let hasInitialHwSync = false;
 let editSheetOpen = false;
 let settingsSheetOpen = false;
 let disclaimerOpen = false;
@@ -33,6 +36,7 @@ let userSettings = {
   density: "normal",
   defaultHide: false,
   autoRead: false,
+  autoWrite: false,
   keepAwake: true,
   haptic: true,
   bgEmulation: false,
@@ -184,6 +188,7 @@ function applySettings() {
   el("setting-bg-emulation").checked = Boolean(userSettings.bgEmulation);
   el("setting-default-hide").checked = Boolean(userSettings.defaultHide);
   el("setting-auto-read").checked = Boolean(userSettings.autoRead);
+  el("setting-auto-write").checked = Boolean(userSettings.autoWrite);
   el("setting-keep-awake").checked = Boolean(userSettings.keepAwake);
   el("setting-haptic").checked = Boolean(userSettings.haptic);
   try { bridge?.setHapticEnabled?.(Boolean(userSettings.haptic)); } catch {}
@@ -211,6 +216,11 @@ el("setting-default-hide").addEventListener("change", (e) => {
 
 el("setting-auto-read").addEventListener("change", (e) => {
   userSettings.autoRead = e.target.checked;
+  saveSettings();
+});
+
+el("setting-auto-write").addEventListener("change", (e) => {
+  userSettings.autoWrite = e.target.checked;
   saveSettings();
 });
 
@@ -306,7 +316,19 @@ const splitButtons = [...document.querySelectorAll(".seg-btn")];
 const tabPanels = [...document.querySelectorAll(".tab-panel")];
 const secondaryPanels = [...document.querySelectorAll(".secondary-grid > .tab-panel")];
 
-function selectSplitTab(name, armHardware = true) {
+function ensureDefaultWriteSource() {
+  if (selectedWriteSourceId && resolveWritePayload(selectedWriteSourceId)) return;
+  if (scannedData?.hasNdef) {
+    selectedWriteSourceId = "__scanned__";
+    return;
+  }
+  const firstWritable = cards.find((c) => Boolean(c.ndefBase64));
+  if (firstWritable) {
+    selectedWriteSourceId = firstWritable.id;
+  }
+}
+
+function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
   splitTab = name === "write" ? "write" : "read";
   for (const btn of splitButtons) {
     const active = btn.dataset.splitTab === splitTab;
@@ -317,10 +339,14 @@ function selectSplitTab(name, armHardware = true) {
     p.classList.toggle("is-split-active", p.dataset.panel === splitTab);
   }
   if (splitTab === "write") {
+    const shouldArm = forceArmWrite || (armHardware && userSettings.autoWrite);
+    if (shouldArm) ensureDefaultWriteSource();
     renderWriteSources();
-    if (armHardware) {
-      if (selectedWriteSourceId) armSelectedWriteSource();
-      else bridge?.stopWriteMode();
+    if (shouldArm && selectedWriteSourceId) {
+      armSelectedWriteSource();
+    } else if (armHardware) {
+      bridge?.setScanMode(false);
+      bridge?.stopWriteMode();
     }
   } else {
     bridge?.stopWriteMode();
@@ -332,7 +358,7 @@ function selectSplitTab(name, armHardware = true) {
   }
 }
 
-function selectTab(name) {
+function selectTab(name, forceArmWrite = false) {
   currentTab = ["cards", "read", "write"].includes(name) ? name : "cards";
   for (const btn of dockButtons) {
     const active = btn.dataset.tab === currentTab;
@@ -349,8 +375,10 @@ function selectTab(name) {
     bridge?.setScanMode(Boolean(userSettings.autoRead));
   } else if (currentTab === "write") {
     selectSplitTab("write", false);
+    const shouldArm = forceArmWrite || Boolean(userSettings.autoWrite);
+    if (shouldArm) ensureDefaultWriteSource();
     renderWriteSources();
-    if (selectedWriteSourceId) {
+    if (shouldArm && selectedWriteSourceId) {
       armSelectedWriteSource();
     } else {
       bridge?.setScanMode(false);
@@ -691,6 +719,7 @@ function stopEmulationOnly() {
   hwState.lastApduStatus = "";
   const prevRootCard = hwState.activeRootCardId;
   hwState.activeHceId = "";
+  inlineEmulatingCardId = "";
   bridge?.stopHceEmulation();
   if (prevRootCard) {
     const c = cards.find((item) => item.id === prevRootCard);
@@ -706,17 +735,20 @@ function stopEmulationOnly() {
 
 function toggleInlineEmulation(card) {
   if (!card) return;
-  const isActive = card.id === hwState.activeHceId || card.id === hwState.activeRootCardId;
-  if (isActive) {
+  const isInlineRunning = card.id === inlineEmulatingCardId &&
+    (card.id === hwState.activeHceId || card.id === hwState.activeRootCardId);
+  if (isInlineRunning) {
     stopEmulationOnly();
     return;
   }
   hwState.lastApduStatus = "";
   if (card.ndefBase64) {
+    inlineEmulatingCardId = card.id;
     hwState.activeHceId = card.id;
     bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
     renderWallet();
   } else if (card.uid) {
+    inlineEmulatingCardId = card.id;
     setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
     bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
   } else {
@@ -743,6 +775,7 @@ function openFocusOverlayWithFlip(cardId) {
   const focusCardEl = el("focus-card");
 
   focusCardId = cardId;
+  flipClosingCardId = null;
   focusOpenedAt = Date.now();
   el("focus-beacon").classList.remove("is-tapped");
 
@@ -781,7 +814,19 @@ function openFocusOverlayWithFlip(cardId) {
 
 function startEmulatingCard(card) {
   if (!card) return;
+  if (!card.ndefBase64 && !card.uid) {
+    openEditSheet(card.id);
+    return;
+  }
+
   hwState.lastApduStatus = "";
+  // Switching to a different card in fullscreen supersedes any previous inline card
+  if (inlineEmulatingCardId && inlineEmulatingCardId !== card.id) {
+    inlineEmulatingCardId = "";
+  }
+
+  // Launch FLIP first so underlying stack card never flashes the inline active badge
+  openFocusOverlayWithFlip(card.id);
 
   if (card.ndefBase64) {
     hwState.activeHceId = card.id;
@@ -789,17 +834,12 @@ function startEmulatingCard(card) {
   } else if (card.uid) {
     setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
     bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
-  } else {
-    openEditSheet(card.id);
-    return;
   }
-
-  renderWallet();
-  openFocusOverlayWithFlip(card.id);
 }
 
 function stopAllEmulationAndCloseFocus(instant = false) {
   const closingId = focusCardId;
+  const keepInline = Boolean(closingId && closingId === inlineEmulatingCardId);
   const myGen = ++flipGen;
   focusCardId = null;
 
@@ -815,6 +855,8 @@ function stopAllEmulationAndCloseFocus(instant = false) {
     const inView = toRect.bottom > 0 && toRect.top < window.innerHeight && toRect.width > 40;
 
     if (inView && fromRect.width > 40) {
+      // Lock underlying stack card hidden until the fly-back animation lands cleanly
+      flipClosingCardId = closingId;
       const dx = (toRect.left + toRect.width / 2) - (fromRect.left + fromRect.width / 2);
       const dy = (toRect.top + toRect.height / 2) - (fromRect.top + fromRect.height / 2);
       const sx = toRect.width / fromRect.width;
@@ -825,25 +867,37 @@ function stopAllEmulationAndCloseFocus(instant = false) {
       stageEl.classList.remove("is-open");
       stageEl.setAttribute("aria-hidden", "true");
 
-      stopEmulationOnly();
+      if (keepInline) {
+        try { bridge?.triggerHaptic?.(false); } catch {}
+      } else {
+        stopEmulationOnly();
+      }
       syncBackInterceptor();
 
       setTimeout(() => {
         if (flipGen !== myGen) return;
+        flipClosingCardId = null;
         focusCardEl.style.transition = "";
         focusCardEl.style.transform = "";
         clearFlipHiddenCards();
+        renderWallet();
       }, 310);
       return;
     }
   }
 
+  flipClosingCardId = null;
   stageEl.classList.remove("is-open");
   stageEl.setAttribute("aria-hidden", "true");
   focusCardEl.style.transition = "";
   focusCardEl.style.transform = "";
   clearFlipHiddenCards();
-  stopEmulationOnly();
+  if (keepInline) {
+    try { bridge?.triggerHaptic?.(false); } catch {}
+    renderWallet();
+  } else {
+    stopEmulationOnly();
+  }
   syncBackInterceptor();
 }
 
@@ -929,11 +983,14 @@ function renderWallet() {
   cards.forEach((card, idx) => {
     const isHce = card.id === hwState.activeHceId;
     const isRoot = card.id === hwState.activeRootCardId;
+    const isHiddenForFlip = card.id === focusCardId || card.id === flipClosingCardId;
+    const isInlineActive = (card.id === inlineEmulatingCardId && (isHce || isRoot)) ||
+      (isRoot && !isHce && !isHiddenForFlip);
     const hidden = Boolean(card.hideInfo);
     const hasCustomBg = Boolean(card.bgImage);
 
     const item = document.createElement("div");
-    item.className = "wallet-card" + (hasCustomBg ? " has-custom-bg" : "") + (focusCardId === card.id ? " is-flip-hidden" : "");
+    item.className = "wallet-card" + (hasCustomBg ? " has-custom-bg" : "") + (isHiddenForFlip ? " is-flip-hidden" : "");
     item.setAttribute("role", "button");
     item.setAttribute("tabindex", "0");
     item.dataset.cardId = card.id;
@@ -970,10 +1027,10 @@ function renderWallet() {
     }
     const quickBtn = document.createElement("button");
     quickBtn.type = "button";
-    quickBtn.className = "quick-emulate-btn" + (isHce || isRoot ? " is-active" : "");
-    quickBtn.setAttribute("aria-label", isHce || isRoot ? "停止快捷模拟" : "快捷模拟");
-    quickBtn.setAttribute("aria-pressed", String(isHce || isRoot));
-    if (isHce || isRoot) {
+    quickBtn.className = "quick-emulate-btn" + (isInlineActive ? " is-active" : "");
+    quickBtn.setAttribute("aria-label", isInlineActive ? "停止快捷模拟" : "快捷模拟");
+    quickBtn.setAttribute("aria-pressed", String(isInlineActive));
+    if (isInlineActive) {
       const pulse1 = document.createElement("span");
       pulse1.className = "quick-pulse";
       pulse1.setAttribute("aria-hidden", "true");
@@ -1076,20 +1133,22 @@ function updateWriteUi() {
     toggleBtn.textContent = "等待选卡";
     toggleBtn.classList.remove("is-scanning");
   } else {
-    toggleBtn.textContent = armed ? "写入就绪" : "开始写入";
+    toggleBtn.textContent = armed ? "停止写入" : "开始写入";
     toggleBtn.classList.toggle("is-scanning", armed);
   }
 
   radar.classList.toggle("is-scanning", armed);
   if (armed && resolved) {
-    el("write-radar-title").textContent = `待写入：${resolved.label}`;
+    el("write-radar-title").textContent = `写入中：${resolved.label}`;
     el("write-radar-sub").textContent = `数据 ${resolved.size} B · 将空白或可写实体贴纸贴在手机背面保持 1 秒`;
   } else if (resolved) {
     el("write-radar-title").textContent = `已选择：${resolved.label}`;
-    el("write-radar-sub").textContent = "点击右上角「开始写入」后贴近实体 NFC 贴纸";
+    el("write-radar-sub").textContent = "当前未开启写入拦截 · 点击右上角「开始写入」后再贴近贴纸";
   } else {
     el("write-radar-title").textContent = "选择下方要写入的 NFC 数据";
-    el("write-radar-sub").textContent = "选中后将空白或可写实体贴纸贴在手机背面即可写入";
+    el("write-radar-sub").textContent = userSettings.autoWrite
+      ? "选中后将空白或可写实体贴纸贴在手机背面即可写入"
+      : "选中后点击右上角「开始写入」才会拦截并覆写贴纸";
   }
 
   const wipeBtn = el("write-wipe-btn");
@@ -1187,7 +1246,9 @@ function renderWriteSources() {
       if (!it.writable) return;
       selectedWriteSourceId = it.id;
       renderWriteSources();
-      armSelectedWriteSource();
+      if (userSettings.autoWrite || hwState.writeMode) {
+        armSelectedWriteSource();
+      }
       try { bridge?.triggerHaptic?.(false); } catch {}
     });
 
@@ -1206,14 +1267,16 @@ el("write-toggle").addEventListener("click", () => {
 });
 
 el("write-wipe-btn").addEventListener("click", () => {
-  if (selectedWriteSourceId === "__wipe__" && hwState.writeMode) {
+  if (selectedWriteSourceId === "__wipe__") {
     selectedWriteSourceId = "";
     bridge?.stopWriteMode();
     renderWriteSources();
   } else {
     selectedWriteSourceId = "__wipe__";
     renderWriteSources();
-    armSelectedWriteSource();
+    if (userSettings.autoWrite || hwState.writeMode) {
+      armSelectedWriteSource();
+    }
   }
 });
 
@@ -1221,9 +1284,9 @@ el("scan-direct-write").addEventListener("click", () => {
   if (!scannedData?.hasNdef) return;
   selectedWriteSourceId = "__scanned__";
   if (landscapeMedia.matches) {
-    selectSplitTab("write", true);
+    selectSplitTab("write", true, true);
   } else {
-    selectTab("write");
+    selectTab("write", true);
   }
 });
 
@@ -1632,13 +1695,13 @@ el("edit-write-tag").addEventListener("click", () => {
   const card = cards.find((c) => c.id === editingCardId);
   if (!card || !card.ndefBase64) return;
   const cardId = card.id;
-  if (focusCardId) stopAllEmulationAndCloseFocus();
+  if (focusCardId) stopAllEmulationAndCloseFocus(true);
   closeEditSheet(false);
   selectedWriteSourceId = cardId;
   if (landscapeMedia.matches) {
-    selectSplitTab("write", true);
+    selectSplitTab("write", true, true);
   } else {
-    selectTab("write");
+    selectTab("write", true);
   }
 });
 
@@ -1646,9 +1709,11 @@ el("edit-sim-uid").addEventListener("click", () => {
   const card = cards.find((c) => c.id === editingCardId);
   if (!card || !card.uid) return;
   if (card.id === hwState.activeRootCardId) {
+    if (inlineEmulatingCardId === card.id) inlineEmulatingCardId = "";
     setRootStatus("正在还原系统默认 UID…", false);
     bridge?.restoreRootUidAsync();
   } else {
+    inlineEmulatingCardId = card.id;
     setRootStatus(`正在写入静态 UID ${card.uid}…`, false);
     bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
   }
@@ -1668,6 +1733,7 @@ el("edit-delete").addEventListener("click", () => {
   const delId = editingCardId;
   const target = cards.find((c) => c.id === delId);
   if (target?.bgImage) bridge?.deleteCardImage(target.bgImage);
+  if (delId === inlineEmulatingCardId) inlineEmulatingCardId = "";
   if (delId === focusCardId) {
     stopAllEmulationAndCloseFocus();
   } else if (delId === hwState.activeHceId) {
@@ -1832,6 +1898,8 @@ window.__vaultEvents = {
   onBackgroundStopped() {
     hwState.activeHceId = "";
     hwState.lastApduStatus = "";
+    inlineEmulatingCardId = "";
+    flipClosingCardId = null;
     if (focusCardId) {
       const myGen = ++flipGen;
       focusCardId = null;
@@ -1839,7 +1907,7 @@ window.__vaultEvents = {
       const focusCardEl = el("focus-card");
       stageEl.classList.remove("is-open");
       stageEl.setAttribute("aria-hidden", "true");
-          el("focus-beacon").classList.remove("is-tapped");
+      el("focus-beacon").classList.remove("is-tapped");
       focusCardEl.style.transition = "";
       focusCardEl.style.transform = "";
       clearFlipHiddenCards();
@@ -1852,6 +1920,18 @@ window.__vaultEvents = {
 
   onHardwareStatus(state) {
     hwState = { ...hwState, ...state };
+    if (!hasInitialHwSync) {
+      hasInitialHwSync = true;
+      if (hwState.activeHceId && !focusCardId && !flipClosingCardId) {
+        inlineEmulatingCardId = hwState.activeHceId;
+      } else if (hwState.activeRootCardId && !focusCardId && !flipClosingCardId) {
+        inlineEmulatingCardId = hwState.activeRootCardId;
+      }
+    } else if (inlineEmulatingCardId &&
+      inlineEmulatingCardId !== hwState.activeHceId &&
+      inlineEmulatingCardId !== hwState.activeRootCardId) {
+      inlineEmulatingCardId = "";
+    }
     if (typeof state.backgroundEmulation === "boolean") {
       userSettings.bgEmulation = state.backgroundEmulation;
       const bgCheck = el("setting-bg-emulation");
