@@ -678,8 +678,18 @@ function renderFocusStage() {
   el("focus-card-kind").textContent = hidden ? "" : kindLabel(card.kind);
   el("focus-card-bottom").hidden = hidden;
   if (!hidden) {
-    el("focus-card-summary").textContent = card.summary || "";
-    el("focus-card-uid").textContent = card.uid || "";
+    const fullContent = card.payloadText || card.summary || "";
+    const isPureUidDup = card.kind === "uid" && card.uid;
+    const sumEl = el("focus-card-summary");
+    sumEl.textContent = isPureUidDup ? "" : fullContent;
+    sumEl.hidden = !sumEl.textContent;
+
+    const uidText = card.uid ? `UID ${card.uid}` : "";
+    const sizeBytes = base64ByteLength(card.ndefBase64);
+    const extraText = sizeBytes > 0 ? `${sizeBytes} B` : (card.sak ? `SAK ${card.sak}` : "");
+    el("focus-card-uid").textContent = uidText;
+    el("focus-card-extra").textContent = extraText;
+    el("focus-card-meta-row").hidden = !uidText && !extraText;
   }
 
   if (hidden) {
@@ -806,16 +816,29 @@ function renderWallet() {
       const bottom = document.createElement("div");
       bottom.className = "wallet-card-bottom";
 
-      const sum = document.createElement("span");
-      sum.className = "wallet-card-summary";
-      sum.textContent = card.summary || "";
-      bottom.append(sum);
+      const fullContent = card.payloadText || card.summary || "";
+      const isPureUidDup = card.kind === "uid" && card.uid;
+      if (fullContent && !isPureUidDup) {
+        const sum = document.createElement("div");
+        sum.className = "wallet-card-summary";
+        sum.textContent = fullContent;
+        bottom.append(sum);
+      }
 
-      if (card.uid) {
+      const uidText = card.uid ? `UID ${card.uid}` : "";
+      const sizeBytes = base64ByteLength(card.ndefBase64);
+      const extraText = sizeBytes > 0 ? `${sizeBytes} B` : (card.sak ? `SAK ${card.sak}` : "");
+      if (uidText || extraText) {
+        const metaRow = document.createElement("div");
+        metaRow.className = "wallet-card-meta-row";
         const uidEl = document.createElement("span");
         uidEl.className = "wallet-card-uid";
-        uidEl.textContent = card.uid;
-        bottom.append(uidEl);
+        uidEl.textContent = uidText;
+        const extraEl = document.createElement("span");
+        extraEl.className = "wallet-card-extra";
+        extraEl.textContent = extraText;
+        metaRow.append(uidEl, extraEl);
+        bottom.append(metaRow);
       }
       item.append(bottom);
     }
