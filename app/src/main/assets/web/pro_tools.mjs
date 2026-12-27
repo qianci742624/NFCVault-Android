@@ -298,6 +298,10 @@ export function createProToolsController(ctx) {
 
   function saveGeneratedCard(card, goWrite, sourceToolKey = "") {
     if (!card) return;
+    if (card.kind !== "uid" && !String(card.ndefBase64 || "").trim()) {
+      showToast("NDEF 编码失败，已阻止保存空白卡片", true);
+      return;
+    }
     const ok = commitCards((draft) => {
       draft.unshift(card);
       return draft;
@@ -1187,7 +1191,10 @@ export function createProToolsController(ctx) {
 
   function saveOrUpdateCompositeCard(goWrite) {
     const built = buildCompositeCardObject();
-    if (!built) return;
+    if (!built || !String(built.ndefBase64 || "").trim()) {
+      if (built) showToast("复合 NDEF 编码失败，已阻止保存", true);
+      return;
+    }
     if (editingMultiCardId) {
       const targetId = editingMultiCardId;
       const ok = commitCards((draft) => {

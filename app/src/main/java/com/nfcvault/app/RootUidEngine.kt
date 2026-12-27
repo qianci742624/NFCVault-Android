@@ -268,12 +268,22 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         """.trimIndent()
 
         val res = runSu(script, 18)
-        store.clearActiveRootState()
+        val restored = res.stdout.contains("RESTORE_OK")
+        if (restored) {
+            store.clearActiveRootState()
+        }
+        val rawDetail = res.stderr.ifBlank { res.stdout }.trim()
+        val reasonSummary = rawDetail.lineSequence().lastOrNull { it.isNotBlank() }?.take(120)
+            ?: "exitCode=${res.exitCode}"
 
         return JSONObject().apply {
-            put("ok", res.stdout.contains("RESTORE_OK"))
-            put("message", "已卸载临时覆盖并恢复系统默认 NFC 配置。")
-            put("log", "目标卸载: ${target.ifEmpty { "无" }}\n状态: ${res.stdout.ifEmpty { res.stderr }}")
+            put("ok", restored)
+            put("message", if (restored) {
+                "已卸载临时覆盖并恢复系统默认 NFC 配置。"
+            } else {
+                "还原默认 NFC 配置失败（$reasonSummary），当前覆盖状态已保留，请重试。"
+            })
+            put("log", "目标卸载: ${target.ifEmpty { "无" }}\n退出码: ${res.exitCode}\n状态: ${res.stdout.ifEmpty { res.stderr }}")
         }
     }
 

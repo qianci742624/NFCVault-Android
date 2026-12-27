@@ -5,6 +5,55 @@
 import { bridge, hwState, registerVaultEvents } from "./nfc.mjs";
 import { logError } from "./storage.mjs";
 
+/**
+ * WebDAV 自动备份防抖调度器：
+ * - 调度时与 3 秒定时器触发时双重校验开关、HTTPS 地址与只读保护状态；
+ * - 关闭自动备份或进入只读保护时立即 clearTimeout 取消已排队任务。
+ */
+export function createAutoUploadScheduler({
+  isEnabled,
+  isValidUrl,
+  isReadOnly = () => false,
+  onUpload,
+  onError = (err) => logError("sync.autoWebDavUpload", err),
+  delayMs = 3000,
+}) {
+  let timer = null;
+
+  function cancel() {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function schedule() {
+    if (!isEnabled?.() || !isValidUrl?.() || isReadOnly?.()) {
+      cancel();
+      return false;
+    }
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      if (!isEnabled?.() || !isValidUrl?.() || isReadOnly?.()) {
+        return;
+      }
+      try {
+        onUpload?.();
+      } catch (err) {
+        onError?.(err);
+      }
+    }, delayMs);
+    return true;
+  }
+
+  function isPending() {
+    return timer !== null;
+  }
+
+  return { schedule, cancel, isPending };
+}
+
 export function initSyncAndSecurity(ctx) {
   const {
     el,
@@ -24,6 +73,7 @@ export function initSyncAndSecurity(ctx) {
     getFocusCardId,
     clearInlineEmulation,
     stopLabTools,
+    isReadOnly = () => false,
   } = ctx;
 
   // 1. 应用锁开关（启用失败时自动回退开关并提示）
@@ -79,8 +129,22 @@ export function initSyncAndSecurity(ctx) {
   const wAuto = el("webdav-auto");
   const wStat = el("webdav-status");
 
-  let webdavAutoTimer = null;
   let webdavSilentUpload = false;
+
+  const autoUploadScheduler = createAutoUploadScheduler({
+    isEnabled: () => Boolean(wAuto?.checked),
+    isValidUrl: () => Boolean(wUrl?.value?.trim()?.startsWith("https://")),
+    isReadOnly: () => Boolean(isReadOnly?.()),
+    onUpload: () => {
+      webdavSilentUpload = true;
+      bridge?.syncWebDavUploadAsync?.();
+    },
+    onError: (err) => {
+      webdavSilentUpload = false;
+      logError("sync.autoWebDavUpload", err);
+    },
+    delayMs: 3000,
+  });
 
   function updateWebDavFoldHint() {
     const hint = el("webdav-fold-hint");
@@ -99,18 +163,11 @@ export function initSyncAndSecurity(ctx) {
   }
 
   function scheduleAutoWebDavUpload() {
-    if (!wAuto?.checked) return;
-    if (!wUrl?.value?.trim()?.startsWith("https://")) return;
-    clearTimeout(webdavAutoTimer);
-    webdavAutoTimer = setTimeout(() => {
-      try {
-        webdavSilentUpload = true;
-        bridge?.syncWebDavUploadAsync?.();
-      } catch (err) {
-        webdavSilentUpload = false;
-        logError("sync.autoWebDavUpload", err);
-      }
-    }, 3000);
+    return autoUploadScheduler.schedule();
+  }
+
+  function cancelAutoWebDavUpload() {
+    autoUploadScheduler.cancel();
   }
 
   if (wUrl) {
@@ -149,11 +206,25 @@ export function initSyncAndSecurity(ctx) {
     };
 
     wAuto?.addEventListener("change", () => {
+      if (!wAuto.checked) {
+        cancelAutoWebDavUpload();
+      }
       if (!saveCfg()) return;
       showToast(wAuto.checked ? "已开启修改后自动加密上传" : "已关闭自动上传");
     });
 
+    wUrl?.addEventListener("input", () => {
+      if (!wUrl.value.trim().startsWith("https://")) {
+        cancelAutoWebDavUpload();
+      }
+    });
+
     el("webdav-upload")?.addEventListener("click", () => {
+      if (isReadOnly?.()) {
+        if (wStat) wStat.textContent = "本地卡库读取异常，已进入只读保护并禁止上传";
+        showToast("卡库读取异常，已阻止上传以防覆盖云端备份", true);
+        return;
+      }
       if (!wUrl.value.trim().startsWith("https://")) {
         if (wStat) wStat.textContent = "请填写 https:// 开头的 WebDAV 地址";
         showToast("请填写 HTTPS WebDAV 地址", true);
@@ -276,6 +347,7 @@ export function initSyncAndSecurity(ctx) {
 
   return {
     scheduleAutoWebDavUpload,
+    cancelAutoWebDavUpload,
     updateWebDavFoldHint,
   };
 }

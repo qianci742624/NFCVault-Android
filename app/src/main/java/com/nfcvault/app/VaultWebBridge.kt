@@ -206,7 +206,17 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun startWriteMode(ndefBase64: String, label: String): Boolean {
-        return nfcController.startWriteMode(ndefBase64, label)
+        return nfcController.startWriteMode(ndefBase64, label, "", "")
+    }
+
+    @JavascriptInterface
+    fun startWriteModeWithGuard(
+        ndefBase64: String,
+        label: String,
+        sessionId: String,
+        expectedTagJson: String
+    ): Boolean {
+        return nfcController.startWriteMode(ndefBase64, label, sessionId, expectedTagJson)
     }
 
     @JavascriptInterface
@@ -379,7 +389,19 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun syncWebDavUploadAsync() {
         bgExecutor.execute {
-            val res = webDavManager.uploadEncrypted(store.getCardsJson())
+            val snapshotJson = try {
+                store.snapshot()
+            } catch (_: Exception) {
+                activity.dispatchEvent(
+                    "onWebDavResult",
+                    JSONObject()
+                        .put("ok", false)
+                        .put("message", "本地卡库读取异常，已阻止上传以防覆盖云端备份")
+                        .toString()
+                )
+                return@execute
+            }
+            val res = webDavManager.uploadEncrypted(snapshotJson)
             activity.dispatchEvent("onWebDavResult", res.toString())
         }
     }

@@ -5,9 +5,14 @@ import path from "node:path";
 
 import {
   commitCardsTransaction,
+  createWriteSessionController,
   deleteImageIfUnused,
   normalizeCardPrivacy,
+  parseStoredCardsJson,
+  validateCardEncoding,
+  validateTargetTagSnapshot,
 } from "../app/src/main/assets/web/storage.mjs";
+import { createAutoUploadScheduler } from "../app/src/main/assets/web/sync.mjs";
 import {
   buildPersistedHistoryEntry,
   createHistoryStore,
@@ -300,4 +305,220 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
     assert.ok(visRadius >= 17.95 && visRadius <= 20.05, `Visual R-corner out of [18,20]: ${visRadius}`);
     prevVisRadius = visRadius;
   }
+});
+
+
+// ===========================================================================
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 307 + hasNdef)
+// ===========================================================================
+
+test("13. Corrupt or non-array stored cards JSON enters read-only protection instead of empty vault", () => {
+  // First-run / truly empty cases -> ok: true
+  for (const emptyRaw of [null, undefined, "", "   ", "[]"]) {
+    const r = parseStoredCardsJson(emptyRaw);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.cards, []);
+  }
+
+  // Corrupt JSON -> ok: false, preserves rawBackup, never silently becomes empty vault
+  const broken = '{"id":"c1", broken_json';
+  const rBroken = parseStoredCardsJson(broken);
+  assert.equal(rBroken.ok, false);
+  assert.equal(rBroken.rawBackup, broken);
+  assert.ok(rBroken.error.length > 0);
+
+  // Valid JSON but NOT an array -> ok: false, preserves rawBackup
+  const notArr = JSON.stringify({ cards: [{ id: "c1" }] });
+  const rObj = parseStoredCardsJson(notArr);
+  assert.equal(rObj.ok, false);
+  assert.equal(rObj.rawBackup, notArr);
+
+  // Static check: VaultStore.kt & app.mjs & VaultWebBridge.kt enforce read-only protection
+  const vsKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultStore.kt"), "utf8");
+  assert.equal(vsKt.includes('catch (_: Exception) {\n            "[]"\n        }'), false, "VaultStore.getCardsJson must not convert corrupt JSON to []");
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("parseStoredCardsJson("), true);
+  assert.equal(appSrc.includes("if (cardsReadOnly) return false;"), true);
+});
+
+test("14. Unified save path: saveCandidate and recordCardUsage route through commitCards (schedules WebDAV on new/update, rolls back on failure)", () => {
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+
+  // No bare saveCardsJson in app.mjs
+  assert.equal(appSrc.includes("bridge?.saveCardsJson?.("), false, "No business path may call bare bridge.saveCardsJson()");
+
+  // saveCandidate must call commitCards, not bare saveCards()
+  const scStart = appSrc.indexOf("function saveCandidate(");
+  const scEnd = appSrc.indexOf("function review()", scStart);
+  const scBody = appSrc.slice(scStart, scEnd);
+  assert.equal(scBody.includes("commitCards("), true, "saveCandidate must route through commitCards()");
+  assert.equal(scBody.includes("saveCards("), false, "saveCandidate must not call bare saveCards()");
+
+  // Behavioral simulation: commit succeeds -> schedules upload; commit fails -> rolls back & does NOT schedule
+  let uploads = 0;
+  let current = [{ id: "c1", name: "旧卡", ndefBase64: "QQ==" }];
+  const commit = (mutate, persistOk) => {
+    const res = commitCardsTransaction({
+      currentCards: current,
+      mutate,
+      persistFn: () => persistOk,
+      deleteImageFn: () => {},
+    });
+    current = res.cards;
+    if (res.ok) uploads += 1;
+    return res.ok;
+  };
+  assert.equal(commit((d) => [...d, { id: "c2", name: "新卡", ndefBase64: "Qg==" }], true), true);
+  assert.equal(current.length, 2);
+  assert.equal(uploads, 1);
+
+  assert.equal(commit((d) => [...d, { id: "c3", name: "失败卡", ndefBase64: "Qw==" }], false), false);
+  assert.equal(current.length, 2, "Failed save must roll back");
+  assert.equal(uploads, 1, "Failed save must not schedule WebDAV upload");
+});
+
+test("15. Disabling WebDAV auto-backup cancels queued upload and re-checks flag on timer fire", async () => {
+  let enabled = true;
+  let url = "https://dav.example.com/vault.bin";
+  let readOnly = false;
+  let uploadCount = 0;
+
+  const sched = createAutoUploadScheduler({
+    isEnabled: () => enabled,
+    isValidUrl: () => url.startsWith("https://"),
+    isReadOnly: () => readOnly,
+    onUpload: () => { uploadCount += 1; },
+    delayMs: 35,
+  });
+
+  // Case A: Schedule then disable before timer fires -> cancel prevents upload
+  assert.equal(sched.schedule(), true);
+  assert.equal(sched.isPending(), true);
+  enabled = false;
+  sched.cancel();
+  assert.equal(sched.isPending(), false);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(uploadCount, 0, "Canceled auto-upload must NOT run");
+
+  // Case B: Schedule then flip enabled=false WITHOUT calling cancel -> timer callback re-checks and skips
+  enabled = true;
+  assert.equal(sched.schedule(), true);
+  enabled = false;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(uploadCount, 0, "Timer callback must re-check enabled flag");
+
+  // Case C: Read-only vault blocks auto-upload
+  enabled = true;
+  readOnly = true;
+  assert.equal(sched.schedule(), false);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(uploadCount, 0, "Read-only state must block auto-upload");
+
+  // Case D: Enabled + valid HTTPS + healthy vault -> uploads exactly once
+  readOnly = false;
+  assert.equal(sched.schedule(), true);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(uploadCount, 1, "Healthy enabled auto-upload must fire once");
+});
+
+test("16. RootUidEngine.restoreDefaultUid clears state and reports ok=true ONLY when stdout contains RESTORE_OK", () => {
+  const rootKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/RootUidEngine.kt"), "utf8");
+  const start = rootKt.indexOf("fun restoreDefaultUid()");
+  const end = rootKt.indexOf("private fun patchNxpCoreConf", start);
+  const body = rootKt.slice(start, end);
+
+  assert.equal(body.includes('val restored = res.stdout.contains("RESTORE_OK")'), true);
+  assert.equal(body.includes("if (restored) {\n            store.clearActiveRootState()\n        }"), true, "Must clear active root state ONLY when restored is true");
+  assert.equal(body.includes("当前覆盖状态已保留"), true, "Failure message must indicate active state was retained");
+});
+
+test("17. Batch write session locks card switching and freezes target snapshot (prevents write-A-show-B)", () => {
+  const ctrl = createWriteSessionController();
+  const nativeCalls = [];
+
+  // Start batch write for Card A
+  const s1 = ctrl.start(
+    { sourceId: "cardA", label: "门禁A", ndefBase64: "QUFB", operation: "batch" },
+    (snap) => { nativeCalls.push(snap); return true; }
+  );
+  assert.equal(s1.ok, true);
+  assert.equal(ctrl.isLocked(), true);
+
+  // Attempt to switch to Card B mid-session -> MUST be rejected while locked
+  const s2 = ctrl.start(
+    { sourceId: "cardB", label: "门禁B", ndefBase64: "QkJC", operation: "batch" },
+    (snap) => { nativeCalls.push(snap); return true; }
+  );
+  assert.equal(s2.ok, false);
+  assert.equal(s2.reason, "locked");
+  assert.equal(nativeCalls.length, 1);
+  assert.equal(ctrl.getActive().sourceId, "cardA");
+  assert.equal(ctrl.getActive().label, "门禁A");
+
+  // Callback with matching sessionId attributes strictly to frozen Card A
+  const cbOk = ctrl.resolveCallback({ ok: true, sessionId: s1.session.sessionId });
+  assert.equal(cbOk.matched, true);
+  assert.equal(cbOk.session.sourceId, "cardA");
+
+  // Stale callback with mismatched sessionId is rejected
+  const cbStale = ctrl.resolveCallback({ ok: true, sessionId: "ws_stale_999" });
+  assert.equal(cbStale.matched, false);
+
+  // Stop session -> now Card B can start; if native fails, session rolls back cleanly
+  ctrl.stop();
+  assert.equal(ctrl.isLocked(), false);
+  const sFail = ctrl.start(
+    { sourceId: "cardB", label: "门禁B", ndefBase64: "QkJC", operation: "batch" },
+    () => false
+  );
+  assert.equal(sFail.ok, false);
+  assert.equal(ctrl.getActive(), null, "Failed native start must leave session unlocked");
+});
+
+test("18. Encoding failure blocks saving empty cards and preserves existing card data", () => {
+  assert.equal(validateCardEncoding({ kind: "url", ndefBase64: "" }).ok, false);
+  assert.equal(validateCardEncoding({ kind: "text", ndefBase64: "   " }).ok, false);
+  assert.equal(validateCardEncoding({ kind: "wifi", ndefBase64: "" }).ok, false);
+  assert.equal(validateCardEncoding({ kind: "vcard", ndefBase64: "" }).ok, false);
+  assert.equal(validateCardEncoding({ kind: "bluetooth", ndefBase64: "" }).ok, false);
+  assert.equal(validateCardEncoding({ kind: "multi", ndefBase64: "" }).ok, false);
+  assert.equal(validateCardEncoding({ kind: "uid", uid: "04:AA:BB:CC", ndefBase64: "" }).ok, true);
+  assert.equal(validateCardEncoding({ kind: "url", ndefBase64: "AQID" }).ok, true);
+
+  // Verify app.mjs has ZERO silent `|| ndefBase64` / `|| newNdef` fallbacks on encodeNdef
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes('encodeNdef("url", editedUrl, "") || ndefBase64'), false);
+  assert.equal(appSrc.includes('encodeNdef("text", editedText, "") || ndefBase64'), false);
+  assert.equal(appSrc.includes('encodeNdef("wifi", finalSsid, editedPass) || ndefBase64'), false);
+  assert.equal(appSrc.includes('encodeNdef("text", text, "") || newNdef'), false);
+  assert.equal(appSrc.includes('encodeNdef("wifi", ssid, pass) || newNdef'), false);
+});
+
+test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-only differs from session snapshot + versionCode 307 + hasNdef intact", () => {
+  const snapshot = { uid: "04:11:22:33:44:55:66", maxSize: 504, writable: true };
+
+  // Exact match (even with different UID separator/case) -> allowed
+  assert.equal(validateTargetTagSnapshot({ uid: "04112233445566", maxSize: 504, writable: true }, snapshot), "");
+
+  // Swapped sticker mid-write (UID mismatch) -> aborted!
+  const uidErr = validateTargetTagSnapshot({ uid: "04:AA:BB:CC:DD:EE:FF", maxSize: 504, writable: true }, snapshot);
+  assert.ok(uidErr.includes("UID 不一致"), `Expected UID mismatch error, got: ${uidErr}`);
+
+  // Capacity mismatch -> aborted!
+  const capErr = validateTargetTagSnapshot({ uid: "04:11:22:33:44:55:66", maxSize: 137, writable: true }, snapshot);
+  assert.ok(capErr.includes("容量"), `Expected capacity mismatch error, got: ${capErr}`);
+
+  // Read-only state mismatch -> aborted!
+  const roErr = validateTargetTagSnapshot({ uid: "04:11:22:33:44:55:66", maxSize: 504, writable: false }, snapshot);
+  assert.ok(roErr.includes("只读状态"), `Expected read-only mismatch error, got: ${roErr}`);
+
+  // Static check: NdefCodec.kt keeps hasNdef intact & calls validateTargetTagSnapshot before writing
+  const ndefKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NdefCodec.kt"), "utf8");
+  assert.equal(ndefKt.includes("val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()"), true, "NdefCodec.kt must keep hasNdef definition intact");
+  assert.equal(ndefKt.includes("fun validateTargetTagSnapshot("), true);
+
+  // Version alignment check: versionName 3.0.0, versionCode 307
+  const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
+  assert.equal(gradle.includes("versionCode = 307"), true);
+  assert.equal(gradle.includes('versionName = "3.0.0"'), true);
 });

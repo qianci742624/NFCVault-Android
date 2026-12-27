@@ -107,3 +107,155 @@ export function commitCardsTransaction({
   }
   return { ok: true, cards: nextCards, cleanedImages };
 }
+
+
+/**
+ * 严格解析本地卡库 JSON：
+ * - 区分「首次使用 / 空字符串 / 明确空数组 []」与「有数据但解析失败 / 非数组」；
+ * - 读取异常时绝不视为空库，保留原始 rawBackup 供只读保护排查。
+ */
+export function parseStoredCardsJson(raw) {
+  if (raw === null || raw === undefined) {
+    return { ok: true, cards: [], isEmpty: true, rawBackup: "", error: "" };
+  }
+  const text = String(raw);
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return { ok: true, cards: [], isEmpty: true, rawBackup: "", error: "" };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!Array.isArray(parsed)) {
+      return {
+        ok: false,
+        cards: [],
+        isEmpty: false,
+        rawBackup: text,
+        error: "卡库格式异常（根节点不是数组）",
+      };
+    }
+    return {
+      ok: true,
+      cards: parsed.map((c) => normalizeCardPrivacy(c)),
+      isEmpty: parsed.length === 0,
+      rawBackup: "",
+      error: "",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      cards: [],
+      isEmpty: false,
+      rawBackup: text,
+      error: err?.message || "卡库 JSON 解析失败",
+    };
+  }
+}
+
+/**
+ * 编码结果保存前硬校验：非纯 UID 卡若 NDEF 编码为空，严禁落盘为空壳卡。
+ */
+export function validateCardEncoding(card) {
+  if (!card || typeof card !== "object") {
+    return { ok: false, error: "卡片数据无效，已阻止保存" };
+  }
+  if (card.kind === "uid") {
+    if (!String(card.uid || "").trim()) {
+      return { ok: false, error: "纯 UID 卡需要有效卡号，已阻止保存" };
+    }
+    return { ok: true, error: "" };
+  }
+  if (!String(card.ndefBase64 || "").trim()) {
+    return { ok: false, error: "NDEF 编码失败或内容为空，已阻止保存" };
+  }
+  return { ok: true, error: "" };
+}
+
+/**
+ * 写入前校验目标贴纸（UID / 容量 / 只读状态）与会话快照是否一致。
+ * 返回空字符串表示通过；返回错误文案表示应立即中止写入、不覆盖原贴纸。
+ */
+export function validateTargetTagSnapshot(liveTag, expectedSnapshot) {
+  if (!expectedSnapshot || typeof expectedSnapshot !== "object") return "";
+  const normUid = (v) => String(v || "").replace(/[:\s-]/g, "").toUpperCase();
+  const expUid = String(expectedSnapshot.uid || "").trim();
+  const liveUid = String(liveTag?.uid || "").trim();
+  if (expUid && normUid(expUid) !== normUid(liveUid)) {
+    return `目标贴纸 UID 不一致（预期 ${expUid}，当前 ${liveUid || "未知"}），已中止写入以防误覆盖`;
+  }
+  const expMax = Number(expectedSnapshot.maxSize) || 0;
+  const liveMax = Number(liveTag?.maxSize) || 0;
+  if (expMax > 0 && liveMax > 0 && expMax !== liveMax) {
+    return `目标贴纸容量与会话快照不一致（预期 ${expMax} B，当前 ${liveMax} B），已中止写入以防误覆盖`;
+  }
+  if (typeof expectedSnapshot.writable === "boolean" && typeof liveTag?.writable === "boolean") {
+    if (expectedSnapshot.writable !== liveTag.writable) {
+      const expTxt = expectedSnapshot.writable ? "可写" : "只读";
+      const curTxt = liveTag.writable ? "可写" : "只读";
+      return `目标贴纸只读状态与会话快照不一致（预期${expTxt}，当前${curTxt}），已中止写入以防误覆盖`;
+    }
+  }
+  return "";
+}
+
+/**
+ * 写入会话状态机：
+ * - 会话开启时冻结目标卡片快照（sessionId / sourceId / label / ndefBase64 / targetSnapshot）；
+ * - 写入进行中锁定卡片切换；
+ * - 回调按 sessionId 与冻结快照归属，杜绝「实写 A、显 B」。
+ */
+export function createWriteSessionController() {
+  let seq = 0;
+  let active = null;
+
+  return {
+    getActive() {
+      return active;
+    },
+    isLocked() {
+      return Boolean(active);
+    },
+    start({ sourceId = "", label = "", ndefBase64 = "", operation = "batch", targetSnapshot = null }, startNativeFn) {
+      if (active) {
+        return { ok: false, reason: "locked", active };
+      }
+      if (!ndefBase64) {
+        return { ok: false, reason: "empty", active: null };
+      }
+      const snapshot = Object.freeze({
+        sessionId: `ws_${++seq}_${Date.now().toString(36)}`,
+        sourceId: String(sourceId || ""),
+        label: String(label || ""),
+        ndefBase64: String(ndefBase64),
+        operation: String(operation || "batch"),
+        targetSnapshot: targetSnapshot ? Object.freeze({ ...targetSnapshot }) : null,
+      });
+      active = snapshot;
+      let started = false;
+      try {
+        started = Boolean(startNativeFn(snapshot));
+      } catch (err) {
+        logError("writeSession.start", err);
+        started = false;
+      }
+      if (!started) {
+        active = null;
+        return { ok: false, reason: "native_failed", active: null };
+      }
+      return { ok: true, session: snapshot };
+    },
+    resolveCallback(res) {
+      if (!active) {
+        return { matched: false, session: null };
+      }
+      const resSid = String(res?.sessionId || "");
+      if (resSid && resSid !== active.sessionId) {
+        return { matched: false, session: null };
+      }
+      return { matched: true, session: active };
+    },
+    stop() {
+      active = null;
+    },
+  };
+}

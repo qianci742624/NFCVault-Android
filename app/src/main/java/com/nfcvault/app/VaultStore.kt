@@ -17,11 +17,9 @@ class VaultStore(context: Context) {
     fun getCardsJson(): String {
         if (!cardsFile.isFile) return "[]"
         return try {
-            val text = cardsFile.readText(Charsets.UTF_8)
-            JSONArray(text)
-            text
-        } catch (_: Exception) {
-            "[]"
+            cardsFile.readText(Charsets.UTF_8)
+        } catch (e: Exception) {
+            "__NFCVAULT_READ_ERROR__:${e.message ?: "IO"}"
         }
     }
 

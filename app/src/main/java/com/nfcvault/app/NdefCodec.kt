@@ -195,7 +195,39 @@ object NdefCodec {
         return NdefMessage(records.toTypedArray()).toByteArray()
     }
 
-    fun writeNdefToTag(tag: Tag, ndefBytes: ByteArray, operation: String): JSONObject {
+    fun validateTargetTagSnapshot(
+        liveUid: String,
+        liveMaxSize: Int,
+        liveWritable: Boolean?,
+        expectedTag: JSONObject?
+    ): String? {
+        if (expectedTag == null || expectedTag.length() == 0) return null
+        val normUid = { v: String -> v.replace(Regex("[:\s-]"), "").uppercase() }
+        val expUid = expectedTag.optString("uid", "").trim()
+        if (expUid.isNotEmpty() && normUid(expUid) != normUid(liveUid)) {
+            return "目标贴纸 UID 不一致（预期 $expUid，当前 ${liveUid.ifEmpty { "未知" }}），已中止写入以防误覆盖"
+        }
+        val expMaxSize = expectedTag.optInt("maxSize", 0)
+        if (expMaxSize > 0 && liveMaxSize > 0 && expMaxSize != liveMaxSize) {
+            return "目标贴纸容量与会话快照不一致（预期 ${expMaxSize} B，当前 ${liveMaxSize} B），已中止写入以防误覆盖"
+        }
+        if (expectedTag.has("writable") && !expectedTag.isNull("writable") && liveWritable != null) {
+            val expWritable = expectedTag.optBoolean("writable")
+            if (expWritable != liveWritable) {
+                val expTxt = if (expWritable) "可写" else "只读"
+                val curTxt = if (liveWritable) "可写" else "只读"
+                return "目标贴纸只读状态与会话快照不一致（预期${expTxt}，当前${curTxt}），已中止写入以防误覆盖"
+            }
+        }
+        return null
+    }
+
+    fun writeNdefToTag(
+        tag: Tag,
+        ndefBytes: ByteArray,
+        operation: String,
+        expectedTag: JSONObject? = null
+    ): JSONObject {
         val uidHex = bytesToHex(tag.id ?: ByteArray(0), ":")
         val message = try {
             NdefMessage(ndefBytes)
@@ -207,6 +239,17 @@ object NdefCodec {
 
         // 1. Standard formatted NDEF tag (NTAG213/215/216, Ultralight, Type 4, etc.)
         val ndef = Ndef.get(tag)
+        val preflightErr = validateTargetTagSnapshot(
+            uidHex,
+            ndef?.maxSize ?: 0,
+            ndef?.isWritable,
+            expectedTag
+        )
+        if (preflightErr != null) {
+            return writeResult(false, uidHex, 0, ndef?.maxSize ?: 0, false, preflightErr)
+                .put("aborted", true)
+                .put("written", false)
+        }
         if (operation == "format" && ndef != null)
             return writeResult(false, uidHex, 0, 0, false, "已支持 NDEF，无需格式化。原内容未更改。")
         if (operation == "lock" && ndef == null)
@@ -216,6 +259,12 @@ object NdefCodec {
         if (ndef != null) {
             return try {
                 ndef.connect()
+                val connectedErr = validateTargetTagSnapshot(uidHex, ndef.maxSize, ndef.isWritable, expectedTag)
+                if (connectedErr != null) {
+                    return writeResult(false, uidHex, 0, ndef.maxSize, false, connectedErr)
+                        .put("aborted", true)
+                        .put("written", false)
+                }
                 if (operation == "lock") {
                     if (!ndef.isWritable) {
                         writeResult(false, uidHex, 0, ndef.maxSize, false, "该贴纸已经是只读状态")

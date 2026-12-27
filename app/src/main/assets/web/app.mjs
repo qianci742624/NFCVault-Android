@@ -4,10 +4,13 @@ import { createMotion } from "./motion.mjs";
 import { setupLayouts, computeNearestSlotIndex } from "./layouts.mjs";
 import {
   commitCardsTransaction,
+  createWriteSessionController,
   deleteImageIfUnused,
   logError,
   normalizeCardPrivacy,
+  parseStoredCardsJson,
   persistCardsRaw,
+  validateCardEncoding,
 } from "./storage.mjs";
 import { createHistoryStore } from "./history.mjs";
 import { bridge, hwState } from "./nfc.mjs";
@@ -36,6 +39,11 @@ let walletSearchOpen = false;
 let isPageScrollLocked = false;
 let lockedScrollY = 0;
 let focusSessionToken = 0;
+let cardsReadOnly = false;
+let cardsCorruptRaw = "";
+let cardsReadOnlyReason = "";
+const writeSessionCtrl = createWriteSessionController();
+let pendingWriteTargetSnapshot = null;
 let editModeType = "url";
 let editInitialAar = "";
 let editInitialBt = null;
@@ -658,12 +666,19 @@ function getDisplayCards() {
 }
 
 function recordCardUsage(cardId) {
-  if (!cardId) return;
-  const idx = cards.findIndex((c) => c.id === cardId);
-  if (idx < 0) return;
-  cards[idx].useCount = (Number(cards[idx].useCount) || 0) + 1;
-  cards[idx].lastUsedAt = Date.now();
-  try { bridge?.saveCardsJson?.(JSON.stringify(cards)); } catch (err) { logError("app.usage", err); }
+  if (!cardId || cardsReadOnly) return;
+  if (!cards.some((c) => c.id === cardId)) return;
+  commitCards(
+    (draft) => {
+      const target = draft.find((c) => c.id === cardId);
+      if (target) {
+        target.useCount = (Number(target.useCount) || 0) + 1;
+        target.lastUsedAt = Date.now();
+      }
+      return draft;
+    },
+    { silent: true, skipAutoSync: true }
+  );
 }
 
 function applySettings() {
@@ -839,12 +854,25 @@ function maybeAutoArmWrite(forceArm = false) {
   ensureWriteSourceSelected();
   const data = resolveWritePayload(selectedWriteSourceId);
   if (!data?.ndefBase64) return;
-  if (hwState.writeMode) {
-    // Already writing -> hot-swap payload seamlessly if entering via direct write
-    if (forceArm) beginWrite("batch", data.ndefBase64, true);
+  const targetSnap = pendingWriteTargetSnapshot;
+  pendingWriteTargetSnapshot = null;
+  if (hwState.writeMode || writeSessionCtrl.isLocked()) {
+    if (forceArm) {
+      bridge?.stopWriteMode?.();
+      writeSessionCtrl.stop();
+      beginWrite("batch", data.ndefBase64, {
+        sourceId: selectedWriteSourceId,
+        label: data.label,
+        targetSnapshot: targetSnap,
+      });
+    }
     return;
   }
-  beginWrite("batch", data.ndefBase64);
+  beginWrite("batch", data.ndefBase64, {
+    sourceId: selectedWriteSourceId,
+    label: data.label,
+    targetSnapshot: targetSnap,
+  });
 }
 
 function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
@@ -944,26 +972,59 @@ el("empty-go-scan").addEventListener("click", () => selectTab("read"));
 // 4. Persistence & Helpers
 // ---------------------------------------------------------------------------
 function loadCards() {
+  let raw = null;
   try {
-    const raw = bridge?.getCardsJson?.() || localStorage.getItem("nfcvault-cards") || "[]";
-    const parsed = JSON.parse(raw);
-    cards = Array.isArray(parsed) ? parsed.map((c) => normalizeCardPrivacy(c)) : [];
-    let repaired = false;
-    for (const c of cards) {
-      if (repairCardPayloadFromNdef(c)) repaired = true;
+    if (typeof bridge?.getCardsJson === "function") {
+      raw = bridge.getCardsJson();
+    } else if (typeof localStorage !== "undefined") {
+      raw = localStorage.getItem("nfcvault-cards");
     }
-    if (repaired) saveCards();
   } catch (err) {
-    logError("loadCards", err);
-    cards = [];
+    logError("loadCards.read", err);
+    raw = "__NFCVAULT_READ_ERROR__";
   }
+
+  const parsed = parseStoredCardsJson(raw);
+  if (!parsed.ok) {
+    cardsReadOnly = true;
+    cardsCorruptRaw = parsed.rawBackup;
+    cardsReadOnlyReason = parsed.error || "卡库 JSON 解析失败";
+    cards = [];
+    syncCtrl?.cancelAutoWebDavUpload?.();
+    logError("loadCards.corrupt", cardsReadOnlyReason);
+    showToast("卡库数据读取异常，已进入只读保护并停止写入", true);
+    return;
+  }
+
+  cardsReadOnly = false;
+  cardsCorruptRaw = "";
+  cardsReadOnlyReason = "";
+  cards = parsed.cards;
+  let repaired = false;
+  for (const c of cards) {
+    if (repairCardPayloadFromNdef(c)) repaired = true;
+  }
+  if (repaired && !cardsReadOnly) saveCards();
 }
 
 function saveCards() {
+  if (cardsReadOnly) return false;
   return persistCardsRaw(cards, bridge);
 }
 
-function commitCards(mutate, { candidateImagesToClean = [], errorMsg = "保存失败，已回滚修改，请检查存储空间" } = {}) {
+function commitCards(
+  mutate,
+  {
+    candidateImagesToClean = [],
+    errorMsg = "保存失败，已回滚修改，请检查存储空间",
+    silent = false,
+    skipAutoSync = false,
+  } = {}
+) {
+  if (cardsReadOnly) {
+    if (!silent) showToast("卡库数据读取异常，已进入只读保护并禁止写入", true);
+    return false;
+  }
   const res = commitCardsTransaction({
     currentCards: cards,
     mutate,
@@ -973,10 +1034,12 @@ function commitCards(mutate, { candidateImagesToClean = [], errorMsg = "保存�
   });
   cards = res.cards;
   if (!res.ok) {
-    showToast(errorMsg, true);
+    if (!silent) showToast(errorMsg, true);
     return false;
   }
-  syncCtrl?.scheduleAutoWebDavUpload?.();
+  if (!skipAutoSync) {
+    syncCtrl?.scheduleAutoWebDavUpload?.();
+  }
   return true;
 }
 
@@ -1697,8 +1760,14 @@ function switchFocusCard(delta) {
 // ---------------------------------------------------------------------------
 function renderWallet() {
   el("card-count").textContent = `${cards.length} 张`;
-  el("empty-state").hidden = cards.length > 0;
-  el("wallet-tip").hidden = cards.length === 0;
+  el("empty-state").hidden = cards.length > 0 || cardsReadOnly;
+  if (cardsReadOnly) {
+    el("wallet-tip").hidden = false;
+    el("wallet-tip").textContent = "卡库数据读取异常，已进入只读保护并停止写入与自动备份（原始数据已保留，未被覆盖）";
+  } else {
+    el("wallet-tip").hidden = true;
+    el("wallet-tip").textContent = "";
+  }
   syncWalletSearchUi();
 
   const stack = el("wallet-stack");
@@ -2030,30 +2099,33 @@ function resolveWritePayload(sourceId) {
 
 function updateWriteUi() {
   const armed = hwState.writeMode;
+  const activeSession = writeSessionCtrl.getActive();
   const resolved = resolveWritePayload(selectedWriteSourceId);
-  const op = hwState.writeLabel;
-  const isToolWrite = armed && (op === "format" || op === "wipe" || op === "lock");
+  const op = hwState.writeLabel || activeSession?.operation || "";
   const title = el("write-radar-title"), note = el("write-radar-sub");
   const button = el("write-toggle");
   button.disabled = !armed && (!resolved || !hwState.nfcEnabled);
   const available = Boolean(resolved) || cards.some((c) => Boolean(c.ndefBase64)) || Boolean(scannedData?.hasNdef);
   button.textContent = armed ? "停止写入" : resolved ? "开始写入" : available ? "等待选择" : "等待新建";
   el("write-radar").classList.toggle("is-scanning", armed);
-  // Keep source list interactive during card writing so user can hot-swap cards without stopping!
-  el("write-source-list").inert = isToolWrite;
+  // Lock source switching during ANY active write session so displayed card ALWAYS matches native payload!
+  el("write-source-list").inert = armed;
   el("new-source").disabled = armed;
   el("write-format-btn").disabled = el("write-wipe-btn").disabled = armed || !hwState.nfcEnabled;
   if (!hwState.nfcEnabled) {
     title.textContent = "系统 NFC 未开启";
     note.textContent = "轻点顶部状态打开系统设置";
   } else if (armed) {
+    const lockedLabel = activeSession?.label || resolved?.label || "";
     title.textContent = op === "format"
       ? "请贴近空白贴纸"
       : op === "wipe"
         ? "请贴近要清空的贴纸"
-        : (resolved ? `正在写入 · ${resolved.label}` : "请贴近目标贴纸");
+        : (lockedLabel ? `正在写入 · ${lockedLabel}` : "请贴近目标贴纸");
     note.textContent = op === "batch"
-      ? "贴纸贴近手机背面，下方可直接切换卡片"
+      ? (activeSession?.targetSnapshot?.uid
+          ? `已锁定目标贴纸 ${activeSession.targetSnapshot.uid}，切卡请先停止写入`
+          : "写入中已锁定当前卡片，切换卡片请先停止写入")
       : "保持贴合，完成后自动停止";
   } else {
     title.textContent = resolved ? resolved.label : available ? "选择要写入的内容" : "暂无可写内容";
@@ -2061,14 +2133,40 @@ function updateWriteUi() {
   }
 }
 
-function beginWrite(type, bytes, allowSwitch = false) {
-  if (!bytes || !hwState.nfcEnabled) return;
-  if (hwState.writeMode && !allowSwitch) return;
+function beginWrite(type, bytes, options = {}) {
+  if (!bytes || !hwState.nfcEnabled) return false;
+  if (hwState.writeMode || writeSessionCtrl.isLocked()) {
+    const cur = writeSessionCtrl.getActive();
+    showToast(cur?.label ? `正在写入「${cur.label}」，请先停止后再切换` : "正在写入中，请先停止当前写入", true);
+    return false;
+  }
+  const resolved = (type === "batch" || type === "write") ? resolveWritePayload(options.sourceId || selectedWriteSourceId) : null;
+  const sourceId = options.sourceId ?? (resolved ? selectedWriteSourceId : "");
+  const label = options.label ?? (resolved?.label || "");
+  const targetSnapshot = options.targetSnapshot || null;
+
   writeSessionCount = 0;
   el("write-result-bar").hidden = true;
   el("write-count-badge").hidden = true;
-  if (!allowSwitch) el("write-radar").scrollIntoView({block:"center"});
-  if (!bridge?.startWriteMode(bytes, type)) showToast("无法开始，请检查系统 NFC", true);
+  el("write-radar").scrollIntoView({block:"center"});
+
+  const startRes = writeSessionCtrl.start(
+    { sourceId, label, ndefBase64: bytes, operation: type, targetSnapshot },
+    (snap) => {
+      const guardJson = snap.targetSnapshot ? JSON.stringify(snap.targetSnapshot) : "";
+      if (typeof bridge?.startWriteModeWithGuard === "function") {
+        return bridge.startWriteModeWithGuard(snap.ndefBase64, snap.operation, snap.sessionId, guardJson);
+      }
+      return bridge?.startWriteMode?.(snap.ndefBase64, snap.operation);
+    }
+  );
+  if (!startRes.ok) {
+    showToast("无法开始，请检查系统 NFC", true);
+    updateWriteUi();
+    return false;
+  }
+  updateWriteUi();
+  return true;
 }
 
 function renderWriteSources() {
@@ -2160,24 +2258,16 @@ function renderWriteSources() {
     let suppressDraftClick = false;
     btn.addEventListener("click", () => {
       if (suppressDraftClick) { suppressDraftClick = false; return; }
-      const op = hwState.writeLabel;
-      if (hwState.writeMode && (op === "format" || op === "wipe" || op === "lock")) return;
-      const changed = selectedWriteSourceId !== it.id;
-      selectedWriteSourceId = it.id;
-      el("write-result-bar").hidden = true;
-      if (hwState.writeMode) {
-        if (changed) {
-          const data = resolveWritePayload(selectedWriteSourceId);
-          if (data?.ndefBase64) {
-            emitHaptic(false);
-            beginWrite("batch", data.ndefBase64, true);
-          }
-        }
-        renderWriteSources();
-      } else {
-        renderWriteSources();
-        el("write-radar").scrollIntoView({block:"center"});
+      if (hwState.writeMode || writeSessionCtrl.isLocked()) {
+        const active = writeSessionCtrl.getActive();
+        showToast(active?.label ? `正在写入「${active.label}」，请先停止后再切换卡片` : "正在写入中，请先停止后再切换卡片", true);
+        return;
       }
+      selectedWriteSourceId = it.id;
+      pendingWriteTargetSnapshot = null;
+      el("write-result-bar").hidden = true;
+      renderWriteSources();
+      el("write-radar").scrollIntoView({block:"center"});
     });
 
     if (it.id === "__draft__") {
@@ -2285,10 +2375,23 @@ function renderWriteSources() {
 }
 
 el("write-toggle").onclick = () => {
-  if (hwState.writeMode) return bridge?.stopWriteMode();
+  if (hwState.writeMode || writeSessionCtrl.isLocked()) {
+    writeSessionCtrl.stop();
+    bridge?.stopWriteMode();
+    updateWriteUi();
+    return;
+  }
   ensureWriteSourceSelected();
   const data = resolveWritePayload(selectedWriteSourceId);
-  if (data) beginWrite("batch", data.ndefBase64);
+  const targetSnap = pendingWriteTargetSnapshot;
+  pendingWriteTargetSnapshot = null;
+  if (data) {
+    beginWrite("batch", data.ndefBase64, {
+      sourceId: selectedWriteSourceId,
+      label: data.label,
+      targetSnapshot: targetSnap,
+    });
+  }
 };
 function maintainTag(type) {
   proToolsCtrl?.closeToolSheet?.();
@@ -2735,14 +2838,18 @@ el("card-form").addEventListener("submit", (e) => {
       const parsedEdited = parseSharedLinkText(el("input-url").value.trim());
       const editedUrl = parsedEdited.url || el("input-url").value.trim();
       if (editedUrl && editedUrl !== payloadText) {
-        ndefBase64 = bridge?.encodeNdef("url", editedUrl, "") || ndefBase64;
+        const encoded = bridge?.encodeNdef?.("url", editedUrl, "") || "";
+        if (!encoded) { setFormStatus("链接 NDEF 编码失败，请检查输入内容", true); return; }
+        ndefBase64 = encoded;
         summary = editedUrl;
         payloadText = editedUrl;
       }
     } else if (kind === "text") {
       const editedText = el("input-text").value.trim();
       if (editedText && editedText !== payloadText) {
-        ndefBase64 = bridge?.encodeNdef("text", editedText, "") || ndefBase64;
+        const encoded = bridge?.encodeNdef?.("text", editedText, "") || "";
+        if (!encoded) { setFormStatus("文本 NDEF 编码失败，请检查输入内容", true); return; }
+        ndefBase64 = encoded;
         summary = editedText;
         payloadText = editedText;
       }
@@ -2752,7 +2859,9 @@ el("card-form").addEventListener("submit", (e) => {
       const editedPass = el("input-pass").value;
       if ((editedSsid && editedSsid !== payloadText) || editedPass !== (scannedData.wifiPass || "")) {
         const finalSsid = editedSsid || payloadText;
-        ndefBase64 = bridge?.encodeNdef("wifi", finalSsid, editedPass) || ndefBase64;
+        const encoded = bridge?.encodeNdef?.("wifi", finalSsid, editedPass) || "";
+        if (!encoded) { setFormStatus("Wi-Fi NDEF 编码失败，请检查名称与密码", true); return; }
+        ndefBase64 = encoded;
         summary = `Wi-Fi · ${finalSsid}`;
         payloadText = finalSsid;
         wifiPass = editedPass;
@@ -2761,20 +2870,26 @@ el("card-form").addEventListener("submit", (e) => {
   } else if (currentKind === "url") {
     const url = el("input-url").value.trim();
     if (!url) { setFormStatus("请输入链接地址", true); return; }
-    ndefBase64 = bridge?.encodeNdef("url", url, "") || "";
+    const encoded = bridge?.encodeNdef?.("url", url, "") || "";
+    if (!encoded) { setFormStatus("链接 NDEF 编码失败，请检查链接格式", true); return; }
+    ndefBase64 = encoded;
     summary = url;
     payloadText = url;
   } else if (currentKind === "text") {
     const text = el("input-text").value.trim();
     if (!text) { setFormStatus("请输入文本内容", true); return; }
-    ndefBase64 = bridge?.encodeNdef("text", text, "") || "";
+    const encoded = bridge?.encodeNdef?.("text", text, "") || "";
+    if (!encoded) { setFormStatus("文本 NDEF 编码失败，请检查输入内容", true); return; }
+    ndefBase64 = encoded;
     summary = text;
     payloadText = text;
   } else if (currentKind === "wifi") {
     const ssid = el("input-ssid").value.trim();
     const pass = el("input-pass").value;
     if (!ssid) { setFormStatus("请输入 Wi-Fi 名称", true); return; }
-    ndefBase64 = bridge?.encodeNdef("wifi", ssid, pass) || "";
+    const encoded = bridge?.encodeNdef?.("wifi", ssid, pass) || "";
+    if (!encoded) { setFormStatus("Wi-Fi NDEF 编码失败，请检查名称与密码", true); return; }
+    ndefBase64 = encoded;
     summary = `Wi-Fi · ${ssid}`;
     payloadText = ssid;
     wifiPass = pass;
@@ -3159,7 +3274,9 @@ el("edit-form").addEventListener("submit", (e) => {
     const text = el("edit-text").value.trim();
     if (!text) { setEditStatus("文本不能为空", true); return; }
     if (text !== editInitialPayload || !newNdef) {
-      newNdef = bridge?.encodeNdef("text", text, "") || newNdef;
+      const encoded = bridge?.encodeNdef?.("text", text, "") || "";
+      if (!encoded) { setEditStatus("文本 NDEF 编码失败，请检查输入内容", true); return; }
+      newNdef = encoded;
     }
     newSummary = text;
     newPayload = text;
@@ -3169,7 +3286,9 @@ el("edit-form").addEventListener("submit", (e) => {
     if (!ssid) { setEditStatus("Wi-Fi 名称不能为空", true); return; }
     const unchanged = editInitialWifi && ssid === editInitialWifi.ssid && pass === editInitialWifi.pass;
     if (!unchanged || !newNdef) {
-      newNdef = bridge?.encodeNdef("wifi", ssid, pass) || newNdef;
+      const encoded = bridge?.encodeNdef?.("wifi", ssid, pass) || "";
+      if (!encoded) { setEditStatus("Wi-Fi NDEF 编码失败，请检查名称与密码", true); return; }
+      newNdef = encoded;
     }
     newSummary = `Wi-Fi · ${ssid}`;
     newPayload = ssid;
@@ -3210,6 +3329,11 @@ el("edit-form").addEventListener("submit", (e) => {
   } else if (editModeType === "uid") {
     if (!uidRes.uid) { setEditStatus("纯 UID 卡需要保留卡号", true); return; }
     newSummary = `静态卡号 · ${uidRes.uid}`;
+  }
+
+  if (editModeType !== "uid" && !String(newNdef || "").trim()) {
+    setEditStatus("NDEF 编码数据为空，已阻止保存", true);
+    return;
   }
 
   const prevBg = card.bgImage || "";
@@ -3667,6 +3791,9 @@ window.__vaultEvents = {
     const prevHceId = hwState.activeHceId;
     const prevRootId = hwState.activeRootCardId;
     Object.assign(hwState, state);
+    if (!hwState.writeMode) {
+      writeSessionCtrl.stop();
+    }
     if (!hwState.activeHceId && !hwState.activeRootCardId) {
       inlineCardId = "";
     }
@@ -3727,18 +3854,25 @@ window.__vaultEvents = {
     if (ok && res.label !== "batch") {
       el("write-result-msg").textContent = res.message;
     } else if (ok) {
+      const resolvedCb = writeSessionCtrl.resolveCallback(res);
+      const writtenSourceId = resolvedCb.matched ? resolvedCb.session.sourceId : "";
+      const writtenLabel = resolvedCb.matched ? resolvedCb.session.label : "";
       writeSessionCount += 1;
-      const writtenCard = cards.find((c) => c.id === selectedWriteSourceId);
+      const writtenCard = writtenSourceId ? cards.find((c) => c.id === writtenSourceId) : null;
       if (writtenCard) {
         recordCardUsage(writtenCard.id);
         if (res.uid && typeof proToolsCtrl !== "undefined" && proToolsCtrl) {
           proToolsCtrl.recordStickerWrite(res.uid, writtenCard);
         }
       }
-      el("write-result-msg").textContent = `${res.message}${res.uid ? ` · UID ${res.uid}` : ""}（可移开或继续贴下一张）`;
+      const prefix = writtenLabel ? `「${writtenLabel}」` : "";
+      el("write-result-msg").textContent = `${prefix}${res.message}${res.uid ? ` · UID ${res.uid}` : ""}（可移开或继续贴下一张）`;
       el("write-count-badge").hidden = false;
       el("write-count-badge").textContent = `已写 ${writeSessionCount} 张`;
     } else {
+      if (res?.aborted) {
+        writeSessionCtrl.stop();
+      }
       el("write-result-msg").textContent = res?.message || "写入失败，请重新贴近贴纸";
     }
 
@@ -3923,20 +4057,49 @@ function saveCandidate(card) {
   const matches=cards.filter(c=>uid ? normalize(c.uid)===uid :
     !c.uid && card.ndefBase64 && c.ndefBase64===card.ndefBase64);
   function storeCandidate(old) {
-    const prev=cards;
-    const next=old ? {...card,id:old.id,createdAt:old.createdAt,updatedAt:Date.now(),
-      theme:old.theme,pattern:normalizeCardPattern(old.pattern),patternText:old.patternText||"",hideInfo:old.hideInfo||card.hideInfo,bgImage:card.bgImage||old.bgImage,bgStyle:card.bgImage?(card.bgStyle||null):(old.bgStyle||null)}
-      : {...card, pattern: card.pattern ? normalizeCardPattern(card.pattern) : getDefaultCardPattern()};
-    cards=old ? cards.map(c=>c===old?next:c) : [...cards,next];
-    if (!saveCards()) {
-      cards=prev;
-      closePanel();
-      return setFormStatus("卡包保存失败，请检查可用空间",true);
+    const encCheck = validateCardEncoding(card);
+    if (!encCheck.ok) {
+      if (panel.open) closePanel();
+      return setFormStatus(encCheck.error, true);
     }
-    if (old?.bgImage && old.bgImage!==next.bgImage) deleteImageIfUnused(old.bgImage, cards, (f) => bridge?.deleteCardImage?.(f));
+    const oldId = old?.id || "";
+    const oldBg = old?.bgImage || "";
+    const next = old
+      ? {
+          ...card,
+          id: old.id,
+          createdAt: old.createdAt,
+          updatedAt: Date.now(),
+          theme: old.theme,
+          pattern: normalizeCardPattern(old.pattern),
+          patternText: old.patternText || "",
+          hideInfo: old.hideInfo || card.hideInfo,
+          bgImage: card.bgImage || old.bgImage,
+          bgStyle: card.bgImage ? (card.bgStyle || null) : (old.bgStyle || null),
+        }
+      : {
+          ...card,
+          pattern: card.pattern ? normalizeCardPattern(card.pattern) : getDefaultCardPattern(),
+        };
+    const candidateImagesToClean = oldBg && oldBg !== next.bgImage ? [oldBg] : [];
+    const ok = commitCards(
+      (draft) => (oldId ? draft.map((c) => (c.id === oldId ? next : c)) : [...draft, next]),
+      {
+        candidateImagesToClean,
+        errorMsg: "卡包保存失败，请检查可用空间",
+      }
+    );
+    if (!ok) {
+      if (panel.open) closePanel();
+      return setFormStatus(
+        cardsReadOnly ? "卡库数据读取异常，已进入只读保护并停止写入" : "卡包保存失败，请检查可用空间",
+        true
+      );
+    }
     if (panel.open) closePanel();
     renderWallet();
-    clearCreateForm(false,false);
+    renderWriteSources();
+    clearCreateForm(false, false);
     selectTab("cards");
     showToast(old ? "已更新卡片" : "已保存到卡包");
   }
@@ -4057,6 +4220,11 @@ function applyScannedInfoToForm(info, fromHistory = false) {
       assetBtn.hidden = !asset.outOfSync;
       assetBtn.onclick = () => {
         selectedWriteSourceId = asset.card.id;
+        pendingWriteTargetSnapshot = {
+          uid: info.uid || "",
+          maxSize: Number(info.maxSize) || 0,
+          writable: info.maxSize > 0 ? Boolean(info.writable) : null,
+        };
         if (landscapeMedia.matches) selectSplitTab("write", true, true);
         else selectTab("write", true, true);
       };
@@ -4753,6 +4921,7 @@ syncCtrl = initSyncAndSecurity({
   getFocusCardId: () => focusCardId,
   clearInlineEmulation: () => { inlineCardId = ""; },
   stopLabTools,
+  isReadOnly: () => cardsReadOnly,
 });
 
 const DISCLAIMER_VERSION = "v1";

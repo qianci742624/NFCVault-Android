@@ -42,6 +42,8 @@ internal class NfcSessionController(
     @Volatile private var nfcMode: String = MODE_IDLE
     @Volatile private var pendingWriteBytes: ByteArray? = null
     @Volatile private var pendingWriteLabel: String = ""
+    @Volatile private var pendingWriteSessionId: String = ""
+    @Volatile private var pendingWriteExpectedTag: JSONObject? = null
     @Volatile private var proToolMode: String = ""
     @Volatile private var proToolParamsJson: String = "{}"
     @Volatile private var readerModeActive: Boolean = false
@@ -332,21 +334,28 @@ internal class NfcSessionController(
         }
 
         if (mode == MODE_WRITE) {
-            val (bytes, label) = synchronized(this) {
+            var opBytes: ByteArray? = null
+            var opLabel = ""
+            var opSessionId = ""
+            var opExpectedTag: JSONObject? = null
+            synchronized(this) {
                 if (!foreground || nfcMode != MODE_WRITE) return
-                val pending = pendingWriteBytes ?: return
-                val opLabel = pendingWriteLabel
+                opBytes = pendingWriteBytes ?: return
+                opLabel = pendingWriteLabel
+                opSessionId = pendingWriteSessionId
+                opExpectedTag = pendingWriteExpectedTag
                 if (opLabel != "batch") cancelWrite()
-                pending to opLabel
             }
-            val result = NdefCodec.writeNdefToTag(tag, bytes, label)
+            val bytes = opBytes ?: return
+            val result = NdefCodec.writeNdefToTag(tag, bytes, opLabel, opExpectedTag)
             justWrittenUid = uidHex
             ignoreUntil = SystemClock.elapsedRealtime() + WRITE_DEBOUNCE_MS
             postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
-            result.put("label", label)
+            result.put("label", opLabel)
+            if (opSessionId.isNotEmpty()) result.put("sessionId", opSessionId)
             if (!result.optBoolean("ok")) {
                 if (!result.optBoolean("written")) lastTagAtMs = 0L
-                if (label == "batch") cancelWrite()
+                if (opLabel == "batch") cancelWrite()
             }
             val ok = result.optBoolean("ok")
             nfcExecutor.execute {
@@ -372,6 +381,8 @@ internal class NfcSessionController(
         if (nfcMode == MODE_WRITE) nfcMode = MODE_IDLE
         pendingWriteBytes = null
         pendingWriteLabel = ""
+        pendingWriteSessionId = ""
+        pendingWriteExpectedTag = null
     }
 
     @Synchronized
@@ -475,7 +486,12 @@ internal class NfcSessionController(
         }
     }
 
-    fun startWriteMode(ndefBase64: String, label: String): Boolean {
+    fun startWriteMode(
+        ndefBase64: String,
+        label: String,
+        sessionId: String = "",
+        expectedTagJson: String = ""
+    ): Boolean {
         if (!foreground || nfcAdapter?.isEnabled != true) return false
         val decoded = try {
             if (ndefBase64.isBlank()) null else Base64.decode(ndefBase64, Base64.DEFAULT)
@@ -487,6 +503,11 @@ internal class NfcSessionController(
         if (label in setOf("wipe", "format", "lock") && !decoded.contentEquals(NdefCodec.buildEmptyMessage())) {
             return false
         }
+        val expectedObj = if (expectedTagJson.isNotBlank()) {
+            try { JSONObject(expectedTagJson) } catch (_: Exception) { null }
+        } else {
+            null
+        }
         mainHandler.removeCallbacks(releaseShieldRunnable)
         postScanShieldUntil = 0L
         synchronized(this) {
@@ -496,6 +517,8 @@ internal class NfcSessionController(
             clearProToolInternal()
             pendingWriteBytes = decoded
             pendingWriteLabel = label
+            pendingWriteSessionId = sessionId
+            pendingWriteExpectedTag = expectedObj
             nfcMode = MODE_WRITE
         }
         nfcExecutor.execute {
@@ -656,6 +679,7 @@ internal class NfcSessionController(
             put("scanMode", nfcMode == MODE_READ)
             put("writeMode", nfcMode == MODE_WRITE)
             put("writeLabel", pendingWriteLabel)
+            put("writeSessionId", pendingWriteSessionId)
             put("activeHceId", store.getActiveHceCardId())
             put("activeRootCardId", store.getActiveRootCardId())
             put("activeRootUid", store.getActiveRootUid())
