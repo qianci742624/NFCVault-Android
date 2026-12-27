@@ -36,7 +36,12 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import android.util.Base64
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import org.json.JSONArray
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
@@ -66,6 +71,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var pendingImageTarget: String = "create"
     @Volatile private var isPickingExternal: Boolean = false
     private var archivePass: CharArray? = null
+    @Volatile private var pendingMfdExportBytes: ByteArray? = null
+    @Volatile private var pendingShortcutPayload: String? = null
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val nfcExecutor = Executors.newSingleThreadExecutor()
@@ -127,10 +134,65 @@ class MainActivity : AppCompatActivity() {
             handleArchiveUri(exporting = false, uri = uri)
         }
 
+    private val mfdExportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            isPickingExternal = false
+            val bytes = pendingMfdExportBytes
+            pendingMfdExportBytes = null
+            if (uri == null || bytes == null) {
+                dispatchEvent("onMfdFile", JSONObject().put("cancel", true).toString())
+                return@registerForActivityResult
+            }
+            bgExecutor.execute {
+                val res = try {
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: throw IOException("无法打开写入流")
+                    JSONObject().put("ok", true).put("action", "export").put("size", bytes.size)
+                        .put("message", "已导出标准 M1 Dump（${bytes.size} B）")
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("action", "export")
+                        .put("message", "导出 .mfd 失败：${e.message ?: "存储写入异常"}")
+                }
+                dispatchEvent("onMfdFile", res.toString())
+            }
+        }
+
+    private val mfdImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            isPickingExternal = false
+            if (uri == null) {
+                dispatchEvent("onMfdFile", JSONObject().put("cancel", true).toString())
+                return@registerForActivityResult
+            }
+            bgExecutor.execute {
+                val res = try {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IOException("无法读取文件")
+                    if (bytes.size < 1024 || bytes.size > 4096 || bytes.size % 16 != 0) {
+                        throw IllegalArgumentException("文件大小 ${bytes.size} B 非标准 M1 Dump（应为 1024B/2048B/4096B）")
+                    }
+                    val uidHex = NdefCodec.bytesToHex(bytes.copyOfRange(0, 4), ":")
+                    JSONObject().apply {
+                        put("ok", true)
+                        put("action", "import")
+                        put("size", bytes.size)
+                        put("uid", uidHex)
+                        put("dumpBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        put("message", "已导入 .mfd Dump（${bytes.size} B · UID $uidHex）")
+                    }
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("action", "import")
+                        .put("message", e.message ?: "导入 .mfd 失败")
+                }
+                dispatchEvent("onMfdFile", res.toString())
+            }
+        }
+
     companion object {
         private const val TAG = "MainActivity"
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val ENTRY_URL = "https://$ASSET_HOST/assets/web/index.html"
+        const val ACTION_CARD_SHORTCUT = "com.nfcvault.app.ACTION_CARD_SHORTCUT"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -240,7 +302,10 @@ class MainActivity : AppCompatActivity() {
         }
         onBackPressedDispatcher.addCallback(this, backCallback)
 
-        if (savedInstanceState == null) nfcController.receiveTagIntent(intent)
+        if (savedInstanceState == null) {
+            handleShortcutIntent(intent)
+            nfcController.receiveTagIntent(intent)
+        }
         webView.loadUrl(ENTRY_URL)
     }
 
@@ -343,6 +408,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        handleShortcutIntent(intent)
         nfcController.receiveTagIntent(intent)
     }
 
@@ -490,6 +556,103 @@ class MainActivity : AppCompatActivity() {
                 archivePass?.fill(' ')
                 archivePass = null
                 dispatchEvent("onArchive", JSONObject().put("error", "无法打开系统文件选择器").toString())
+            }
+        }
+    }
+
+    internal fun pinCardShortcut(cardId: String, cardName: String, mode: String): Boolean {
+        if (cardId.isBlank()) return false
+        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(this)) return false
+        val cleanMode = if (mode == "hce") "hce" else "trigger"
+        val label = if (cleanMode == "hce") "模拟 · $cardName" else cardName.ifBlank { "NFC 贴纸" }
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = ACTION_CARD_SHORTCUT
+            putExtra("shortcut_card_id", cardId)
+            putExtra("shortcut_mode", cleanMode)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val info = ShortcutInfoCompat.Builder(this, "nfcvault_${cleanMode}_$cardId")
+            .setShortLabel(label.take(24))
+            .setLongLabel(label.take(40))
+            .setIcon(IconCompat.createWithResource(this, R.mipmap.ic_launcher))
+            .setIntent(intent)
+            .build()
+        return try {
+            ShortcutManagerCompat.requestPinShortcut(this, info, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "requestPinShortcut failed", e)
+            false
+        }
+    }
+
+    private fun handleShortcutIntent(intent: Intent?) {
+        if (intent?.action != ACTION_CARD_SHORTCUT) return
+        val cardId = intent.getStringExtra("shortcut_card_id")?.trim().orEmpty()
+        val mode = intent.getStringExtra("shortcut_mode")?.trim().orEmpty().ifEmpty { "trigger" }
+        if (cardId.isEmpty()) return
+
+        if (mode == "trigger") {
+            // Instant native local trigger directly from home screen shortcut!
+            val arr = try { JSONArray(store.getCardsJson()) } catch (_: Exception) { null }
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val c = arr.optJSONObject(i) ?: continue
+                    if (c.optString("id") == cardId) {
+                        val res = LocalTriggerEngine.trigger(
+                            this,
+                            c.optString("ndefBase64", ""),
+                            c.optString("kind", ""),
+                            c.optString("payloadText", c.optString("summary", "")),
+                            c.optString("wifiPass", ""),
+                            c.optString("uid", "")
+                        )
+                        if (res.optBoolean("ok")) hapticTickAsync(false)
+                        break
+                    }
+                }
+            }
+        }
+        pendingShortcutPayload = JSONObject()
+            .put("cardId", cardId)
+            .put("mode", mode)
+            .toString()
+        deliverPendingShortcut()
+    }
+
+    private fun deliverPendingShortcut() {
+        val payload = pendingShortcutPayload ?: return
+        if (!::webView.isInitialized) return
+        pendingShortcutPayload = null
+        dispatchEvent("onShortcutAction", payload)
+    }
+
+    internal fun launchMfdExport(dumpBase64: String, fileName: String) {
+        val bytes = try { Base64.decode(dumpBase64, Base64.DEFAULT) } catch (_: Exception) { null }
+        if (bytes == null || bytes.isEmpty()) {
+            dispatchEvent("onMfdFile", JSONObject().put("ok", false).put("message", "无有效 Dump 数据可导出").toString())
+            return
+        }
+        runOnUiThread {
+            pendingMfdExportBytes = bytes
+            isPickingExternal = true
+            try {
+                mfdExportLauncher.launch(fileName.ifBlank { "mifare-${System.currentTimeMillis()}.mfd" })
+            } catch (_: Exception) {
+                isPickingExternal = false
+                pendingMfdExportBytes = null
+                dispatchEvent("onMfdFile", JSONObject().put("ok", false).put("message", "无法打开文件保存器").toString())
+            }
+        }
+    }
+
+    internal fun launchMfdImport() {
+        runOnUiThread {
+            isPickingExternal = true
+            try {
+                mfdImportLauncher.launch(arrayOf("*/*"))
+            } catch (_: Exception) {
+                isPickingExternal = false
+                dispatchEvent("onMfdFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString())
             }
         }
     }
@@ -644,6 +807,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
                 nfcController.onPageReady()
+                deliverPendingShortcut()
             }
         }
     }

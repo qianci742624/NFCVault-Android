@@ -1,6 +1,5 @@
 package com.nfcvault.app
 
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -9,6 +8,7 @@ import android.content.IntentFilter
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.cardemulation.CardEmulation
+import android.service.quicksettings.TileService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,14 +17,15 @@ import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
 
 /**
  * 统一 NFC 会话状态控制器：
  * 集中协调 读取 (READ)、写入/锁定 (WRITE)、前台/后台 HCE 模拟与系统 NFC 状态广播；
- * 全部 NFC Binder IPC 与前台保活同步均在专用单线程 nfcExecutor 串行执行并带路由去重，
- * 彻底消除 UI 主线程掉帧与状态冲突。
+ * 全部 NFC Binder IPC 与前台保活同步均在专用单线程 nfcExecutor 串行执行并带路由去重与硬件状态守卫，
+ * 空闲态前后台切换发出 0 次 NFC 底层 IPC，避免 Android 15+ 射频重轮询导致的贴纸二连触发。
  */
 internal class NfcSessionController(
     private val activity: AppCompatActivity,
@@ -37,20 +38,15 @@ internal class NfcSessionController(
 
     private val nfcAdapter: NfcAdapter? = NfcAdapter.getDefaultAdapter(activity)
     private val cardEmulation: CardEmulation? = nfcAdapter?.let { CardEmulation.getInstance(it) }
-    private val foregroundPendingIntent: PendingIntent = run {
-        val nfcIntent = Intent(activity, activity.javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        PendingIntent.getActivity(activity, 0, nfcIntent, piFlags)
-    }
 
     @Volatile private var nfcMode: String = MODE_IDLE
     @Volatile private var pendingWriteBytes: ByteArray? = null
     @Volatile private var pendingWriteLabel: String = ""
+    @Volatile private var proToolMode: String = ""
+    @Volatile private var proToolParamsJson: String = "{}"
+    @Volatile private var readerModeActive: Boolean = false
     @Volatile private var listenOnlyActive: Boolean = false
+    @Volatile private var preferredServiceActive: Boolean = false
     @Volatile private var currentRoutingKey: String = ""
     @Volatile private var lastTagUid: String = ""
     @Volatile private var lastTagAtMs: Long = 0L
@@ -83,6 +79,9 @@ internal class NfcSessionController(
                 cancelWrite()
                 nfcMode = MODE_IDLE
                 currentRoutingKey = ""
+                readerModeActive = false
+                listenOnlyActive = false
+                preferredServiceActive = false
                 pushHardwareStatus()
             }
         }
@@ -120,6 +119,9 @@ internal class NfcSessionController(
         NdefHceService.onApduStatus = { msg ->
             dispatchEvent("onApduStatus", JSONObject().put("message", msg).toString())
         }
+        NdefHceService.onApduPacket = { packetJson ->
+            dispatchEvent("onApduPacket", packetJson)
+        }
         HceKeepAliveService.onStoppedFromNotification = {
             nfcExecutor.execute {
                 if (foreground) syncNfcRoutingInternal(force = true)
@@ -148,16 +150,17 @@ internal class NfcSessionController(
             receiverRegistered = false
         }
         cancelWrite()
+        clearProToolInternal()
         NdefHceService.onTapCompleted = null
         NdefHceService.onApduStatus = null
-        nfcExecutor.execute {
-            disableReaderModeInternal()
-            disableForegroundDispatchInternal()
-            resetDiscoveryTechSafe()
-            try {
-                cardEmulation?.unsetPreferredService(activity)
-            } catch (e: Exception) {
-                Log.w(TAG, "unsetPreferredService failed on pause", e)
+        NdefHceService.onApduPacket = null
+        // Only issue NFC teardown IPC if we actually enabled a hardware mode;
+        // avoids forcing NfcService RF polling restart when idle (e.g., sticker launching Alipay).
+        if (readerModeActive || listenOnlyActive || preferredServiceActive) {
+            nfcExecutor.execute {
+                disableReaderModeIfActive()
+                resetDiscoveryTechIfActive()
+                unsetPreferredServiceIfActive()
             }
         }
     }
@@ -182,6 +185,7 @@ internal class NfcSessionController(
 
     fun onDestroy(isChangingConfigurations: Boolean = false) {
         HceKeepAliveService.onStoppedFromNotification = null
+        mainHandler.removeCallbacks(releaseShieldRunnable)
         if (!isChangingConfigurations && !store.isBackgroundEmulationEnabled()) {
             store.clearActiveHce()
             HceKeepAliveService.stop(activity.applicationContext)
@@ -235,7 +239,7 @@ internal class NfcSessionController(
     override fun onTagDiscovered(tag: Tag?) {
         if (tag == null) return
         val mode = nfcMode
-        if (!foreground || (mode != MODE_READ && mode != MODE_WRITE)) return
+        if (!foreground || (mode != MODE_READ && mode != MODE_WRITE && mode != MODE_PRO_TOOL)) return
 
         val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
         val now = System.currentTimeMillis()
@@ -245,6 +249,87 @@ internal class NfcSessionController(
         }
         lastTagUid = uidHex
         lastTagAtMs = now
+
+        if (mode == MODE_PRO_TOOL) {
+            val (toolName, paramsStr) = synchronized(this) {
+                if (!foreground || nfcMode != MODE_PRO_TOOL) return
+                proToolMode to proToolParamsJson
+            }
+            val params = try { JSONObject(paramsStr) } catch (_: Exception) { JSONObject() }
+
+            // Continuous UID automation listener stays armed until user toggles it off
+            if (toolName == "uid_auto") {
+                val inspected = NdefCodec.inspectTag(tag)
+                inspected.put("tool", "uid_auto")
+                nfcExecutor.execute { hapticTick(false) }
+                dispatchEvent("onUidAutoTag", inspected.toString())
+                return
+            }
+
+            val result: JSONObject = when (toolName) {
+                "ntag_dump" -> NtagHardwareEngine.dumpPages(tag, params.optString("password", ""))
+                "ntag_write_page" -> NtagHardwareEngine.writePage(
+                    tag,
+                    params.optInt("page", -1),
+                    params.optString("hex", ""),
+                    params.optString("password", "")
+                )
+                "ntag_set_pwd" -> NtagHardwareEngine.setPassword(
+                    tag,
+                    params.optString("newPassword", ""),
+                    params.optString("currentPassword", ""),
+                    params.optBoolean("protectRead", false)
+                )
+                "ntag_clear_pwd" -> NtagHardwareEngine.clearPassword(
+                    tag,
+                    params.optString("currentPassword", "")
+                )
+                "ntag_verify_pwd" -> NtagHardwareEngine.verifyPassword(
+                    tag,
+                    params.optString("password", "")
+                )
+                "m1_read" -> MifareClassicEngine.readDump(tag, params.optString("keys", ""))
+                "m1_write_cuid" -> MifareClassicEngine.writeCuidBlock0(
+                    tag,
+                    params.optString("uid", ""),
+                    params.optString("keys", "")
+                )
+                "m1_write_dump" -> MifareClassicEngine.writeDump(
+                    tag,
+                    params.optString("dumpBase64", ""),
+                    params.optBoolean("writeBlock0", false),
+                    params.optString("keys", "")
+                )
+                "transit_read" -> TransitCardReader.readCard(tag)
+                "raw_apdu" -> RawApduEngine.executeScript(
+                    tag,
+                    params.optString("protocol", "isodep"),
+                    params.optString("commands", "")
+                )
+                else -> JSONObject().put("ok", false).put("message", "未知工具模式：$toolName")
+            }
+            result.put("tool", toolName)
+
+            val ok = result.optBoolean("ok")
+            if (!ok) lastTagAtMs = 0L
+            justWrittenUid = uidHex
+            ignoreUntil = SystemClock.elapsedRealtime() + READ_DEBOUNCE_MS
+            postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
+
+            // Auto-disarm one-shot hardware tools after execution
+            synchronized(this) {
+                if (nfcMode == MODE_PRO_TOOL && proToolMode == toolName) {
+                    clearProToolInternal()
+                }
+            }
+            nfcExecutor.execute {
+                hapticTick(ok)
+                syncNfcRoutingInternal()
+                pushHardwareStatus()
+            }
+            dispatchEvent("onProToolResult", result.toString())
+            return
+        }
 
         if (mode == MODE_WRITE) {
             val (bytes, label) = synchronized(this) {
@@ -289,6 +374,89 @@ internal class NfcSessionController(
         pendingWriteLabel = ""
     }
 
+    @Synchronized
+    private fun clearProToolInternal() {
+        if (nfcMode == MODE_PRO_TOOL) nfcMode = MODE_IDLE
+        proToolMode = ""
+        proToolParamsJson = "{}"
+    }
+
+    fun startProToolMode(toolName: String, paramsJson: String): Boolean {
+        if (!foreground || nfcAdapter?.isEnabled != true) return false
+        if (toolName.isBlank()) return false
+        mainHandler.removeCallbacks(releaseShieldRunnable)
+        postScanShieldUntil = 0L
+        synchronized(this) {
+            if (!foreground) return false
+            lastTagUid = ""
+            lastTagAtMs = 0L
+            cancelWrite()
+            proToolMode = toolName
+            proToolParamsJson = paramsJson.ifBlank { "{}" }
+            nfcMode = MODE_PRO_TOOL
+        }
+        nfcExecutor.execute {
+            syncNfcRoutingInternal()
+            pushHardwareStatus()
+        }
+        return true
+    }
+
+    fun stopProToolMode() {
+        synchronized(this) {
+            lastTagUid = ""
+            lastTagAtMs = 0L
+            clearProToolInternal()
+        }
+        nfcExecutor.execute {
+            syncNfcRoutingInternal()
+            pushHardwareStatus()
+        }
+    }
+
+    fun applyCustomHceAids(aidsJson: String): JSONObject {
+        val arr = try { JSONArray(aidsJson) } catch (_: Exception) { JSONArray() }
+        val cleanAids = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val raw = arr.optString(i, "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
+            if (raw.length in 10..32 && raw.length % 2 == 0) {
+                cleanAids.add(raw)
+            }
+        }
+        store.setCustomHceAidsJson(JSONArray(cleanAids).toString())
+        val ce = cardEmulation ?: return JSONObject().put("ok", false).put("message", "当前设备不支持 HCE")
+        val component = ComponentName(activity, NdefHceService::class.java)
+        return try {
+            val ok = if (cleanAids.isEmpty()) {
+                ce.removeAidsForService(component, CardEmulation.CATEGORY_OTHER)
+            } else {
+                // Always keep standard NDEF Type 4 AIDs registered alongside custom AIDs
+                val merged = linkedSetOf("D2760000850101", "D2760000850100")
+                merged.addAll(cleanAids)
+                ce.registerAidsForService(component, CardEmulation.CATEGORY_OTHER, merged.toList())
+            }
+            JSONObject().apply {
+                put("ok", ok)
+                put("count", cleanAids.size)
+                put("message", if (ok) {
+                    if (cleanAids.isEmpty()) "已清除自定义 AID，恢复默认 NDEF" else "已动态注册 ${cleanAids.size} 个自定义 AID"
+                } else "系统拒绝注册部分自定义 AID（可能与系统钱包冲突）")
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("message", "注册自定义 AID 失败：${e.message ?: "权限或格式受限"}")
+        }
+    }
+
+    fun requestQuickTileUpdate() {
+        try {
+            TileService.requestListeningState(
+                activity.applicationContext,
+                ComponentName(activity.applicationContext, NfcQuickTileService::class.java)
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     fun setScanMode(enabled: Boolean) {
         if (enabled) {
             mainHandler.removeCallbacks(releaseShieldRunnable)
@@ -298,6 +466,7 @@ internal class NfcSessionController(
             lastTagUid = ""
             lastTagAtMs = 0L
             cancelWrite()
+            clearProToolInternal()
             nfcMode = if (enabled) MODE_READ else MODE_IDLE
         }
         nfcExecutor.execute {
@@ -324,6 +493,7 @@ internal class NfcSessionController(
             if (!foreground) return false
             lastTagUid = ""
             lastTagAtMs = 0L
+            clearProToolInternal()
             pendingWriteBytes = decoded
             pendingWriteLabel = label
             nfcMode = MODE_WRITE
@@ -353,9 +523,11 @@ internal class NfcSessionController(
         postScanShieldUntil = 0L
         synchronized(this) {
             cancelWrite()
+            clearProToolInternal()
             nfcMode = MODE_IDLE
         }
         store.setActiveHceCard(cardId, ndefBase64, cardName)
+        requestQuickTileUpdate()
         nfcExecutor.execute {
             HceKeepAliveService.sync(activity.applicationContext, store)
             syncNfcRoutingInternal()
@@ -366,6 +538,7 @@ internal class NfcSessionController(
 
     fun stopHceEmulation() {
         store.clearActiveHce()
+        requestQuickTileUpdate()
         nfcExecutor.execute {
             HceKeepAliveService.stop(activity.applicationContext)
             syncNfcRoutingInternal()
@@ -389,7 +562,7 @@ internal class NfcSessionController(
         if (!foreground || activity.isFinishing || activity.isDestroyed || !adapter.isEnabled) return
 
         val desiredKey = when {
-            nfcMode == MODE_READ || nfcMode == MODE_WRITE -> "reader"
+            nfcMode == MODE_READ || nfcMode == MODE_WRITE || nfcMode == MODE_PRO_TOOL -> "reader"
             store.getActiveHceCardId().isNotEmpty() -> "hce"
             else -> "idle"
         }
@@ -398,30 +571,31 @@ internal class NfcSessionController(
         if (!force && desiredKey == currentRoutingKey) return
 
         if (desiredKey == "reader") {
-            disableForegroundDispatchInternal()
-            resetDiscoveryTechSafe()
-            try {
-                cardEmulation?.unsetPreferredService(activity)
-            } catch (e: Exception) {
-                Log.w(TAG, "unsetPreferredService failed", e)
-            }
-            val flags = NfcAdapter.FLAG_READER_NFC_A or
-                NfcAdapter.FLAG_READER_NFC_B or
-                NfcAdapter.FLAG_READER_NFC_F or
-                NfcAdapter.FLAG_READER_NFC_V or
-                NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
-            val extras = Bundle().apply {
-                putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 1500)
-            }
-            try {
-                adapter.enableReaderMode(activity, this, flags, extras)
+            resetDiscoveryTechIfActive()
+            unsetPreferredServiceIfActive()
+            if (!readerModeActive || force) {
+                val flags = NfcAdapter.FLAG_READER_NFC_A or
+                    NfcAdapter.FLAG_READER_NFC_B or
+                    NfcAdapter.FLAG_READER_NFC_F or
+                    NfcAdapter.FLAG_READER_NFC_V or
+                    NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+                val extras = Bundle().apply {
+                    putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 1500)
+                }
+                try {
+                    adapter.enableReaderMode(activity, this, flags, extras)
+                    readerModeActive = true
+                    currentRoutingKey = "reader"
+                } catch (e: Exception) {
+                    Log.w(TAG, "enableReaderMode failed", e)
+                    readerModeActive = false
+                    cancelWrite()
+                    nfcMode = MODE_IDLE
+                    currentRoutingKey = ""
+                    dispatchEvent("onReaderUnavailable", "{}")
+                }
+            } else {
                 currentRoutingKey = "reader"
-            } catch (e: Exception) {
-                Log.w(TAG, "enableReaderMode failed", e)
-                cancelWrite()
-                nfcMode = MODE_IDLE
-                currentRoutingKey = ""
-                dispatchEvent("onReaderUnavailable", "{}")
             }
         } else {
             // Brief post-scan/post-write shield: if transitioning reader -> idle immediately after
@@ -438,19 +612,20 @@ internal class NfcSessionController(
             mainHandler.removeCallbacks(releaseShieldRunnable)
             postScanShieldUntil = 0L
 
-            // Do NOT intercept NFC tags when idle (matches v1.2.3): physical stickers only get
-            // intercepted during explicit Read / Write / Lab sessions.
-            disableReaderModeInternal()
-            disableForegroundDispatchInternal()
+            disableReaderModeIfActive()
 
             if (desiredKey == "hce") {
-                try {
-                    val component = ComponentName(activity, NdefHceService::class.java)
-                    cardEmulation?.setPreferredService(activity, component)
-                } catch (e: Exception) {
-                    Log.w(TAG, "setPreferredService failed", e)
+                if (!preferredServiceActive || force) {
+                    try {
+                        val component = ComponentName(activity, NdefHceService::class.java)
+                        cardEmulation?.setPreferredService(activity, component)
+                        preferredServiceActive = true
+                    } catch (e: Exception) {
+                        Log.w(TAG, "setPreferredService failed", e)
+                        preferredServiceActive = false
+                    }
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && (!listenOnlyActive || force)) {
                     try {
                         adapter.setDiscoveryTechnology(
                             activity,
@@ -465,12 +640,9 @@ internal class NfcSessionController(
                 }
                 currentRoutingKey = "hce"
             } else {
-                resetDiscoveryTechSafe()
-                try {
-                    cardEmulation?.unsetPreferredService(activity)
-                } catch (e: Exception) {
-                    Log.w(TAG, "unsetPreferredService failed", e)
-                }
+                // Idle: tear down only previously enabled modes; if already clean, issues ZERO NFC IPC.
+                resetDiscoveryTechIfActive()
+                unsetPreferredServiceIfActive()
                 currentRoutingKey = "idle"
             }
         }
@@ -491,11 +663,14 @@ internal class NfcSessionController(
             put("androidSdk", Build.VERSION.SDK_INT)
             put("listenOnly", listenOnlyActive)
             put("backgroundEmulation", store.isBackgroundEmulationEnabled())
+            put("proToolMode", proToolMode)
+            put("quickTileCardId", store.getQuickTileCardId())
         }
         dispatchEvent("onHardwareStatus", status.toString())
     }
 
-    private fun resetDiscoveryTechSafe() {
+    private fun resetDiscoveryTechIfActive() {
+        if (!listenOnlyActive) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             try {
                 nfcAdapter?.resetDiscoveryTechnology(activity)
@@ -506,29 +681,24 @@ internal class NfcSessionController(
         listenOnlyActive = false
     }
 
-    private fun enableForegroundDispatchInternal() {
-        val adapter = nfcAdapter ?: return
+    private fun unsetPreferredServiceIfActive() {
+        if (!preferredServiceActive) return
         try {
-            adapter.enableForegroundDispatch(activity, foregroundPendingIntent, null, null)
+            cardEmulation?.unsetPreferredService(activity)
         } catch (e: Exception) {
-            Log.w(TAG, "enableForegroundDispatch failed", e)
+            Log.w(TAG, "unsetPreferredService failed", e)
         }
+        preferredServiceActive = false
     }
 
-    private fun disableForegroundDispatchInternal() {
-        try {
-            nfcAdapter?.disableForegroundDispatch(activity)
-        } catch (e: Exception) {
-            Log.w(TAG, "disableForegroundDispatch failed", e)
-        }
-    }
-
-    private fun disableReaderModeInternal() {
+    private fun disableReaderModeIfActive() {
+        if (!readerModeActive) return
         try {
             nfcAdapter?.disableReaderMode(activity)
         } catch (e: Exception) {
             Log.w(TAG, "disableReaderMode failed", e)
         }
+        readerModeActive = false
     }
 
     companion object {
@@ -536,6 +706,7 @@ internal class NfcSessionController(
         private const val MODE_IDLE = "idle"
         private const val MODE_READ = "read"
         private const val MODE_WRITE = "write"
+        private const val MODE_PRO_TOOL = "pro"
         private const val READ_DEBOUNCE_MS = 1800L
         private const val WRITE_DEBOUNCE_MS = 2400L
         private const val POST_SCAN_SHIELD_MS = 1800L

@@ -125,6 +125,10 @@
                 <span id="scan-content">—</span>
               </div>
               <div id="scan-diag" class="scan-diag" hidden></div>
+              <div id="scan-asset-bar" class="scan-asset-bar" hidden>
+                <span id="scan-asset-text"></span>
+                <button id="scan-asset-sync" type="button" class="mini-action accent-action" hidden>一键同步</button>
+              </div>
               <button id="scan-direct-write" type="button" class="btn-soft compact-action preview-write-btn" hidden>直接写入到其他实体贴纸 →</button>
             </div>
             <button type="button" class="vault-link" id="read-history"><span>读取历史</span><span id="history-count"></span></button>
@@ -399,6 +403,11 @@
         <button id="edit-save" type="submit" class="btn-primary">保存修改</button>
         <button id="edit-write-tag" type="button" class="btn-soft" hidden>写入到实体 NFC 贴纸</button>
         <button id="edit-sim-uid" type="button" class="btn-ghost" hidden>Root 模拟此卡号</button>
+        <div class="edit-quick-row">
+          <button id="edit-pin-shortcut" type="button" class="btn-ghost compact-action">添加到桌面</button>
+          <button id="edit-set-tile" type="button" class="btn-ghost compact-action">设为磁贴卡</button>
+          <button id="edit-toggle-pin" type="button" class="btn-ghost compact-action">置顶卡片</button>
+        </div>
         <button id="edit-copy" type="button" class="btn-ghost">复制信息</button>
       </div>
     </form>
@@ -518,7 +527,7 @@
   </button>
   <div class="about-row about-row-static">
     <span class="about-ver-label">当前版本</span>
-    <span class="about-ver-value" id="about-version">v2.3.3</span>
+    <span class="about-ver-value" id="about-version">v3.0.0</span>
   </div>
 </div></div>
     <section class="detail" id="detail-4" hidden>
@@ -574,6 +583,17 @@
             <button type="button" class="seg-choice density-btn" data-density="compact" aria-pressed="false">紧凑</button>
             <button type="button" class="seg-choice density-btn" data-density="normal" aria-pressed="true">标准</button>
             <button type="button" class="seg-choice density-btn" data-density="relaxed" aria-pressed="false">舒展</button>
+          </div>
+        </div>
+
+        <div class="setting-row-stack">
+          <div class="setting-label-row">
+            <span>卡包排序方式</span>
+          </div>
+          <div class="seg-control" role="radiogroup" aria-label="卡包排序方式">
+            <button type="button" class="seg-choice sort-btn" data-sort="manual" aria-pressed="true">自定义</button>
+            <button type="button" class="seg-choice sort-btn" data-sort="frequent" aria-pressed="false">最常使用</button>
+            <button type="button" class="seg-choice sort-btn" data-sort="recent" aria-pressed="false">最近使用</button>
           </div>
         </div>
 
@@ -653,113 +673,378 @@
 </section>
 
     <section class="detail" id="detail-5" hidden>
-      <p class="group-caption">贴纸工具箱</p>
+      <div class="seg-control lab-subtabs" id="lab-subtabs" role="tablist" aria-label="NFC 工具分类">
+        <button type="button" class="seg-choice is-active" data-lab-tab="tag" aria-pressed="true">贴纸工具</button>
+        <button type="button" class="seg-choice" data-lab-tab="hw" aria-pressed="false">高级读写</button>
+        <button type="button" class="seg-choice" data-lab-tab="auto" aria-pressed="false">编排自动化</button>
+        <button type="button" class="seg-choice" data-lab-tab="hce" aria-pressed="false">HCE 调试</button>
+      </div>
 
-      <div class="settings-card lab-card">
-        <div class="lab-head">
-          <div>
-            <strong>贴纸体检</strong>
-            <p class="micro-note">识别芯片型号、剩余容量、可写与锁定状态</p>
+      <!-- Sub-Pane 1: 贴纸工具（体检 + NTAG密码保护 + 克隆 + 锁定 + 实体贴纸资产追踪） -->
+      <div class="lab-subpane" data-lab-pane="tag">
+        <p class="group-caption">贴纸检测与安全保护</p>
+
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>贴纸体检</strong>
+              <p class="micro-note">识别芯片型号、剩余容量、硬件扫描计数、资产关联与锁定状态</p>
+            </div>
+            <button type="button" class="mini-action accent-action" id="lab-inspect-btn">开始体检</button>
           </div>
-          <button type="button" class="mini-action accent-action" id="lab-inspect-btn">开始体检</button>
+          <p class="micro-note lab-status" id="lab-inspect-status" hidden></p>
+          <div id="lab-inspect-result" class="inspect-panel" hidden>
+            <div class="inspect-top">
+              <strong id="insp-chip">—</strong>
+              <div class="lab-badges" id="insp-badges"></div>
+            </div>
+            <div class="cap-wrap" id="insp-cap-wrap">
+              <div class="cap-head"><span>容量占用</span><span id="insp-cap-text">0 / 0 B</span></div>
+              <div class="cap-bar"><div class="cap-fill" id="insp-cap-fill" style="width:0%"></div></div>
+            </div>
+            <div class="inspect-grid">
+              <div><span>UID</span><code id="insp-uid">—</code></div>
+              <div><span>ATQA / SAK</span><code id="insp-atqa">—</code></div>
+              <div><span>协议类型</span><span id="insp-type">—</span></div>
+              <div><span>记录数 / 计数</span><span id="insp-records">0</span></div>
+              <div class="inspect-wide"><span>当前内容</span><span id="insp-summary">—</span></div>
+            </div>
+          </div>
         </div>
-        <p class="micro-note lab-status" id="lab-inspect-status" hidden></p>
-        <div id="lab-inspect-result" class="inspect-panel" hidden>
-          <div class="inspect-top">
-            <strong id="insp-chip">—</strong>
-            <div class="lab-badges" id="insp-badges"></div>
+
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>NTAG21x 可逆密码保护（PWD_AUTH）</strong>
+              <p class="micro-note">为 NTAG213/215/216 设置 32-bit 硬件防篡改密码，随时可凭密码解除</p>
+            </div>
           </div>
-          <div class="cap-wrap" id="insp-cap-wrap">
-            <div class="cap-head"><span>容量占用</span><span id="insp-cap-text">0 / 0 B</span></div>
-            <div class="cap-bar"><div class="cap-fill" id="insp-cap-fill" style="width:0%"></div></div>
+          <div class="lab-fields">
+            <label class="field"><span>新密码（8 位十六进制）</span><input id="ntag-pwd-new" type="text" maxlength="11" placeholder="如：1234ABCD" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>当前密码（验证 / 改密 / 解除时填写）</span><input id="ntag-pwd-cur" type="text" maxlength="11" placeholder="无密码保护可留空" spellcheck="false" autocomplete="off"></label>
           </div>
-          <div class="inspect-grid">
-            <div><span>UID</span><code id="insp-uid">—</code></div>
-            <div><span>ATQA / SAK</span><code id="insp-atqa">—</code></div>
-            <div><span>协议类型</span><span id="insp-type">—</span></div>
-            <div><span>记录数</span><span id="insp-records">0</span></div>
-            <div class="inspect-wide"><span>当前内容</span><span id="insp-summary">—</span></div>
+          <label class="switch-row compact-switch">
+            <div>
+              <span>同时锁定读取（读写双保护）</span>
+              <p class="micro-note">关闭时仅防止篡改写入，他人仍可正常碰一碰读取</p>
+            </div>
+            <input id="ntag-pwd-protect-read" type="checkbox">
+          </label>
+          <div class="lab-btn-row-3">
+            <button type="button" class="btn-primary compact-action" id="ntag-pwd-set-btn">设置保护</button>
+            <button type="button" class="btn-soft compact-action" id="ntag-pwd-verify-btn">验证密码</button>
+            <button type="button" class="btn-ghost compact-action" id="ntag-pwd-clear-btn">解除保护</button>
+          </div>
+          <p class="micro-note lab-status" id="ntag-pwd-status" hidden></p>
+        </div>
+
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>一碰克隆贴纸（NDEF）</strong>
+              <p class="micro-note">原样复制贴纸 NDEF 数据，支持连续写入多张目标贴纸</p>
+            </div>
+          </div>
+          <div class="lab-btn-row">
+            <button type="button" class="btn-soft" id="lab-clone-read">1. 读取源贴纸</button>
+            <button type="button" class="btn-primary" id="lab-clone-write" disabled>2. 写入目标贴纸</button>
+          </div>
+          <p class="micro-note lab-status" id="lab-clone-status">先点击「1. 读取源贴纸」并贴近原贴纸</p>
+        </div>
+
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong class="danger-text">永久只读锁定</strong>
+              <p class="micro-note">物理不可逆，锁死后贴纸永久无法再改写或清空</p>
+            </div>
+            <button type="button" class="mini-action danger-mini" id="lab-lock-btn">锁定贴纸</button>
+          </div>
+          <p class="micro-note lab-status" id="lab-lock-status" hidden></p>
+        </div>
+
+        <p class="group-caption">实体贴纸资产追踪</p>
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>已写贴纸与同步状态</strong>
+              <p class="micro-note">修改卡包卡片内容后，对应贴纸自动标为「待同步」，贴近一键覆盖更新</p>
+            </div>
+          </div>
+          <div id="sticker-assets-list" class="asset-list"></div>
+        </div>
+      </div>
+
+      <!-- Sub-Pane 2: 高级读写（M1 扇区 & CUID + 交通卡/银行卡 + NTAG 底层页编辑 + Raw APDU） -->
+      <div class="lab-subpane" data-lab-pane="hw" hidden>
+        <p class="group-caption">MIFARE Classic (M1) &amp; CUID 写卡</p>
+
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>M1 扇区读写 &amp; CUID 写卡（免 Root）</strong>
+              <p class="micro-note">内置 24 组默认密钥字典，支持 .mfd 导入导出与 CUID/FUID 0 块改号</p>
+            </div>
+            <button type="button" class="mini-action accent-action" id="m1-read-btn">读取 M1 扇区</button>
+          </div>
+          <div class="lab-fields">
+            <label class="field"><span>补充自定义密钥（可选，每行 12 位十六进制）</span><textarea id="m1-extra-keys" rows="2" placeholder="默认已内置 FFFFFFFFFFFF / A0A1A2A3A4A5 / D3F7D3F7D3F7 等 24 组" spellcheck="false"></textarea></label>
+            <div class="inline-field-btn">
+              <input id="m1-cuid-input" type="text" placeholder="CUID 新卡号（4字节如 A1:B2:C3:D4）" spellcheck="false">
+              <button type="button" class="btn-soft compact-action" id="m1-cuid-btn">写入 CUID 0块</button>
+            </div>
+          </div>
+          <label class="switch-row compact-switch">
+            <div>
+              <span>整卡回写时同时写入 0 块（仅 CUID/FUID 卡）</span>
+              <p class="micro-note">普通 M1 卡请关闭，避免 0 块报错</p>
+            </div>
+            <input id="m1-write-b0" type="checkbox">
+          </label>
+          <div class="lab-btn-row-3">
+            <button type="button" class="btn-ghost compact-action" id="m1-import-mfd">导入 .mfd</button>
+            <button type="button" class="btn-ghost compact-action" id="m1-export-mfd" disabled>导出 .mfd</button>
+            <button type="button" class="btn-primary compact-action" id="m1-write-dump-btn" disabled>回写整卡</button>
+          </div>
+          <p class="micro-note lab-status" id="m1-status" hidden></p>
+          <div id="m1-dump-wrap" hidden>
+            <pre id="m1-dump-view" class="log-box hex-dump-box"></pre>
+          </div>
+        </div>
+
+        <p class="group-caption">交通卡 / 银行卡（ISO-DEP）</p>
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>查余额与刷卡流水</strong>
+              <p class="micro-note">支持全国交通联合、北京/深圳/岭南/武汉通及银联/Visa/Mastercard</p>
+            </div>
+            <button type="button" class="mini-action accent-action" id="transit-read-btn">贴卡查余额/流水</button>
+          </div>
+          <p class="micro-note lab-status" id="transit-status" hidden></p>
+          <div id="transit-result" class="inspect-panel" hidden>
+            <div class="transit-hero">
+              <div>
+                <strong id="transit-name">—</strong>
+                <p class="micro-note" id="transit-no">—</p>
+              </div>
+              <div class="transit-bal" id="transit-balance">—</div>
+            </div>
+            <div class="inspect-grid">
+              <div><span>UID</span><code id="transit-uid">—</code></div>
+              <div><span>有效期</span><span id="transit-exp">—</span></div>
+            </div>
+            <div id="transit-logs" class="transit-logs"></div>
+          </div>
+        </div>
+
+        <p class="group-caption">NTAG 底层内存页编辑器</p>
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>Pages 0–N 十六进制检视与单页写</strong>
+              <p class="micro-note">查看 UID、CC、用户数据与硬件扫描计数器，点击任意用户页即可填入编辑</p>
+            </div>
+            <button type="button" class="mini-action accent-action" id="ntag-dump-btn">读取全部页</button>
+          </div>
+          <div class="lab-fields">
+            <input id="ntag-page-pwd" type="text" maxlength="11" placeholder="若贴纸已设密码，在此填 8 位十六进制密码" spellcheck="false">
+            <div class="inline-field-btn">
+              <input id="ntag-write-page-num" type="number" min="4" max="225" placeholder="页号(≥4)" class="narrow-input">
+              <input id="ntag-write-page-hex" type="text" maxlength="11" placeholder="4 字节 Hex（如 00 00 00 00）" spellcheck="false">
+              <button type="button" class="btn-soft compact-action" id="ntag-write-page-btn">写入该页</button>
+            </div>
+          </div>
+          <p class="micro-note lab-status" id="ntag-page-status" hidden></p>
+          <div id="ntag-pages-wrap" hidden>
+            <p id="ntag-pages-meta" class="micro-note"></p>
+            <div id="ntag-pages-list" class="hex-pages-list"></div>
+          </div>
+        </div>
+
+        <p class="group-caption">Raw APDU / NfcA 调试台</p>
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>底层报文收发终端</strong>
+              <p class="micro-note">逐条发送十六进制指令，统计状态字 SW 与毫秒级耗时</p>
+            </div>
+            <button type="button" class="mini-action accent-action" id="apdu-run-btn">贴卡执行脚本</button>
+          </div>
+          <div class="uri-presets" id="apdu-presets">
+            <button type="button" class="uri-chip" data-apdu-preset="tunion">交通联合余额</button>
+            <button type="button" class="uri-chip" data-apdu-preset="ndef">NDEF 握手</button>
+            <button type="button" class="uri-chip" data-apdu-preset="pse">银行卡 PPSE</button>
+            <button type="button" class="uri-chip" data-apdu-preset="ntag_ver">NTAG 版本/计数</button>
+          </div>
+          <div class="lab-fields">
+            <select id="apdu-proto">
+              <option value="isodep">ISO-DEP (ISO 14443-4 APDU)</option>
+              <option value="nfca">NfcA (ISO 14443-3A 底层帧)</option>
+            </select>
+            <textarea id="apdu-script" rows="4" placeholder="每行一条十六进制指令（支持 # 注释）&#10;例如：00 A4 04 00 07 D2 76 00 00 85 01 01 00" spellcheck="false"></textarea>
+          </div>
+          <p class="micro-note lab-status" id="apdu-status" hidden></p>
+          <pre id="apdu-output" class="log-box hex-dump-box" hidden></pre>
+        </div>
+      </div>
+
+      <!-- Sub-Pane 3: 编排与自动化（多记录 NDEF + AAR + 蓝牙 OOB + 废卡 UID 自动化 + 名片/Wi-Fi + 音乐模板） -->
+      <div class="lab-subpane" data-lab-pane="auto" hidden>
+        <p class="group-caption">多记录复合 NDEF &amp; AAR 强绑定</p>
+
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>多记录复合卡编排器</strong>
+              <p class="micro-note">自由组合网址、文本、Wi-Fi、蓝牙一碰配对、电话/短信/坐标，并可附加 AAR 强制直达指定 App</p>
+            </div>
+            <button type="button" class="mini-action" id="multi-rec-add">+ 记录</button>
+          </div>
+          <div class="lab-fields">
+            <input id="multi-card-name" type="text" maxlength="32" placeholder="卡片名称（如：书桌蓝牙音箱 + 歌单）">
+            <div id="multi-rec-list" class="multi-rec-list"></div>
+            <label class="field"><span>AAR 强绑定包名（可选）</span><input id="multi-aar-pkg" type="text" placeholder="如：com.eg.android.AlipayGphone / com.netease.cloudmusic" spellcheck="false" autocomplete="off"></label>
+          </div>
+          <div class="lab-btn-row">
+            <button type="button" class="btn-primary" id="multi-write-btn">创建并写入贴纸</button>
+            <button type="button" class="btn-soft" id="multi-save-btn">存入卡包</button>
+          </div>
+        </div>
+
+        <p class="group-caption">废卡变「快捷触发贴纸」</p>
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>UID 迷你本机自动化</strong>
+              <p class="micro-note">无需写卡！按物理 UID 把废旧公交卡/门禁卡绑定为本机快捷动作</p>
+            </div>
+            <button type="button" class="mini-action accent-action" id="uid-auto-listen-btn">开启 UID 自动化监听</button>
+          </div>
+          <div class="lab-fields">
+            <input id="uid-auto-uid" type="text" placeholder="实体卡 UID（开启监听后贴未绑定卡会自动填入）" spellcheck="false">
+            <input id="uid-auto-label" type="text" placeholder="规则名称（如：床头废门禁卡）">
+            <select id="uid-auto-type">
+              <option value="card">执行卡包卡片「本机触发」</option>
+              <option value="url">打开链接 / 应用深链</option>
+              <option value="copy">自动复制指定文本</option>
+            </select>
+            <div id="uid-auto-card-wrap">
+              <select id="uid-auto-card"></select>
+            </div>
+            <div id="uid-auto-value-wrap" hidden>
+              <input id="uid-auto-value" type="text" placeholder="输入 https:// / 深链 或要复制的文本">
+            </div>
+            <button type="button" class="btn-soft compact-action" id="uid-auto-add-btn">保存 UID 绑定规则</button>
+          </div>
+          <p class="micro-note lab-status" id="uid-auto-status" hidden></p>
+          <div id="uid-auto-list" class="asset-list"></div>
+        </div>
+
+        <p class="group-caption">碰一碰实验室</p>
+
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>手机变身电子名片 / 访客 Wi-Fi</strong>
+              <p class="micro-note">免贴纸反向 HCE 模拟，对方贴手机背面即触发</p>
+            </div>
+          </div>
+          <div class="seg-control" id="lab-hce-seg" role="tablist">
+            <button type="button" class="seg-choice is-active" data-lab-hce="vcard" aria-pressed="true">电子名片</button>
+            <button type="button" class="seg-choice" data-lab-hce="wifi" aria-pressed="false">访客 Wi-Fi</button>
+          </div>
+          <div id="lab-vcard-fields" class="lab-fields">
+            <label class="field"><span>姓名 / 昵称</span><input id="lab-vc-name" type="text" placeholder="如：张三"></label>
+            <label class="field"><span>手机号</span><input id="lab-vc-phone" type="tel" placeholder="可选"></label>
+            <label class="field"><span>邮箱</span><input id="lab-vc-email" type="email" placeholder="可选"></label>
+            <label class="field"><span>个人主页 / 链接</span><input id="lab-vc-url" type="url" placeholder="https://（可选）"></label>
+          </div>
+          <div id="lab-wifi-fields" class="lab-fields" hidden>
+            <label class="field"><span>Wi-Fi 名称 (SSID)</span><input id="lab-wf-ssid" type="text" placeholder="如：Home_5G"></label>
+            <label class="field"><span>Wi-Fi 密码</span><input id="lab-wf-pass" type="text" placeholder="开放网络可留空"></label>
+          </div>
+          <div class="lab-btn-row">
+            <button type="button" class="btn-primary" id="lab-hce-start">开启 HCE 模拟</button>
+            <button type="button" class="btn-soft" id="lab-hce-save">存入卡包</button>
+          </div>
+          <p class="micro-note lab-status" id="lab-hce-status">安卓原生支持 vCard / Wi-Fi 弹窗；iPhone 后台碰一碰仅自动弹网址</p>
+        </div>
+
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>音乐唱片 / 快捷链接贴纸</strong>
+              <p class="micro-note">选平台模板粘贴分享链接，一碰直接开播或跳转</p>
+            </div>
+          </div>
+          <div class="uri-presets" id="lab-tpl-chips">
+            <button type="button" class="uri-chip is-active" data-tpl="netease">网易云</button>
+            <button type="button" class="uri-chip" data-tpl="qqmusic">QQ 音乐</button>
+            <button type="button" class="uri-chip" data-tpl="apple">Apple Music</button>
+            <button type="button" class="uri-chip" data-tpl="spotify">Spotify</button>
+            <button type="button" class="uri-chip" data-tpl="bilibili">B 站</button>
+            <button type="button" class="uri-chip" data-tpl="home">个人主页</button>
+          </div>
+          <div class="lab-fields">
+            <label class="field"><span>卡片名称</span><input id="lab-tpl-name" type="text" placeholder="如：晚安歌单"></label>
+            <label class="field"><span>分享链接</span><input id="lab-tpl-url" type="url" placeholder="粘贴网易云歌单/单曲分享链接"></label>
+          </div>
+          <div class="lab-btn-row">
+            <button type="button" class="btn-primary" id="lab-tpl-write">去写入贴纸</button>
+            <button type="button" class="btn-soft" id="lab-tpl-save">存入卡包</button>
           </div>
         </div>
       </div>
 
-      <div class="settings-card lab-card">
-        <div class="lab-head">
-          <div>
-            <strong>一碰克隆贴纸（NDEF）</strong>
-            <p class="micro-note">原样复制贴纸 NDEF 数据，不含硬件门禁 UID</p>
-          </div>
-        </div>
-        <div class="lab-btn-row">
-          <button type="button" class="btn-soft" id="lab-clone-read">1. 读取源贴纸</button>
-          <button type="button" class="btn-primary" id="lab-clone-write" disabled>2. 写入目标贴纸</button>
-        </div>
-        <p class="micro-note lab-status" id="lab-clone-status">先点击「1. 读取源贴纸」并贴近原贴纸</p>
-      </div>
+      <!-- Sub-Pane 4: HCE 深度调试（实时 APDU 抓包 + 自定义应答规则 + 动态注册自定义 AID） -->
+      <div class="lab-subpane" data-lab-pane="hce" hidden>
+        <p class="group-caption">HCE 实时 APDU 抓包</p>
 
-      <div class="settings-card lab-card">
-        <div class="lab-head">
-          <div>
-            <strong class="danger-text">永久只读锁定</strong>
-            <p class="micro-note">物理不可逆，锁死后贴纸永久无法再改写或清空</p>
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>HCE 握手报文日志</strong>
+              <p class="micro-note">实时捕获读卡器发来的 SELECT / READ BINARY 十六进制指令流与耗时</p>
+            </div>
+            <div class="asset-actions">
+              <button type="button" class="mini-action" id="hce-sniffer-copy">复制</button>
+              <button type="button" class="mini-action" id="hce-sniffer-clear">清空</button>
+            </div>
           </div>
-          <button type="button" class="mini-action danger-mini" id="lab-lock-btn">锁定贴纸</button>
+          <pre id="hce-sniffer-log" class="log-box hex-dump-box">暂无 APDU 通信记录</pre>
         </div>
-        <p class="micro-note lab-status" id="lab-lock-status" hidden></p>
-      </div>
 
-      <p class="group-caption">碰一碰实验室</p>
-
-      <div class="settings-card lab-card">
-        <div class="lab-head">
-          <div>
-            <strong>手机变身电子名片 / 访客 Wi-Fi</strong>
-            <p class="micro-note">免贴纸反向 HCE 模拟，对方贴手机背面即触发</p>
+        <p class="group-caption">自定义 APDU 应答 &amp; AID</p>
+        <div class="settings-card lab-card">
+          <label class="switch-row compact-switch">
+            <div>
+              <span>启用自定义 APDU 应答规则</span>
+              <p class="micro-note">匹配到十六进制前缀时优先返回自定义报文（适合非标读卡器联调）</p>
+            </div>
+            <input id="hce-custom-apdu-toggle" type="checkbox">
+          </label>
+          <div class="lab-fields">
+            <input id="hce-rule-label" type="text" placeholder="规则备注（如：测试门禁握手）">
+            <input id="hce-rule-match" type="text" placeholder="匹配 RX 前缀 Hex（如 00A4040007F0010203040506）" spellcheck="false">
+            <input id="hce-rule-resp" type="text" placeholder="返回 TX 报文 Hex（须含SW，如 4F4B9000）" spellcheck="false">
+            <button type="button" class="btn-soft compact-action" id="hce-rule-add">添加应答规则</button>
           </div>
+          <div id="hce-rule-list" class="asset-list"></div>
         </div>
-        <div class="seg-control" id="lab-hce-seg" role="tablist">
-          <button type="button" class="seg-choice is-active" data-lab-hce="vcard" aria-pressed="true">电子名片</button>
-          <button type="button" class="seg-choice" data-lab-hce="wifi" aria-pressed="false">访客 Wi-Fi</button>
-        </div>
-        <div id="lab-vcard-fields" class="lab-fields">
-          <label class="field"><span>姓名 / 昵称</span><input id="lab-vc-name" type="text" placeholder="如：张三"></label>
-          <label class="field"><span>手机号</span><input id="lab-vc-phone" type="tel" placeholder="可选"></label>
-          <label class="field"><span>邮箱</span><input id="lab-vc-email" type="email" placeholder="可选"></label>
-          <label class="field"><span>个人主页 / 链接</span><input id="lab-vc-url" type="url" placeholder="https://（可选）"></label>
-        </div>
-        <div id="lab-wifi-fields" class="lab-fields" hidden>
-          <label class="field"><span>Wi-Fi 名称 (SSID)</span><input id="lab-wf-ssid" type="text" placeholder="如：Home_5G"></label>
-          <label class="field"><span>Wi-Fi 密码</span><input id="lab-wf-pass" type="text" placeholder="开放网络可留空"></label>
-        </div>
-        <div class="lab-btn-row">
-          <button type="button" class="btn-primary" id="lab-hce-start">开启 HCE 模拟</button>
-          <button type="button" class="btn-soft" id="lab-hce-save">存入卡包</button>
-        </div>
-        <p class="micro-note lab-status" id="lab-hce-status">安卓原生支持 vCard / Wi-Fi 弹窗；iPhone 后台碰一碰仅自动弹网址</p>
-      </div>
 
-      <div class="settings-card lab-card">
-        <div class="lab-head">
-          <div>
-            <strong>音乐唱片 / 快捷链接贴纸</strong>
-            <p class="micro-note">选平台模板粘贴分享链接，一碰直接开播或跳转</p>
+        <div class="settings-card lab-card">
+          <div class="lab-head">
+            <div>
+              <strong>动态注册自定义 HCE AID</strong>
+              <p class="micro-note">在系统 OTHER 分类下附加自定义 AID（自动保留默认 NDEF AID，每行一个 5–16 字节 Hex）</p>
+            </div>
           </div>
-        </div>
-        <div class="uri-presets" id="lab-tpl-chips">
-          <button type="button" class="uri-chip is-active" data-tpl="netease">网易云</button>
-          <button type="button" class="uri-chip" data-tpl="qqmusic">QQ 音乐</button>
-          <button type="button" class="uri-chip" data-tpl="apple">Apple Music</button>
-          <button type="button" class="uri-chip" data-tpl="spotify">Spotify</button>
-          <button type="button" class="uri-chip" data-tpl="bilibili">B 站</button>
-          <button type="button" class="uri-chip" data-tpl="home">个人主页</button>
-        </div>
-        <div class="lab-fields">
-          <label class="field"><span>卡片名称</span><input id="lab-tpl-name" type="text" placeholder="如：晚安歌单"></label>
-          <label class="field"><span>分享链接</span><input id="lab-tpl-url" type="url" placeholder="粘贴网易云歌单/单曲分享链接"></label>
-        </div>
-        <div class="lab-btn-row">
-          <button type="button" class="btn-primary" id="lab-tpl-write">去写入贴纸</button>
-          <button type="button" class="btn-soft" id="lab-tpl-save">存入卡包</button>
+          <div class="lab-fields">
+            <textarea id="hce-custom-aids-input" rows="3" placeholder="例如：&#10;F0010203040506&#10;A0000002471001" spellcheck="false"></textarea>
+            <button type="button" class="btn-primary compact-action" id="hce-aid-apply">应用自定义 AID</button>
+          </div>
+          <p class="micro-note lab-status" id="hce-aid-status" hidden></p>
         </div>
       </div>
     </section>
@@ -812,6 +1097,32 @@
           </div>
           <input id="sync-sak" type="checkbox">
         </label>
+
+        <label class="switch-row setting-switch">
+          <div>
+            <span>全量射频参数模拟（ATQA + SAK + ATS）</span>
+            <p class="micro-note">连同卡片 ATQA 与 ATS 历史字节一起挂载</p>
+          </div>
+          <input id="sync-full-rf" type="checkbox">
+        </label>
+
+        <div class="field-group root-rf-box">
+          <label>门禁射频参数预设 / 手动覆盖</label>
+          <div class="uri-presets" id="root-rf-presets">
+            <button type="button" class="uri-chip" data-rf-preset="m1_1k">M1 1K</button>
+            <button type="button" class="uri-chip" data-rf-preset="m1_4k">M1 4K</button>
+            <button type="button" class="uri-chip" data-rf-preset="ntag215">NTAG215</button>
+            <button type="button" class="uri-chip" data-rf-preset="desfire">DESFire</button>
+            <button type="button" class="uri-chip" data-rf-preset="cpu">CPU 卡</button>
+          </div>
+          <div class="rf-inputs-grid">
+            <input id="root-rf-uid" type="text" placeholder="UID (如 04:A1:B2:C3)" spellcheck="false" autocomplete="off">
+            <input id="root-rf-atqa" type="text" placeholder="ATQA (如 0004)" maxlength="6" spellcheck="false">
+            <input id="root-rf-sak" type="text" placeholder="SAK (如 08)" maxlength="4" spellcheck="false">
+            <input id="root-rf-ats" type="text" placeholder="ATS 历史字节 (可选 Hex)" spellcheck="false">
+          </div>
+          <button id="root-rf-apply-btn" type="button" class="btn-soft compact-action">应用自定义全量 RF</button>
+        </div>
 
         <div class="root-actions root-actions-row">
           <button id="restore-uid" type="button" class="btn-ghost">还原系统默认 UID</button>
@@ -875,6 +1186,14 @@
     <button type="button" class="card-menu-item" id="cmenu-bg" role="menuitem" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
       <span>自定义背景</span>
+    </button>
+    <button type="button" class="card-menu-item" id="cmenu-pin" role="menuitem">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+      <span id="cmenu-pin-label">置顶卡片</span>
+    </button>
+    <button type="button" class="card-menu-item" id="cmenu-shortcut" role="menuitem">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg>
+      <span>添加到桌面</span>
     </button>
     <button type="button" class="card-menu-item" id="cmenu-share" role="menuitem">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>

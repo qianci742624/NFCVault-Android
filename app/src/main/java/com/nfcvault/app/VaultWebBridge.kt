@@ -176,6 +176,17 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
+    fun encodeMultiNdef(recordsJson: String, aarPackage: String): String {
+        return try {
+            val bytes = NdefCodec.buildMultiRecordMessage(recordsJson, aarPackage)
+            if (bytes.isEmpty()) "" else Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (e: Exception) {
+            Log.w(TAG, "encodeMultiNdef failed", e)
+            ""
+        }
+    }
+
+    @JavascriptInterface
     fun extractWifiPass(base64: String): String {
         return try {
             val decoded = Base64.decode(base64, Base64.DEFAULT)
@@ -237,6 +248,21 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
+    fun applyRootUidFullAsync(cardId: String, uid: String, sak: String, atqa: String, ats: String) {
+        bgExecutor.execute {
+            val result = rootEngine.applyStaticUid(cardId, uid, sak, atqa, ats)
+            if (result.optBoolean("ok")) activity.hapticTickAsync(false)
+            nfcController.pushHardwareStatus()
+            activity.dispatchEvent("onRootAction", result.toString())
+        }
+    }
+
+    @JavascriptInterface
+    fun setSyncFullRf(enabled: Boolean) {
+        store.setSyncFullRfEnabled(enabled)
+    }
+
+    @JavascriptInterface
     fun restoreRootUidAsync() {
         bgExecutor.execute {
             val result = rootEngine.restoreDefaultUid()
@@ -260,9 +286,9 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun getAppVersion(): String = try {
         val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
-        info.versionName ?: "2.3.3"
+        info.versionName ?: "3.0.0"
     } catch (_: Exception) {
-        "2.3.3"
+        "3.0.0"
     }
 
     @JavascriptInterface
@@ -424,6 +450,75 @@ internal class VaultWebBridge(
                 )
             }
         }
+    }
+
+    // --- v3.0.0 Pro Tools, Quick Tile, Desktop Shortcuts, M1 Dump SAF & HCE Sniffer ---
+
+    @JavascriptInterface
+    fun startProTool(toolName: String, paramsJson: String): Boolean {
+        return nfcController.startProToolMode(toolName, paramsJson)
+    }
+
+    @JavascriptInterface
+    fun stopProTool() {
+        nfcController.stopProToolMode()
+    }
+
+    @JavascriptInterface
+    fun pinCardShortcut(cardId: String, cardName: String, mode: String): Boolean {
+        return activity.pinCardShortcut(cardId, cardName, mode)
+    }
+
+    @JavascriptInterface
+    fun getQuickTileCardId(): String = store.getQuickTileCardId()
+
+    @JavascriptInterface
+    fun setQuickTileCardId(cardId: String) {
+        store.setQuickTileCardId(cardId)
+        nfcController.requestQuickTileUpdate()
+        nfcController.pushHardwareStatus()
+    }
+
+    @JavascriptInterface
+    fun exportMfdDump(dumpBase64: String, fileName: String) {
+        activity.launchMfdExport(dumpBase64, fileName)
+    }
+
+    @JavascriptInterface
+    fun importMfdDump() {
+        activity.launchMfdImport()
+    }
+
+    @JavascriptInterface
+    fun getHceApduLogs(): String = NdefHceService.getCapturedLogsJson()
+
+    @JavascriptInterface
+    fun clearHceApduLogs() {
+        NdefHceService.clearCapturedLogs()
+    }
+
+    @JavascriptInterface
+    fun isCustomApduEnabled(): Boolean = store.isCustomApduEnabled()
+
+    @JavascriptInterface
+    fun setCustomApduEnabled(enabled: Boolean) {
+        store.setCustomApduEnabled(enabled)
+    }
+
+    @JavascriptInterface
+    fun getCustomApduRules(): String = store.getCustomApduRulesJson()
+
+    @JavascriptInterface
+    fun saveCustomApduRules(rulesJson: String) {
+        store.setCustomApduRulesJson(rulesJson)
+    }
+
+    @JavascriptInterface
+    fun getCustomHceAids(): String = store.getCustomHceAidsJson()
+
+    @JavascriptInterface
+    fun setCustomHceAids(aidsJson: String): String {
+        return nfcController.applyCustomHceAids(aidsJson).toString()
     }
 
     companion object {

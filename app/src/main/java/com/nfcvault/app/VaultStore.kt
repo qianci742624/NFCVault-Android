@@ -117,6 +117,31 @@ class VaultStore(context: Context) {
         prefs.edit().putString(KEY_DISCLAIMER_VERSION, version.trim()).apply()
     }
 
+    fun getQuickTileCardId(): String = prefs.getString(KEY_QUICK_TILE_CARD_ID, "") ?: ""
+    fun setQuickTileCardId(cardId: String) {
+        prefs.edit().putString(KEY_QUICK_TILE_CARD_ID, cardId.trim()).apply()
+    }
+
+    fun getSyncFullRfEnabled(): Boolean = prefs.getBoolean(KEY_SYNC_FULL_RF, false)
+    fun setSyncFullRfEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SYNC_FULL_RF, enabled).apply()
+    }
+
+    fun isCustomApduEnabled(): Boolean = prefs.getBoolean(KEY_CUSTOM_APDU_ENABLED, false)
+    fun setCustomApduEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CUSTOM_APDU_ENABLED, enabled).apply()
+    }
+
+    fun getCustomApduRulesJson(): String = prefs.getString(KEY_CUSTOM_APDU_RULES, "[]") ?: "[]"
+    fun setCustomApduRulesJson(json: String) {
+        prefs.edit().putString(KEY_CUSTOM_APDU_RULES, json).apply()
+    }
+
+    fun getCustomHceAidsJson(): String = prefs.getString(KEY_CUSTOM_HCE_AIDS, "[]") ?: "[]"
+    fun setCustomHceAidsJson(json: String) {
+        prefs.edit().putString(KEY_CUSTOM_HCE_AIDS, json).apply()
+    }
+
     companion object {
         private const val KEY_ACTIVE_HCE_ID = "active_hce_id"
         private const val KEY_ACTIVE_HCE_NDEF = "active_hce_ndef"
@@ -125,9 +150,14 @@ class VaultStore(context: Context) {
         private const val KEY_ACTIVE_ROOT_PATH = "active_root_path"
         private const val KEY_PREFERRED_CONF = "preferred_conf_path"
         private const val KEY_SYNC_SAK = "sync_sak_enabled"
+        private const val KEY_SYNC_FULL_RF = "sync_full_rf_enabled"
         private const val KEY_ACTIVE_HCE_NAME = "active_hce_name"
         private const val KEY_BG_EMULATION = "bg_emulation_enabled"
         private const val KEY_HAPTIC_ENABLED = "haptic_enabled"
         private const val KEY_DISCLAIMER_VERSION = "disclaimer_accepted_version"
+        private const val KEY_QUICK_TILE_CARD_ID = "quick_tile_card_id"
+        private const val KEY_CUSTOM_APDU_ENABLED = "custom_apdu_enabled"
+        private const val KEY_CUSTOM_APDU_RULES = "custom_apdu_rules_json"
+        private const val KEY_CUSTOM_HCE_AIDS = "custom_hce_aids_json"
     }
 }

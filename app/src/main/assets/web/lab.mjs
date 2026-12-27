@@ -16,7 +16,7 @@ const LAB_TEMPLATES = {
 };
 
 export function createLabController(ctx) {
-  const { el, rootEl, showToast, confirmTask, commitCards, renderWallet, renderWriteSources, openDetail, selectWriteWithCard } = ctx;
+  const { el, rootEl, showToast, confirmTask, commitCards, renderWallet, renderWriteSources, openDetail, selectWriteWithCard, lookupStickerAsset } = ctx;
 
   let labMode = null; // null | "inspect" | "clone-read" | "clone-write" | "lock"
   let labCloneBytes = "";
@@ -99,7 +99,9 @@ export function createLabController(ctx) {
       el("insp-uid").textContent = info.uid || "—";
       el("insp-atqa").textContent = [info.atqa || "—", info.sak || "—"].join(" / ");
       el("insp-type").textContent = info.ndefType || info.techs || "—";
-      el("insp-records").textContent = String(info.recordCount ?? (info.hasNdef ? 1 : 0));
+      const recNum = info.recordCount ?? (info.hasNdef ? 1 : 0);
+      const cntTxt = typeof info.nfcCounter === "number" && info.nfcCounter >= 0 ? ` · 已扫 ${info.nfcCounter} 次` : "";
+      el("insp-records").textContent = `${recNum} 条${cntTxt}`;
       el("insp-summary").textContent = info.summary || "空白或无 NDEF 内容";
 
       const badges = el("insp-badges");
@@ -117,6 +119,12 @@ export function createLabController(ctx) {
         addBadge("非 NDEF / 未格式化", true);
       }
 
+      if (typeof lookupStickerAsset === "function" && info.uid) {
+        const asset = lookupStickerAsset(info.uid);
+        if (asset) {
+          addBadge(asset.outOfSync ? `关联「${asset.card?.name || asset.cardName}」· 待同步` : `已关联「${asset.card?.name || asset.cardName}」`, asset.outOfSync);
+        }
+      }
       const used = Number(info.ndefSize) || 0;
       const max = Number(info.maxSize) || 0;
       const pct = max > 0 ? Math.min(100, Math.round((used / max) * 100)) : 0;

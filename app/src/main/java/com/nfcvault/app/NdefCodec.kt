@@ -5,10 +5,12 @@ import android.nfc.NdefMessage
 import android.nfc.NdefRecord
 import android.nfc.Tag
 import android.nfc.TagLostException
+import android.nfc.tech.IsoDep
 import android.nfc.tech.Ndef
 import android.nfc.tech.NdefFormatable
 import android.nfc.tech.NfcA
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -122,6 +124,77 @@ object NdefCodec {
      * Writes an NDEF message onto a physical NFC sticker.
      * Supports both already-formatted Ndef tags and brand-new blank NdefFormatable tags.
      */
+    fun buildBluetoothOobRecord(macInput: String, deviceName: String = ""): NdefRecord? {
+        val cleanMac = macInput.replace(Regex("[^0-9a-fA-F]"), "")
+        if (cleanMac.length != 12) return null
+        val macBytes = ByteArray(6) { i -> cleanMac.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        // Bluetooth OOB requires MAC in Little-Endian order
+        val macLe = macBytes.reversedArray()
+        val nameBytes = deviceName.trim().toByteArray(Charsets.UTF_8)
+        val eirSize = if (nameBytes.isNotEmpty() && nameBytes.size <= 60) 2 + nameBytes.size else 0
+        val totalLen = 2 + 6 + eirSize
+        val payload = ByteArray(totalLen)
+        payload[0] = (totalLen and 0xFF).toByte()
+        payload[1] = ((totalLen shr 8) and 0xFF).toByte()
+        System.arraycopy(macLe, 0, payload, 2, 6)
+        if (eirSize > 0) {
+            payload[8] = (1 + nameBytes.size).toByte()
+            payload[9] = 0x09 // Complete Local Name EIR type
+            System.arraycopy(nameBytes, 0, payload, 10, nameBytes.size)
+        }
+        return NdefRecord.createMime("application/vnd.bluetooth.ep.oob", payload)
+    }
+
+    fun buildMultiRecordMessage(recordsJson: String, aarPackage: String = ""): ByteArray {
+        val arr = try { JSONArray(recordsJson) } catch (_: Exception) { return ByteArray(0) }
+        val records = mutableListOf<NdefRecord>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val type = item.optString("type", "").lowercase()
+            val v1 = item.optString("value1", "").trim()
+            val v2 = item.optString("value2", "").trim()
+            val v3 = item.optString("value3", "").trim()
+            val v4 = item.optString("value4", "").trim()
+            when (type) {
+                "url" -> if (v1.isNotEmpty()) {
+                    val uri = if (v1.contains("://") || v1.startsWith("tel:") || v1.startsWith("mailto:") || v1.startsWith("sms:") || v1.startsWith("geo:")) v1 else "https://$v1"
+                    records.add(NdefRecord.createUri(uri))
+                }
+                "tel" -> if (v1.isNotEmpty()) records.add(NdefRecord.createUri(if (v1.startsWith("tel:")) v1 else "tel:$v1"))
+                "sms" -> if (v1.isNotEmpty()) {
+                    val smsUri = if (v2.isNotEmpty()) "sms:$v1?body=${android.net.Uri.encode(v2)}" else "sms:$v1"
+                    records.add(NdefRecord.createUri(smsUri))
+                }
+                "mailto" -> if (v1.isNotEmpty()) {
+                    val mailUri = if (v2.isNotEmpty()) "mailto:$v1?subject=${android.net.Uri.encode(v2)}" else "mailto:$v1"
+                    records.add(NdefRecord.createUri(mailUri))
+                }
+                "geo" -> if (v1.isNotEmpty()) records.add(NdefRecord.createUri(if (v1.startsWith("geo:")) v1 else "geo:$v1"))
+                "text" -> if (v1.isNotEmpty()) records.add(NdefRecord.createTextRecord("zh", v1))
+                "wifi" -> if (v1.isNotEmpty()) {
+                    val msgBytes = buildWifiMessage(v1, v2)
+                    if (msgBytes.isNotEmpty()) records.addAll(NdefMessage(msgBytes).records)
+                }
+                "vcard" -> {
+                    val msgBytes = buildVcardMessage(v1, v2, v3, v4)
+                    if (msgBytes.isNotEmpty()) records.addAll(NdefMessage(msgBytes).records)
+                }
+                "bluetooth" -> {
+                    buildBluetoothOobRecord(v1, v2)?.let { records.add(it) }
+                }
+                "external" -> if (v1.isNotEmpty() && v2.isNotEmpty()) {
+                    records.add(NdefRecord.createExternal(v1, v2, v3.toByteArray(Charsets.UTF_8)))
+                }
+            }
+        }
+        val cleanAar = aarPackage.trim()
+        if (cleanAar.isNotEmpty() && cleanAar.contains(".")) {
+            records.add(NdefRecord.createApplicationRecord(cleanAar))
+        }
+        if (records.isEmpty()) return ByteArray(0)
+        return NdefMessage(records.toTypedArray()).toByteArray()
+    }
+
     fun writeNdefToTag(tag: Tag, ndefBytes: ByteArray, operation: String): JSONObject {
         val uidHex = bytesToHex(tag.id ?: ByteArray(0), ":")
         val message = try {
@@ -250,11 +323,20 @@ object NdefCodec {
 
         var sakHex = ""
         var atqaHex = ""
+        var atsHex = ""
         try {
             val nfcA = NfcA.get(tag)
             if (nfcA != null) {
                 sakHex = String.format("%02X", nfcA.sak.toInt() and 0xFF)
                 atqaHex = bytesToHex(nfcA.atqa, "")
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val iso = IsoDep.get(tag)
+            val hist = iso?.historicalBytes ?: iso?.hiLayerResponse
+            if (hist != null && hist.isNotEmpty()) {
+                atsHex = bytesToHex(hist, "")
             }
         } catch (_: Exception) {
         }
@@ -302,6 +384,19 @@ object NdefCodec {
         }
 
         val chipModel = detectChipModel(tag, sakHex, maxSize, techs)
+        var ntagCounter = -1
+        if (sakHex == "00" && "NfcA" in techs) {
+            try {
+                val nfcA = NfcA.get(tag)
+                if (nfcA != null) {
+                    nfcA.connect()
+                    nfcA.timeout = 400
+                    ntagCounter = NtagHardwareEngine.readCounterSafe(nfcA)
+                    nfcA.close()
+                }
+            } catch (_: Exception) {
+            }
+        }
 
         return JSONObject().apply {
             put("uid", uidHex)
@@ -312,6 +407,8 @@ object NdefCodec {
             put("uidLength", uidBytes.size)
             put("sak", sakHex)
             put("atqa", atqaHex)
+            put("ats", atsHex)
+            put("nfcCounter", ntagCounter)
             put("techs", techs.joinToString(" · "))
             put("hasNdef", rawNdefBytes != null && rawNdefBytes.isNotEmpty())
             put("ndefSize", rawNdefBytes?.size ?: 0)

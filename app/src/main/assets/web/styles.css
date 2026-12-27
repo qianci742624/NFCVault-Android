@@ -2817,3 +2817,249 @@ html, body { overscroll-behavior: none; }
   color: var(--ink);
   word-break: break-all;
 }
+
+/* ==========================================================================
+   NFCVault X v3.0.0 — Pro NFC Tools, Multi-Record, Assets, Sniffer & RF UI
+   ========================================================================== */
+.lab-subtabs {
+  margin-bottom: 10px;
+}
+.lab-subtabs .seg-choice {
+  font-size: 0.78125rem;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+.lab-btn-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.lab-btn-row-3 > button {
+  padding-inline: 8px !important;
+  font-size: 0.78125rem !important;
+}
+.edit-quick-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.edit-quick-row > button {
+  padding-inline: 6px !important;
+  font-size: 0.75rem !important;
+}
+.inline-field-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.inline-field-btn input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.inline-field-btn .narrow-input {
+  flex: 0 0 84px;
+}
+.inline-field-btn > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.lab-fields textarea,
+.lab-fields select {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--well);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.84375rem;
+  padding: 10px 12px;
+}
+.lab-fields textarea {
+  font-family: var(--font-mono);
+  font-size: 0.78125rem;
+  line-height: 1.45;
+  resize: vertical;
+}
+.hex-dump-box {
+  max-height: 260px;
+  overflow: auto;
+  font-size: 0.71875rem;
+  line-height: 1.45;
+  white-space: pre;
+  word-break: normal;
+}
+.hex-pages-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 280px;
+  overflow-y: auto;
+  margin-top: 6px;
+}
+.hex-page-row {
+  display: grid;
+  grid-template-columns: 44px 1fr 48px auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--well);
+  color: var(--text);
+  text-align: left;
+  font-size: 0.71875rem;
+  cursor: pointer;
+}
+.hex-page-row.is-locked {
+  opacity: 0.56;
+}
+.hex-pg-num {
+  font-family: var(--font-mono);
+  font-weight: 650;
+  color: var(--accent);
+}
+.hex-pg-bytes,
+.hex-pg-ascii {
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+}
+.hex-pg-ascii {
+  opacity: 0.68;
+}
+.hex-pg-tag {
+  font-size: 0.65625rem;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--muted);
+}
+.transit-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.transit-bal {
+  font-family: var(--font-mono);
+  font-size: 1.375rem;
+  font-weight: 760;
+  color: var(--accent);
+  letter-spacing: -0.02em;
+}
+.transit-logs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+.transit-log-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.8125rem;
+}
+.transit-log-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.amt-in {
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+.amt-out {
+  color: var(--text);
+  font-family: var(--font-mono);
+}
+.multi-rec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.multi-rec-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--well);
+}
+.multi-rec-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.multi-rec-head select {
+  flex: 1 1 auto;
+}
+.asset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.asset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--well);
+}
+.asset-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.asset-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.asset-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.scan-asset-bar {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78125rem;
+  color: var(--text);
+}
+.scan-asset-bar[hidden] {
+  display: none !important;
+}
+.root-rf-box {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rf-inputs-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.card-pin-mark {
+  display: inline-block;
+  margin-right: 5px;
+  font-size: 0.75em;
+  opacity: 0.85;
+}

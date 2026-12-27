@@ -2,22 +2,41 @@ package com.nfcvault.app
 
 import android.nfc.cardemulation.HostApduService
 import android.os.Bundle
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * Emulates an NFC Forum Type 4 Tag (AID D2760000850101) carrying the active NDEF payload.
+ * Emulates an NFC Forum Type 4 Tag (AID D2760000850101) carrying the active NDEF payload,
+ * with live APDU hex sniffer ring buffer and optional custom APDU responder rules.
  */
 class NdefHceService : HostApduService() {
 
     private var selectedFile: Int = FILE_NONE
 
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
-        if (commandApdu == null || commandApdu.size < 4) return SW_WRONG_PARAMS
+        val t0 = SystemClock.elapsedRealtime()
+        if (commandApdu == null || commandApdu.size < 4) {
+            return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
+        }
 
         val store = VaultStore(applicationContext)
+        val rxHex = NdefCodec.bytesToHex(commandApdu, "")
+
+        // 0. Optional Custom APDU Responder Rules (for custom AID / non-standard reader debugging)
+        if (store.isCustomApduEnabled()) {
+            val matched = matchCustomRule(store, rxHex)
+            if (matched != null) {
+                val (respBytes, label) = matched
+                onApduStatus?.invoke("自定义规则命中：$label")
+                return logAndReturn(commandApdu, respBytes, t0, label)
+            }
+        }
+
         val ndefBytes = store.getActiveHceNdefBytes()
         if (ndefBytes == null || ndefBytes.isEmpty()) {
             onApduStatus?.invoke("收到读卡请求，但当前无激活 NDEF 数据")
-            return SW_FILE_NOT_FOUND
+            return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
         }
 
         val cla = commandApdu[0].toInt() and 0xFF
@@ -25,18 +44,18 @@ class NdefHceService : HostApduService() {
         val p1 = commandApdu[2].toInt() and 0xFF
         val p2 = commandApdu[3].toInt() and 0xFF
 
-        if (cla != 0x00) return SW_CLA_NOT_SUPPORTED
+        if (cla != 0x00) return logAndReturn(commandApdu, SW_CLA_NOT_SUPPORTED, t0, "")
 
         // 1. SELECT (0xA4)
         if (ins == 0xA4) {
             val lc = if (commandApdu.size >= 5) (commandApdu[4].toInt() and 0xFF) else 0
-            if (commandApdu.size < 5 + lc) return SW_WRONG_PARAMS
+            if (commandApdu.size < 5 + lc) return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
             val data = commandApdu.copyOfRange(5, 5 + lc)
 
             if (p1 == 0x04 && (data.contentEquals(NDEF_APP_AID) || data.contentEquals(NDEF_APP_AID_V1))) {
                 selectedFile = FILE_NONE
                 onApduStatus?.invoke("已握手 · 读卡器选中 NDEF 应用")
-                return SW_OK
+                return logAndReturn(commandApdu, SW_OK, t0, "SELECT NDEF")
             }
 
             if (p1 == 0x00 && lc == 2) {
@@ -44,19 +63,19 @@ class NdefHceService : HostApduService() {
                 return when (fid) {
                     0xE103 -> {
                         selectedFile = FILE_CC
-                        SW_OK
+                        logAndReturn(commandApdu, SW_OK, t0, "SELECT CC")
                     }
                     0xE104 -> {
                         selectedFile = FILE_NDEF
-                        SW_OK
+                        logAndReturn(commandApdu, SW_OK, t0, "SELECT NDEF FILE")
                     }
                     else -> {
                         selectedFile = FILE_NONE
-                        SW_FILE_NOT_FOUND
+                        logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
                     }
                 }
             }
-            return SW_FILE_NOT_FOUND
+            return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
         }
 
         // 2. READ BINARY (0xB0)
@@ -67,11 +86,11 @@ class NdefHceService : HostApduService() {
             val fileBytes = when (selectedFile) {
                 FILE_CC -> CC_FILE
                 FILE_NDEF -> buildNdefFile(ndefBytes)
-                else -> return SW_FILE_NOT_FOUND
+                else -> return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
             }
 
             if (offset < 0 || offset >= fileBytes.size) {
-                return SW_WRONG_PARAMS
+                return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
             }
 
             val toRead = minOf(le, fileBytes.size - offset)
@@ -80,18 +99,58 @@ class NdefHceService : HostApduService() {
             response[toRead] = 0x90.toByte()
             response[toRead + 1] = 0x00.toByte()
 
+            val tagName = if (selectedFile == FILE_CC) "READ CC" else "READ NDEF @${offset}"
             if (selectedFile == FILE_NDEF && offset + toRead >= fileBytes.size) {
                 onApduStatus?.invoke("已发送 NDEF (${ndefBytes.size} B)")
                 onTapCompleted?.invoke()
             }
-            return response
+            return logAndReturn(commandApdu, response, t0, tagName)
         }
 
         if (ins == 0xD6) {
-            return SW_SECURITY_NOT_SATISFIED
+            return logAndReturn(commandApdu, SW_SECURITY_NOT_SATISFIED, t0, "")
         }
 
-        return SW_INS_NOT_SUPPORTED
+        return logAndReturn(commandApdu, SW_INS_NOT_SUPPORTED, t0, "")
+    }
+
+    private fun matchCustomRule(store: VaultStore, rxHex: String): Pair<ByteArray, String>? {
+        val raw = store.getCustomApduRulesJson()
+        val arr = try { JSONArray(raw) } catch (_: Exception) { return null }
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (!obj.optBoolean("enabled", true)) continue
+            val prefix = obj.optString("matchPrefix", "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
+            val respHex = obj.optString("responseHex", "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
+            if (prefix.isEmpty() || respHex.isEmpty() || respHex.length % 2 != 0) continue
+            if (rxHex.startsWith(prefix)) {
+                val resp = ByteArray(respHex.length / 2) { k -> respHex.substring(k * 2, k * 2 + 2).toInt(16).toByte() }
+                val label = obj.optString("label", "自定义规则").ifBlank { "自定义规则" }
+                return resp to label
+            }
+        }
+        return null
+    }
+
+    private fun logAndReturn(rx: ByteArray?, tx: ByteArray, t0: Long, note: String): ByteArray {
+        val dt = SystemClock.elapsedRealtime() - t0
+        val sw = if (tx.size >= 2) {
+            String.format("%02X%02X", tx[tx.size - 2].toInt() and 0xFF, tx[tx.size - 1].toInt() and 0xFF)
+        } else ""
+        val entry = JSONObject().apply {
+            put("time", System.currentTimeMillis())
+            put("rx", if (rx != null) NdefCodec.bytesToHex(rx, " ") else "")
+            put("tx", NdefCodec.bytesToHex(tx, " "))
+            put("sw", sw)
+            put("ms", dt)
+            put("note", note)
+        }
+        synchronized(apduLogLock) {
+            if (apduLogs.size >= MAX_APDU_LOGS) apduLogs.removeFirst()
+            apduLogs.addLast(entry)
+        }
+        onApduPacket?.invoke(entry.toString())
+        return tx
     }
 
     private fun parseLe(apdu: ByteArray): Int {
@@ -121,12 +180,31 @@ class NdefHceService : HostApduService() {
         private const val FILE_NONE = 0
         private const val FILE_CC = 1
         private const val FILE_NDEF = 2
+        private const val MAX_APDU_LOGS = 120
+
+        private val apduLogLock = Any()
+        private val apduLogs = ArrayDeque<JSONObject>()
+
+        fun getCapturedLogsJson(): String {
+            synchronized(apduLogLock) {
+                val arr = JSONArray()
+                for (item in apduLogs) arr.put(item)
+                return arr.toString()
+            }
+        }
+
+        fun clearCapturedLogs() {
+            synchronized(apduLogLock) { apduLogs.clear() }
+        }
 
         @Volatile
         var onTapCompleted: (() -> Unit)? = null
 
         @Volatile
         var onApduStatus: ((String) -> Unit)? = null
+
+        @Volatile
+        var onApduPacket: ((String) -> Unit)? = null
 
         private val NDEF_APP_AID = byteArrayOf(
             0xD2.toByte(), 0x76, 0x00, 0x00, 0x85.toByte(), 0x01, 0x01

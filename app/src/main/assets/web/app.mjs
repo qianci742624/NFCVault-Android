@@ -15,6 +15,7 @@ import { syncWalletEmulationBadges, triggerInlineTapFeedback } from "./wallet.mj
 import { cleanupOrphanBgImages } from "./editor.mjs";
 import { initSyncAndSecurity } from "./sync.mjs";
 import { createLabController } from "./lab.mjs";
+import { createProToolsController } from "./pro_tools.mjs";
 const THEME_KEY = "nfcvault-theme";
 const rootEl = document.documentElement;
 const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
@@ -375,7 +376,14 @@ function openDetail(button) {
   const restoreY = detail === null ? settingsHomeScroll : 0;
   if (landscapeMedia.matches) el("settings-sheet").scrollTop = restoreY;
   else window.scrollTo(0, restoreY);
-  if (detail !== "5" && typeof stopLabTools === "function") stopLabTools(true);
+  if (detail !== "5") {
+    if (typeof stopLabTools === "function") stopLabTools(true);
+    if (typeof stopProTools === "function") stopProTools(true);
+  }
+  if (detail === "5" && typeof proToolsCtrl !== "undefined" && proToolsCtrl) {
+    proToolsCtrl.renderStickerAssets();
+    proToolsCtrl.refreshHceDebugUi();
+  }
   if (detail === "3" && !rootProbedOnce) triggerRootProbe(false);
   syncBackInterceptor();
 }
@@ -385,6 +393,7 @@ document.querySelectorAll("[data-detail]").forEach(btn => btn.onclick = () => op
 const SETTINGS_KEY = "nfcvault-settings-v1";
 let userSettings = {
   density: "normal",
+  sortMode: "manual",
   defaultHide: false,
   autoRead: false,
   autoWrite: false,
@@ -544,6 +553,36 @@ function syncWalletBadges() {
 }
 
 const densityButtons = [...document.querySelectorAll(".density-btn")];
+const sortButtons = [...document.querySelectorAll(".sort-btn")];
+
+function getDisplayCards() {
+  const mode = userSettings.sortMode || "manual";
+  const arr = [...cards];
+  arr.sort((a, b) => {
+    const pa = a.pinned ? 1 : 0;
+    const pb = b.pinned ? 1 : 0;
+    if (pa !== pb) return pb - pa;
+    if (mode === "frequent") {
+      const diff = (Number(b.useCount) || 0) - (Number(a.useCount) || 0);
+      if (diff !== 0) return diff;
+      return (Number(b.lastUsedAt) || 0) - (Number(a.lastUsedAt) || 0);
+    }
+    if (mode === "recent") {
+      return (Number(b.lastUsedAt) || 0) - (Number(a.lastUsedAt) || 0);
+    }
+    return 0;
+  });
+  return arr;
+}
+
+function recordCardUsage(cardId) {
+  if (!cardId) return;
+  const idx = cards.findIndex((c) => c.id === cardId);
+  if (idx < 0) return;
+  cards[idx].useCount = (Number(cards[idx].useCount) || 0) + 1;
+  cards[idx].lastUsedAt = Date.now();
+  try { bridge?.saveCardsJson?.(JSON.stringify(cards)); } catch (err) { logError("app.usage", err); }
+}
 
 function applySettings() {
   const validDensity = ["compact", "normal", "relaxed"].includes(userSettings.density)
@@ -551,6 +590,10 @@ function applySettings() {
   rootEl.setAttribute("data-density", validDensity);
   for (const btn of densityButtons) {
     btn.setAttribute("aria-pressed", String(btn.dataset.density === validDensity));
+  }
+  const validSort = ["manual", "frequent", "recent"].includes(userSettings.sortMode) ? userSettings.sortMode : "manual";
+  for (const btn of sortButtons) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.sort === validSort));
   }
   if (typeof bridge?.getHapticPreference === "function") {
     try {
@@ -576,6 +619,16 @@ for (const btn of densityButtons) {
     userSettings.density = btn.dataset.density;
     saveSettings();
     applySettings();
+  });
+}
+
+for (const btn of sortButtons) {
+  btn.addEventListener("click", () => {
+    userSettings.sortMode = btn.dataset.sort;
+    saveSettings();
+    applySettings();
+    renderWallet();
+    emitHaptic(false);
   });
 }
 
@@ -1123,7 +1176,13 @@ function changeUid(card = null) {
   op.timer = setTimeout(() => { if (transition === op) settleTransition(true); }, 20000);
   paintAdapter();
   try {
-    if (card) bridge.applyRootUidAsync(card.id, card.uid, card.sak || "");
+    if (card) {
+      if (typeof bridge.applyRootUidFullAsync === "function") {
+        bridge.applyRootUidFullAsync(card.id, card.uid, card.sak || "", card.atqa || "", card.ats || "");
+      } else {
+        bridge.applyRootUidAsync(card.id, card.uid, card.sak || "");
+      }
+    }
     else bridge.restoreRootUidAsync();
   } catch {
     op.result = {ok:false, message:"无法启动操作"};
@@ -1505,7 +1564,8 @@ function renderWallet() {
   const stack = el("wallet-stack");
   stack.replaceChildren();
 
-  cards.forEach((card, idx) => {
+  const displayCards = getDisplayCards();
+  displayCards.forEach((card, idx) => {
     const isHce = card.id === hwState.activeHceId;
     const isRoot = card.id === hwState.activeRootCardId;
     const hidden = Boolean(card.hideInfo);
@@ -1553,7 +1613,15 @@ function renderWallet() {
 
     const nameEl = document.createElement("div");
     nameEl.className = "wallet-card-name";
-    nameEl.textContent = card.name;
+    if (card.pinned) {
+      const pin = document.createElement("span");
+      pin.className = "card-pin-mark";
+      pin.textContent = "★";
+      pin.setAttribute("aria-hidden", "true");
+      nameEl.append(pin, document.createTextNode(card.name));
+    } else {
+      nameEl.textContent = card.name;
+    }
 
     const right = document.createElement("div");
     right.className = "wallet-card-right";
@@ -2581,6 +2649,10 @@ el("card-form").addEventListener("submit", (e) => {
     sak: scannedData?.sak || "",
     techs: scannedData?.techs || "",
     atqa: scannedData?.atqa || "",
+    ats: scannedData?.ats || "",
+    useCount: 0,
+    lastUsedAt: 0,
+    pinned: false,
     maxSize: scannedData?.maxSize || 0,
     writable: scannedData?.maxSize ? scannedData.writable : null,
     theme: selectedSwatch,
@@ -2702,6 +2774,21 @@ function openEditSheet(cardId) {
 
 
   el("edit-write-tag").hidden = !card.ndefBase64;
+
+  const tileBtn = el("edit-set-tile");
+  if (tileBtn) {
+    const isTile = card.id === (bridge?.getQuickTileCardId?.() || hwState.quickTileCardId || "");
+    tileBtn.hidden = !card.ndefBase64;
+    tileBtn.textContent = isTile ? "已设为磁贴" : "设为磁贴卡";
+  }
+  const pinBtn = el("edit-toggle-pin");
+  if (pinBtn) {
+    pinBtn.textContent = card.pinned ? "取消置顶" : "置顶卡片";
+  }
+  const scBtn = el("edit-pin-shortcut");
+  if (scBtn) {
+    scBtn.hidden = !card.ndefBase64 && !card.payloadText;
+  }
 
   const uidBtn = el("edit-sim-uid");
   if (card.uid) {
@@ -2840,7 +2927,8 @@ function triggerCardLocal(card) {
       card.uid || ""
     );
     const res = rawRes ? JSON.parse(rawRes) : { ok: false, message: "当前环境不支持本机触发" };
-    if (!res.ok) showToast(res.message || "本机触发失败", true);
+    if (res.ok) recordCardUsage(card.id);
+    else showToast(res.message || "本机触发失败", true);
   } catch {
     showToast("本机触发异常，请检查卡片内容", true);
   }
@@ -2889,6 +2977,12 @@ function openCardMenu(cardId, clientX, clientY) {
   cardMenuOpenedAt = Date.now();
 
   const canLocalTrigger = Boolean(card.ndefBase64 || (card.kind !== "uid" && card.payloadText));
+  if (el("cmenu-pin-label")) {
+    el("cmenu-pin-label").textContent = card.pinned ? "取消置顶" : "置顶卡片";
+  }
+  if (el("cmenu-shortcut")) {
+    el("cmenu-shortcut").hidden = !card.ndefBase64 && !card.payloadText;
+  }
   const trigBtn = el("cmenu-trigger");
   const trigLabel = el("cmenu-trigger-label");
   if (canLocalTrigger) {
@@ -2983,6 +3077,65 @@ el("cmenu-bg").addEventListener("click", () => {
     pendingDirectBgCardId = card.id;
     bridge?.pickCardImage("create");
   }
+});
+
+function toggleCardPinned(cardId) {
+  const card = cards.find((c) => c.id === cardId);
+  if (!card) return;
+  const nextPin = !card.pinned;
+  const ok = commitCards((draft) => {
+    const t = draft.find((item) => item.id === cardId);
+    if (t) t.pinned = nextPin;
+    return draft;
+  });
+  if (!ok) return;
+  renderWallet();
+  renderWriteSources();
+  showToast(nextPin ? `已置顶「${card.name}」` : `已取消置顶「${card.name}」`, false);
+}
+
+function requestDesktopShortcut(card) {
+  if (!card) return;
+  const ok = bridge?.pinCardShortcut?.(card.id, card.name || "NFC 贴纸", "trigger");
+  if (ok) {
+    showToast(`已请求将「${card.name}」添加到手机桌面`, false);
+  } else {
+    showToast("当前桌面不支持固定快捷方式，请在系统权限中允许创建桌面快捷方式", true);
+  }
+}
+
+el("cmenu-pin")?.addEventListener("click", () => {
+  if (Date.now() - cardMenuOpenedAt < 160) return;
+  const cid = cardMenuCardId;
+  closeCardMenu();
+  if (cid) toggleCardPinned(cid);
+});
+
+el("cmenu-shortcut")?.addEventListener("click", () => {
+  if (Date.now() - cardMenuOpenedAt < 160) return;
+  const card = cards.find((c) => c.id === cardMenuCardId);
+  closeCardMenu();
+  if (card) requestDesktopShortcut(card);
+});
+
+el("edit-toggle-pin")?.addEventListener("click", () => {
+  if (!editingCardId) return;
+  toggleCardPinned(editingCardId);
+  const c = cards.find((x) => x.id === editingCardId);
+  if (c && el("edit-toggle-pin")) el("edit-toggle-pin").textContent = c.pinned ? "取消置顶" : "置顶卡片";
+});
+
+el("edit-pin-shortcut")?.addEventListener("click", () => {
+  const card = cards.find((c) => c.id === editingCardId);
+  if (card) requestDesktopShortcut(card);
+});
+
+el("edit-set-tile")?.addEventListener("click", () => {
+  const card = cards.find((c) => c.id === editingCardId);
+  if (!card || !card.ndefBase64) return;
+  bridge?.setQuickTileCardId?.(card.id);
+  if (el("edit-set-tile")) el("edit-set-tile").textContent = "已设为磁贴";
+  showToast(`已将「${card.name}」设为控制中心快捷磁贴卡`, false);
 });
 
 el("cmenu-share").addEventListener("click", () => {
@@ -3230,6 +3383,13 @@ window.__vaultEvents = {
       el("write-result-msg").textContent = res.message;
     } else if (ok) {
       writeSessionCount += 1;
+      const writtenCard = cards.find((c) => c.id === selectedWriteSourceId);
+      if (writtenCard) {
+        recordCardUsage(writtenCard.id);
+        if (res.uid && typeof proToolsCtrl !== "undefined" && proToolsCtrl) {
+          proToolsCtrl.recordStickerWrite(res.uid, writtenCard);
+        }
+      }
       el("write-result-msg").textContent = `${res.message}${res.uid ? ` · UID ${res.uid}` : ""}（可移开或继续贴下一张）`;
       el("write-count-badge").hidden = false;
       el("write-count-badge").textContent = `已写 ${writeSessionCount} 张`;
@@ -3251,6 +3411,8 @@ window.__vaultEvents = {
   },
 
   onEmulationTapped() {
+    const tappedId = hwState.activeHceId || focusCardId || inlineCardId;
+    if (tappedId) recordCardUsage(tappedId);
     const beacon = el("focus-beacon");
     if (beacon) {
       beacon.classList.remove("is-tapped");
@@ -3285,6 +3447,7 @@ window.__vaultEvents = {
     el("root-state").textContent = ok ? "已授权 (uid=0)" : "未授权";
     el("root-active-uid").textContent = info.activeRootUid || "系统默认";
     el("sync-sak").checked = Boolean(info.syncSak);
+    if (el("sync-full-rf")) el("sync-full-rf").checked = Boolean(info.syncFullRf);
     el("root-log").textContent = info.log || "—";
 
     const select = el("conf-select");
@@ -3392,6 +3555,8 @@ function showFacts(c,back) {
     row("名称", c.name),
     row("类型", kindLabel(c.kind)),
     row("卡号", c.hideInfo ? "已隐藏" : (c.uid || "未记录")),
+    ...(c.atqa || c.sak || c.ats ? [row("射频参数", [c.atqa ? `ATQA ${c.atqa}` : "", c.sak ? `SAK ${c.sak}` : "", c.ats ? `ATS ${c.ats}` : ""].filter(Boolean).join(" · "))] : []),
+    row("使用统计", `已触发 ${Number(c.useCount) || 0} 次${c.lastUsedAt ? ` · 最近 ${new Date(c.lastUsedAt).toLocaleString("zh-CN", { hour12: false })}` : ""}`),
     ...(c.kind !== "uid" && c.summary ? [row("内容", c.hideInfo ? "已隐藏" : c.summary)] : []),
     row("技术类型", c.techs || "未记录"),
     row("SAK / ATQA", `${c.sak || "—"} · ${c.atqa || "—"}`),
@@ -3478,6 +3643,27 @@ function applyScannedInfoToForm(info, fromHistory = false) {
   el("scan-tech").textContent = [info.techs, info.sak ? `SAK ${info.sak}` : "", capText].filter(Boolean).join(" · ") || "—";
   el("scan-content").textContent = info.hasNdef ? info.summary : "无 NDEF 内容（空白贴纸或纯 UID 卡）";
   el("scan-direct-write").hidden = !info.hasNdef;
+  const assetBar = el("scan-asset-bar");
+  const assetTxt = el("scan-asset-text");
+  const assetBtn = el("scan-asset-sync");
+  if (assetBar && assetTxt && assetBtn) {
+    const asset = info.uid && typeof proToolsCtrl !== "undefined" && proToolsCtrl ? proToolsCtrl.lookupStickerAsset(info.uid) : null;
+    if (asset && asset.card) {
+      assetBar.hidden = false;
+      assetTxt.textContent = asset.outOfSync
+        ? `已关联卡包「${asset.card.name}」· 卡包内容已更新，待同步`
+        : `已关联卡包「${asset.card.name}」· 内容已是最新`;
+      assetBtn.hidden = !asset.outOfSync;
+      assetBtn.onclick = () => {
+        selectedWriteSourceId = asset.card.id;
+        if (landscapeMedia.matches) selectSplitTab("write", true, true);
+        else selectTab("write", true, true);
+      };
+    } else {
+      assetBar.hidden = true;
+      assetBtn.hidden = true;
+    }
+  }
   const dup = findExistingCardForScan(info);
   const diagEl = el("scan-diag");
   if (diagEl) {
@@ -3967,11 +4153,32 @@ window.onQrCardScanned = (raw) => importShareCode(raw);
 // ---------------------------------------------------------------------------
 // Modular Controllers: Lab (#detail-5) & Sync/Security (AppLock, BgHCE, WebDAV)
 // ---------------------------------------------------------------------------
+let proToolsCtrl = null;
+
 const labCtrl = createLabController({
   el,
   rootEl,
   showToast,
   confirmTask,
+  commitCards,
+  renderWallet,
+  renderWriteSources,
+  openDetail,
+  lookupStickerAsset: (uid) => proToolsCtrl?.lookupStickerAsset?.(uid) || null,
+  selectWriteWithCard(cardId) {
+    selectedWriteSourceId = cardId;
+    renderWriteSources();
+    if (landscapeMedia.matches) selectSplitTab("write", true, true);
+    else selectTab("write", true, true);
+  },
+});
+
+proToolsCtrl = createProToolsController({
+  el,
+  rootEl,
+  showToast,
+  confirmTask,
+  getCards: () => cards,
   commitCards,
   renderWallet,
   renderWriteSources,
@@ -3982,7 +4189,29 @@ const labCtrl = createLabController({
     if (landscapeMedia.matches) selectSplitTab("write", true, true);
     else selectTab("write", true, true);
   },
+  triggerCardLocalById(cardId) {
+    const c = cards.find((x) => x.id === cardId);
+    if (c) triggerCardLocal(c);
+  },
+  stopLabTools: (silent) => labCtrl.stopLabTools(silent),
+  emitHaptic,
 });
+
+function stopProTools(silent = false) {
+  return proToolsCtrl?.stopProTools?.(silent);
+}
+
+window.__vaultEvents.onShortcutAction = (info) => {
+  const card = cards.find((c) => c.id === info?.cardId);
+  if (!card) return;
+  if (info.mode === "hce") {
+    selectTab("cards", false);
+    startEmulatingCard(card);
+  } else {
+    recordCardUsage(card.id);
+    showToast(`已通过桌面快捷方式触发「${card.name}」`, false);
+  }
+};
 
 function stopLabTools(silent = false) {
   return labCtrl.stopLabTools(silent);

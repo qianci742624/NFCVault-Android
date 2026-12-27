@@ -116,11 +116,18 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             put("activeRootCardId", store.getActiveRootCardId())
             put("activeRootTarget", store.getActiveRootTargetPath())
             put("syncSak", store.getSyncSakEnabled())
+            put("syncFullRf", store.getSyncFullRfEnabled())
             put("log", logs.joinToString("\n"))
         }
     }
 
-    fun applyStaticUid(cardId: String, uidInput: String, sakHex: String = ""): JSONObject {
+    fun applyStaticUid(
+        cardId: String,
+        uidInput: String,
+        sakHex: String = "",
+        atqaHex: String = "",
+        atsHex: String = ""
+    ): JSONObject {
         val uidBytes = NdefCodec.parseHexUid(uidInput)
             ?: return failJson("UID 格式无效，请输入 4 字节（8 位）或 7 字节（14 位）十六进制卡号。")
 
@@ -159,11 +166,26 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         }
 
         val syncSak = store.getSyncSakEnabled()
-        val sakByte: Byte? = if (syncSak && sakHex.length == 2) {
-            sakHex.toIntOrNull(16)?.toByte()
+        val syncFullRf = store.getSyncFullRfEnabled()
+        val cleanSak = sakHex.replace(Regex("[^0-9a-fA-F]"), "")
+        val sakByte: Byte? = if ((syncSak || syncFullRf) && cleanSak.length == 2) {
+            cleanSak.toIntOrNull(16)?.toByte()
         } else null
 
-        val patchedText = patchNxpCoreConf(originalText, uidBytes, sakByte, logs)
+        val cleanAtqa = atqaHex.replace(Regex("[^0-9a-fA-F]"), "")
+        val atqaBytes: ByteArray? = if (syncFullRf && cleanAtqa.length == 4) {
+            byteArrayOf(
+                cleanAtqa.substring(0, 2).toInt(16).toByte(),
+                cleanAtqa.substring(2, 4).toInt(16).toByte()
+            )
+        } else null
+
+        val cleanAts = atsHex.replace(Regex("[^0-9a-fA-F]"), "")
+        val atsBytes: ByteArray? = if (syncFullRf && cleanAts.isNotEmpty() && cleanAts.length % 2 == 0 && cleanAts.length <= 30) {
+            ByteArray(cleanAts.length / 2) { i -> cleanAts.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        } else null
+
+        val patchedText = patchNxpCoreConf(originalText, uidBytes, sakByte, atqaBytes, atsBytes, logs)
             ?: return failJson("配置文件中未解析到合法的 NXP_CORE_CONF 块，已中止写入。\n" + logs.joinToString("\n"))
 
         val localStage = File(context.cacheDir, "patched_libnfc.conf")
@@ -259,6 +281,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         conf: String,
         uidBytes: ByteArray,
         sakByte: Byte?,
+        atqaBytes: ByteArray?,
+        atsBytes: ByteArray?,
         logs: MutableList<String>
     ): String? {
         val blockRegex = Regex("""(?m)^(\s*NXP_CORE_CONF\s*=\s*\{)([^}]*)(\})""")
@@ -304,6 +328,23 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                 tlvs.add(0x32 to sakVal)
             }
             logs.add("已同步写入 LA_SEL_INFO (0x32) SAK=${String.format("%02X", sakVal[0])}")
+        }
+
+        if (atqaBytes != null && atqaBytes.size == 2) {
+            val sddVal = listOf(atqaBytes[0].toInt() and 0x1F)
+            val platVal = listOf(atqaBytes[1].toInt() and 0xFF)
+            val idx30 = tlvs.indexOfFirst { it.first == 0x30 }
+            if (idx30 >= 0) tlvs[idx30] = 0x30 to sddVal else tlvs.add(0x30 to sddVal)
+            val idx31 = tlvs.indexOfFirst { it.first == 0x31 }
+            if (idx31 >= 0) tlvs[idx31] = 0x31 to platVal else tlvs.add(0x31 to platVal)
+            logs.add("已同步写入 ATQA (0x30/0x31) = ${NdefCodec.bytesToHex(atqaBytes, "")}")
+        }
+
+        if (atsBytes != null && atsBytes.isNotEmpty()) {
+            val atsList = atsBytes.map { it.toInt() and 0xFF }
+            val idx5B = tlvs.indexOfFirst { it.first == 0x5B }
+            if (idx5B >= 0) tlvs[idx5B] = 0x5B to atsList else tlvs.add(0x5B to atsList)
+            logs.add("已同步写入 LI_A_HIST_BY (0x5B) ATS = ${NdefCodec.bytesToHex(atsBytes, "")}")
         }
 
         val payload = mutableListOf<Int>()
