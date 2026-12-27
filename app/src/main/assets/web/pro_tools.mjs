@@ -484,8 +484,8 @@ export function createProToolsController(ctx) {
       eyeBtn.setAttribute("aria-label", revealed ? "隐藏完整卡号与隐私信息" : "显示完整卡号与隐私信息");
       const iconOff = eyeBtn.querySelector(".eye-icon-off");
       const iconOn = eyeBtn.querySelector(".eye-icon-on");
-      if (iconOff) iconOff.hidden = revealed;
-      if (iconOn) iconOn.hidden = !revealed;
+      if (iconOff) iconOff.toggleAttribute("hidden", revealed);
+      if (iconOn) iconOn.toggleAttribute("hidden", !revealed);
     }
   }
 
@@ -604,8 +604,8 @@ export function createProToolsController(ctx) {
       eyeBtn.setAttribute("aria-pressed", "false");
       const off = eyeBtn.querySelector(".eye-icon-off");
       const on = eyeBtn.querySelector(".eye-icon-on");
-      if (off) off.hidden = false;
-      if (on) on.hidden = true;
+      if (off) off.toggleAttribute("hidden", false);
+      if (on) on.toggleAttribute("hidden", true);
     }
     setStatus("transit-status", "");
   }

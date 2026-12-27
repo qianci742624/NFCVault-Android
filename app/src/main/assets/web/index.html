@@ -45,9 +45,9 @@
         <h1>卡包</h1>
         <span class="meta-tag" id="card-count" hidden>0 张</span>
         <div class="wallet-head-actions">
-          <button type="button" id="wallet-privacy-btn" class="head-icon-btn" aria-label="隐藏所有卡片信息" aria-pressed="false" title="显示/隐藏所有卡片信息">
-            <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
-            <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
+          <button type="button" id="wallet-privacy-btn" class="head-icon-btn is-active" aria-label="显示所有卡片信息" aria-pressed="true" title="显示/隐藏所有卡片信息">
+            <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
           </button>
           <button type="button" id="wallet-search-toggle" class="head-icon-btn" aria-label="搜索与筛选卡片" aria-expanded="false" title="搜索与筛选">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -357,9 +357,9 @@
         </svg>
       </button>
       <div class="focus-topbar-right">
-        <button type="button" id="focus-privacy-btn" class="focus-circle-btn" aria-label="隐藏所有卡片信息" aria-pressed="false" title="显示/隐藏所有卡片信息">
-          <svg class="eye-icon-on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
-          <svg class="eye-icon-off" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
+        <button type="button" id="focus-privacy-btn" class="focus-circle-btn is-active" aria-label="显示所有卡片信息" aria-pressed="true" title="显示/隐藏所有卡片信息">
+          <svg class="eye-icon-on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+          <svg class="eye-icon-off" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
         </button>
         <button type="button" id="focus-info" class="focus-circle-btn" aria-label="卡片详情">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1363,10 +1363,6 @@
       <!-- Template 1: Music / Social Quick Link (Auto Platform Detection, Compact Link Cleaner, Copy Direct Scheme) -->
       <div class="tool-pane" data-tool-pane="music-tpl" hidden>
         <div class="lab-card-plain">
-          <div class="seg-control seg-2" id="lab-tpl-mode-seg" role="tablist" aria-label="跳转模式">
-            <button type="button" class="seg-choice is-active" data-tpl-mode="direct" aria-pressed="true">安卓直达开播</button>
-            <button type="button" class="seg-choice" data-tpl-mode="universal" aria-pressed="false">双端通用(含 iOS)</button>
-          </div>
           <div class="lab-fields">
             <label class="field"><span>卡片名称</span><input id="lab-tpl-name" type="text" placeholder="留空自动提取《歌名》"></label>
             <label class="field"><span>分享链接或整段分享口令</span><input id="lab-tpl-url" type="text" placeholder="直接粘贴整段分享文案或链接" spellcheck="false" autocomplete="off"></label>

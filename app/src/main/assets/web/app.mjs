@@ -408,7 +408,7 @@ const SETTINGS_KEY = "nfcvault-settings-v1";
 let userSettings = {
   density: "normal",
   sortMode: "manual",
-  globalHideInfo: false,
+  globalHideInfo: true,
   autoRead: false,
   autoWrite: false,
   keepAwake: true,
@@ -730,8 +730,8 @@ function syncGlobalPrivacyUi() {
     btn.classList.toggle("is-active", hidden);
     const onIco = btn.querySelector(".eye-icon-on");
     const offIco = btn.querySelector(".eye-icon-off");
-    if (onIco) onIco.hidden = hidden;
-    if (offIco) offIco.hidden = !hidden;
+    if (onIco) onIco.toggleAttribute("hidden", hidden);
+    if (offIco) offIco.toggleAttribute("hidden", !hidden);
   }
 }
 

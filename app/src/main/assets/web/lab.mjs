@@ -57,7 +57,7 @@ function canonicalizeMediaUrl(url) {
   return url;
 }
 
-function resolveMusicCardTarget(rawInput, mode) {
+function resolveMusicCardTarget(rawInput) {
   const { url: rawUrl, title } = parseSharedLinkText(rawInput);
   if (!rawUrl) return null;
   const cleanUrl = canonicalizeMediaUrl(rawUrl);
@@ -160,21 +160,6 @@ function resolveMusicCardTarget(rawInput, mode) {
     detectedPkg = "com.apple.android.music";
   }
 
-  if (mode === "universal") {
-    const iosNote = (platform === "netease" || platform === "qqmusic")
-      ? `精简双端链：${cleanUrl}（iOS 受限于 App 策略会经 Safari 中转，可用右侧协议配快捷指令直开）`
-      : `双端通用链：${cleanUrl}（支持 iPhone 后台碰一碰）`;
-    return {
-      finalUri: cleanUrl,
-      aarPkg: "",
-      directScheme,
-      theme,
-      defaultName,
-      extractedTitle: title,
-      note: iosNote,
-    };
-  }
-
   if (directScheme) {
     return {
       finalUri: directScheme,
@@ -220,7 +205,6 @@ export function createLabController(ctx) {
   let labCloneCount = 0;
   let labHceKind = "vcard";
   let labHceActive = false;
-  let labTplMode = "direct";
   let lastMusicDirectScheme = "";
 
   function setLabStatus(id, text, state = "") {
@@ -273,7 +257,7 @@ export function createLabController(ctx) {
       setLabStatus("lab-tpl-preview", "");
       return;
     }
-    const resolved = resolveMusicCardTarget(raw, labTplMode);
+    const resolved = resolveMusicCardTarget(raw);
     if (!resolved) {
       lastMusicDirectScheme = "";
       if (rowEl) rowEl.hidden = true;
@@ -474,7 +458,7 @@ export function createLabController(ctx) {
       showToast("请先粘贴分享链接或分享口令", true);
       return null;
     }
-    const resolved = resolveMusicCardTarget(rawInput, labTplMode);
+    const resolved = resolveMusicCardTarget(rawInput);
     if (!resolved || !resolved.finalUri) {
       showToast("未识别到有效链接，请检查输入", true);
       return null;
@@ -652,18 +636,6 @@ export function createLabController(ctx) {
     if (!shouldRememberTemplateDraft?.()) clearTemplateForm("vcard-wifi");
     closeToolSheet?.();
     showToast(`已将「${newCard.name}」存入卡包`, false);
-  });
-
-  el("lab-tpl-mode-seg")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-tpl-mode]");
-    if (!btn) return;
-    labTplMode = btn.dataset.tplMode;
-    for (const b of el("lab-tpl-mode-seg").querySelectorAll("button[data-tpl-mode]")) {
-      const active = b.dataset.tplMode === labTplMode;
-      b.classList.toggle("is-active", active);
-      b.setAttribute("aria-pressed", String(active));
-    }
-    updateMusicPreview();
   });
 
   el("lab-tpl-url")?.addEventListener("input", updateMusicPreview);
