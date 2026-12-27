@@ -44,6 +44,7 @@ internal class NfcSessionController(
     @Volatile private var pendingWriteLabel: String = ""
     @Volatile private var pendingWriteSessionId: String = ""
     @Volatile private var pendingWriteExpectedTag: JSONObject? = null
+    private var writeOpSeq: Long = 0L
     @Volatile private var proToolMode: String = ""
     @Volatile private var proToolParamsJson: String = "{}"
     @Volatile private var readerModeActive: Boolean = false
@@ -338,12 +339,14 @@ internal class NfcSessionController(
             var opLabel = ""
             var opSessionId = ""
             var opExpectedTag: JSONObject? = null
+            var opId = 0L
             synchronized(this) {
                 if (!foreground || nfcMode != MODE_WRITE) return
                 opBytes = pendingWriteBytes ?: return
                 opLabel = pendingWriteLabel
                 opSessionId = pendingWriteSessionId
                 opExpectedTag = pendingWriteExpectedTag
+                opId = ++writeOpSeq
                 if (opLabel != "batch") cancelWrite()
             }
             val bytes = opBytes ?: return
@@ -352,10 +355,17 @@ internal class NfcSessionController(
             ignoreUntil = SystemClock.elapsedRealtime() + WRITE_DEBOUNCE_MS
             postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
             result.put("label", opLabel)
+            result.put("opId", opId)
             if (opSessionId.isNotEmpty()) result.put("sessionId", opSessionId)
             if (!result.optBoolean("ok")) {
                 if (!result.optBoolean("written")) lastTagAtMs = 0L
-                if (opLabel == "batch") cancelWrite()
+                if (opLabel == "batch") {
+                    synchronized(this) {
+                        if (nfcMode == MODE_WRITE && pendingWriteSessionId == opSessionId) {
+                            cancelWrite()
+                        }
+                    }
+                }
             }
             val ok = result.optBoolean("ok")
             nfcExecutor.execute {
@@ -504,7 +514,13 @@ internal class NfcSessionController(
             return false
         }
         val expectedObj = if (expectedTagJson.isNotBlank()) {
-            try { JSONObject(expectedTagJson) } catch (_: Exception) { null }
+            try {
+                val parsed = JSONObject(expectedTagJson)
+                if (parsed.length() == 0) return false
+                parsed
+            } catch (_: Exception) {
+                return false
+            }
         } else {
             null
         }

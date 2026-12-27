@@ -309,16 +309,29 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 307 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 308 + hasNdef)
 // ===========================================================================
 
-test("13. Corrupt or non-array stored cards JSON enters read-only protection instead of empty vault", () => {
-  // First-run / truly empty cases -> ok: true
-  for (const emptyRaw of [null, undefined, "", "   ", "[]"]) {
-    const r = parseStoredCardsJson(emptyRaw);
-    assert.equal(r.ok, true);
-    assert.deepEqual(r.cards, []);
+test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
+  // Explicit empty array -> ok: true
+  const rEmptyArr = parseStoredCardsJson("[]");
+  assert.equal(rEmptyArr.ok, true);
+  assert.deepEqual(rEmptyArr.cards, []);
+
+  // Missing key ONLY allowed when allowMissing is true (web localStorage first run)
+  assert.equal(parseStoredCardsJson(null, { allowMissing: true }).ok, true);
+  assert.equal(parseStoredCardsJson(null, { allowMissing: false }).ok, false);
+
+  // Zero-byte or whitespace-only existing file -> MUST enter read-only protection!
+  for (const blankRaw of ["", "   ", "\n\t"]) {
+    const rBlank = parseStoredCardsJson(blankRaw);
+    assert.equal(rBlank.ok, false, `Blank payload ${JSON.stringify(blankRaw)} must NOT be treated as empty vault`);
   }
+
+  // Corrupt array elements ([null], missing id, duplicate id) -> MUST enter read-only protection!
+  assert.equal(parseStoredCardsJson("[null]").ok, false);
+  assert.equal(parseStoredCardsJson('[{"name":"no-id"}]').ok, false);
+  assert.equal(parseStoredCardsJson('[{"id":"c1"},{"id":"c1"}]').ok, false);
 
   // Corrupt JSON -> ok: false, preserves rawBackup, never silently becomes empty vault
   const broken = '{"id":"c1", broken_json';
@@ -519,6 +532,63 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.0.0, versionCode 307
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 307"), true);
+  assert.equal(gradle.includes("versionCode = 308"), true);
   assert.equal(gradle.includes('versionName = "3.0.0"'), true);
+});
+
+
+test("20. Stale session callbacks and duplicate opId deliveries are ignored by writeSessionCtrl", () => {
+  const ctrl = createWriteSessionController();
+  const s1 = ctrl.start({ sourceId: "cA", label: "卡A", ndefBase64: "QUFB", operation: "batch" }, () => true);
+  assert.equal(s1.ok, true);
+  ctrl.stop();
+
+  const s2 = ctrl.start({ sourceId: "cB", label: "卡B", ndefBase64: "QkJC", operation: "batch" }, () => true);
+  assert.equal(s2.ok, true);
+
+  // Late callback from s1 -> stale, rejected
+  const staleRes = ctrl.resolveCallback({ ok: true, sessionId: s1.session.sessionId, opId: 1 });
+  assert.equal(staleRes.matched, false);
+  assert.equal(staleRes.stale, true);
+
+  // First delivery for s2 opId=2 -> matched
+  const ok1 = ctrl.resolveCallback({ ok: true, sessionId: s2.session.sessionId, opId: 2 });
+  assert.equal(ok1.matched, true);
+  assert.equal(ok1.duplicate, false);
+
+  // Duplicate delivery for same s2 opId=2 -> rejected
+  const dup = ctrl.resolveCallback({ ok: true, sessionId: s2.session.sessionId, opId: 2 });
+  assert.equal(dup.matched, false);
+  assert.equal(dup.duplicate, true);
+});
+
+test("21. Beta9 static checks: NdefCodec raw regex, QrScanActivity + CAMERA, #detail-6, 电话/短信, zero pre-filled template values, dialog backdrop close", () => {
+  const ndefKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NdefCodec.kt"), "utf8");
+  assert.equal(ndefKt.includes('Regex("""[:\\s-]""")'), true, "NdefCodec.kt must use valid Kotlin raw regex");
+  assert.equal(ndefKt.includes("val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()"), true);
+
+  const manifest = fs.readFileSync(path.resolve("app/src/main/AndroidManifest.xml"), "utf8");
+  assert.equal(manifest.includes('android.permission.CAMERA'), true);
+  assert.equal(manifest.includes('android:name=".QrScanActivity"'), true);
+  assert.equal(fs.existsSync(path.resolve("app/src/main/java/com/nfcvault/app/QrScanActivity.kt")), true);
+
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('id="detail-6"'), true);
+  assert.equal(html.includes('id="qr-scan-camera"'), true);
+  assert.equal(html.includes('data-detail="6"'), true);
+  assert.equal(html.includes('<strong>电话 / 短信</strong>'), true);
+  assert.equal(html.includes('value="支付宝扫一扫"'), false);
+  assert.equal(html.includes('value="临时停靠'), false);
+  assert.equal(html.includes('value="您好，麻烦挪一下车'), false);
+  assert.equal(html.includes('class="is-privacy-hidden"'), true);
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("function bindDialogBackdropClose("), true);
+  assert.equal(appSrc.includes("function syncSticker("), true);
+  assert.equal(appSrc.includes("privacyDefaultV2"), true);
+  assert.equal(appSrc.includes("pinned: Boolean(c.pinned)"), true);
+
+  const syncSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/sync.mjs"), "utf8");
+  assert.equal(syncSrc.includes("webdavRestoring"), true);
+  assert.equal(syncSrc.includes("finishRestoreOnce"), true);
 });

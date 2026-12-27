@@ -114,14 +114,29 @@ export function commitCardsTransaction({
  * - 区分「首次使用 / 空字符串 / 明确空数组 []」与「有数据但解析失败 / 非数组」；
  * - 读取异常时绝不视为空库，保留原始 rawBackup 供只读保护排查。
  */
-export function parseStoredCardsJson(raw) {
+export function parseStoredCardsJson(raw, { allowMissing = false } = {}) {
   if (raw === null || raw === undefined) {
-    return { ok: true, cards: [], isEmpty: true, rawBackup: "", error: "" };
+    if (allowMissing) {
+      return { ok: true, cards: [], isEmpty: true, rawBackup: "", error: "" };
+    }
+    return {
+      ok: false,
+      cards: [],
+      isEmpty: false,
+      rawBackup: "",
+      error: "卡库读取结果为空",
+    };
   }
   const text = String(raw);
   const trimmed = text.trim();
   if (!trimmed) {
-    return { ok: true, cards: [], isEmpty: true, rawBackup: "", error: "" };
+    return {
+      ok: false,
+      cards: [],
+      isEmpty: false,
+      rawBackup: text,
+      error: "卡库文件为空或仅含空白字符",
+    };
   }
   try {
     const parsed = JSON.parse(trimmed);
@@ -134,10 +149,45 @@ export function parseStoredCardsJson(raw) {
         error: "卡库格式异常（根节点不是数组）",
       };
     }
+    const seenIds = new Set();
+    const normalized = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const item = parsed[i];
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return {
+          ok: false,
+          cards: [],
+          isEmpty: false,
+          rawBackup: text,
+          error: `卡库第 ${i + 1} 项数据损坏（非对象）`,
+        };
+      }
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!id) {
+        return {
+          ok: false,
+          cards: [],
+          isEmpty: false,
+          rawBackup: text,
+          error: `卡库第 ${i + 1} 项缺少有效卡片 ID`,
+        };
+      }
+      if (seenIds.has(id)) {
+        return {
+          ok: false,
+          cards: [],
+          isEmpty: false,
+          rawBackup: text,
+          error: `卡库存在重复卡片 ID（${id}）`,
+        };
+      }
+      seenIds.add(id);
+      normalized.push(normalizeCardPrivacy(item));
+    }
     return {
       ok: true,
-      cards: parsed.map((c) => normalizeCardPrivacy(c)),
-      isEmpty: parsed.length === 0,
+      cards: normalized,
+      isEmpty: normalized.length === 0,
       rawBackup: "",
       error: "",
     };
@@ -207,6 +257,7 @@ export function validateTargetTagSnapshot(liveTag, expectedSnapshot) {
 export function createWriteSessionController() {
   let seq = 0;
   let active = null;
+  const seenOps = new Set();
 
   return {
     getActive() {
@@ -245,14 +296,26 @@ export function createWriteSessionController() {
       return { ok: true, session: snapshot };
     },
     resolveCallback(res) {
-      if (!active) {
-        return { matched: false, session: null };
-      }
       const resSid = String(res?.sessionId || "");
-      if (resSid && resSid !== active.sessionId) {
-        return { matched: false, session: null };
+      if (!active) {
+        return { matched: false, stale: Boolean(resSid), duplicate: false, session: null };
       }
-      return { matched: true, session: active };
+      if (resSid && resSid !== active.sessionId) {
+        return { matched: false, stale: true, duplicate: false, session: null };
+      }
+      const opId = res?.opId;
+      if (opId !== undefined && opId !== null && String(opId) !== "") {
+        const key = `${active.sessionId}:${opId}`;
+        if (seenOps.has(key)) {
+          return { matched: false, stale: false, duplicate: true, session: active };
+        }
+        seenOps.add(key);
+        if (seenOps.size > 200) {
+          const first = seenOps.values().next().value;
+          seenOps.delete(first);
+        }
+      }
+      return { matched: true, stale: false, duplicate: false, session: active };
     },
     stop() {
       active = null;

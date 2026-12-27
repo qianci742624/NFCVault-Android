@@ -11,7 +11,13 @@ class VaultStore(context: Context) {
     private val cardsFile = File(context.filesDir, "cards_v1.json")
 
     @Synchronized
-    fun snapshot(): String = if (cardsFile.exists()) cardsFile.readText().also { JSONArray(it) } else "[]"
+    fun snapshot(): String {
+        if (!cardsFile.exists()) return "[]"
+        val text = cardsFile.readText(Charsets.UTF_8)
+        if (text.isBlank()) throw IllegalStateException("卡库文件为空")
+        JSONArray(text)
+        return text
+    }
 
     @Synchronized
     fun getCardsJson(): String {

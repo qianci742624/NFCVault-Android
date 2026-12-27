@@ -122,6 +122,35 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val qrScanLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            isPickingExternal = false
+            when (result.resultCode) {
+                RESULT_OK -> {
+                    val code = result.data?.getStringExtra(QrScanActivity.EXTRA_QR_CODE).orEmpty()
+                    if (code.isNotEmpty()) {
+                        dispatchEvent("onQrImage", JSONObject().put("code", code).toString())
+                    }
+                }
+                QrScanActivity.RESULT_PICK_GALLERY -> {
+                    launchQrImagePicker()
+                }
+            }
+        }
+
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                startQrScanActivityInternal()
+            } else {
+                isPickingExternal = false
+                dispatchEvent(
+                    "onQrImage",
+                    JSONObject().put("error", "未授予相机权限，可在系统设置开启或改用相册选图").toString()
+                )
+            }
+        }
+
     private val archiveExportLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
             isPickingExternal = false
@@ -537,6 +566,38 @@ class MainActivity : AppCompatActivity() {
                     JSONObject().put("error", "无法打开相册，请粘贴分享码").toString()
                 )
             }
+        }
+    }
+
+    internal fun launchQrScanner() {
+        runOnUiThread {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                startQrScanActivityInternal()
+            } else {
+                isPickingExternal = true
+                try {
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                } catch (_: Exception) {
+                    isPickingExternal = false
+                    dispatchEvent(
+                        "onQrImage",
+                        JSONObject().put("error", "无法请求相机权限，请改用相册选图").toString()
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startQrScanActivityInternal() {
+        isPickingExternal = true
+        try {
+            qrScanLauncher.launch(Intent(this, QrScanActivity::class.java))
+        } catch (_: Exception) {
+            isPickingExternal = false
+            dispatchEvent(
+                "onQrImage",
+                JSONObject().put("error", "无法启动扫码页面，请改用相册选图").toString()
+            )
         }
     }
 

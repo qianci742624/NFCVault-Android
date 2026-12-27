@@ -202,7 +202,7 @@ object NdefCodec {
         expectedTag: JSONObject?
     ): String? {
         if (expectedTag == null || expectedTag.length() == 0) return null
-        val normUid = { v: String -> v.replace(Regex("[:\\s-]"), "").uppercase() }
+        val normUid = { v: String -> v.replace(Regex("""[:\s-]"""), "").uppercase() }
         val expUid = expectedTag.optString("uid", "").trim()
         if (expUid.isNotEmpty() && normUid(expUid) != normUid(liveUid)) {
             return "目标贴纸 UID 不一致（预期 $expUid，当前 ${liveUid.ifEmpty { "未知" }}），已中止写入以防误覆盖"

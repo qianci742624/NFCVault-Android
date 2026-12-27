@@ -3753,3 +3753,13 @@ html.simulating #wallet-filter-bar {
   pointer-events: none !important;
   transition: opacity 85ms ease !important;
 }
+
+/* Secondary Settings Page (#detail-6): QR Share Import */
+.qr-detail-card {
+  padding: 16px;
+}
+.qr-detail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

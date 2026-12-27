@@ -15,7 +15,7 @@ const TOOL_TITLES = {
   "car-nav": "车载导航贴纸",
   "bt-oob": "蓝牙一碰直连",
   "vcard-wifi": "电子名片 / 访客 Wi-Fi",
-  "move-car": "挪车 / 应急联系",
+  "move-car": "电话 / 短信",
   "smart-home": "智能家居 / 快捷指令",
   "multi-ndef": "多记录复合卡",
   clone: "一碰克隆贴纸",
@@ -82,6 +82,7 @@ export function createProToolsController(ctx) {
     openDetail,
     openAdvSection,
     selectWriteWithCard,
+    syncSticker,
     triggerCardLocalById,
     stopLabTools,
     clearLabTemplateForm,
@@ -99,7 +100,7 @@ export function createProToolsController(ctx) {
   let navAppKey = "amap_web";
   let moveModeKey = "tel";
   let homeModeKey = "shortcut";
-  let appPresetKey = "alipay_scan";
+  let appPresetKey = "";
   let lastM1DumpB64 = "";
   let lastM1Uid = "";
   let lastM1Meta = null;
@@ -231,6 +232,12 @@ export function createProToolsController(ctx) {
       return;
     }
     if (toolKey === "app-launch") {
+      appPresetKey = "";
+      if (el("tpl-app-presets")) {
+        for (const b of el("tpl-app-presets").querySelectorAll("button[data-app-preset]")) {
+          b.classList.remove("is-active");
+        }
+      }
       if (el("tpl-app-name")) el("tpl-app-name").value = "";
       if (el("tpl-app-uri")) el("tpl-app-uri").value = "";
       if (el("tpl-app-pkg")) el("tpl-app-pkg").value = "";
@@ -249,9 +256,9 @@ export function createProToolsController(ctx) {
       return;
     }
     if (toolKey === "move-car") {
-      if (el("tpl-move-name")) el("tpl-move-name").value = "临时停靠 · 碰一碰挪车";
+      if (el("tpl-move-name")) el("tpl-move-name").value = "";
       if (el("tpl-move-phone")) el("tpl-move-phone").value = "";
-      if (el("tpl-move-body")) el("tpl-move-body").value = "您好，麻烦挪一下车，非常感谢！";
+      if (el("tpl-move-body")) el("tpl-move-body").value = "";
       return;
     }
     if (toolKey === "smart-home") {
@@ -819,14 +826,14 @@ export function createProToolsController(ctx) {
       : `tel:${phone}`;
     const b64 = bridge?.encodeNdef?.("url", uri, "") || "";
     if (!b64) {
-      showToast("挪车贴编码失败", true);
+      showToast("联系卡片编码失败", true);
       return null;
     }
-    const name = (el("tpl-move-name")?.value || "").trim() || (moveModeKey === "sms" ? "碰一碰发挪车短信" : "碰一碰挪车拨号");
+    const name = (el("tpl-move-name")?.value || "").trim() || (moveModeKey === "sms" ? `快捷短信 · ${phone}` : `快捷拨号 · ${phone}`);
     return makeCardShell({
       name,
       kind: "url",
-      summary: moveModeKey === "sms" ? `挪车短信 · ${phone}` : `挪车拨号 · ${phone}`,
+      summary: moveModeKey === "sms" ? `短信 · ${phone}` : `拨号 · ${phone}`,
       payloadText: uri,
       ndefBase64: b64,
       theme: "amber",
@@ -1401,8 +1408,11 @@ export function createProToolsController(ctx) {
         syncBtn.addEventListener("click", () => {
           closeToolSheet();
           openDetail?.(null);
-          selectWriteWithCard(card.id);
-          showToast(`已选中「${card.name}」，贴近 UID ${rec.tagUid} 即可覆盖同步`, false);
+          if (typeof syncSticker === "function") {
+            syncSticker(card.id, { uid: rec.tagUid });
+          } else {
+            selectWriteWithCard(card.id);
+          }
         });
         actions.append(syncBtn);
       }

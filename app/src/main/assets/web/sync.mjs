@@ -130,11 +130,13 @@ export function initSyncAndSecurity(ctx) {
   const wStat = el("webdav-status");
 
   let webdavSilentUpload = false;
+  let webdavRestoring = false;
+  let restoreDecisionSent = false;
 
   const autoUploadScheduler = createAutoUploadScheduler({
     isEnabled: () => Boolean(wAuto?.checked),
     isValidUrl: () => Boolean(wUrl?.value?.trim()?.startsWith("https://")),
-    isReadOnly: () => Boolean(isReadOnly?.()),
+    isReadOnly: () => Boolean(isReadOnly?.()) || webdavRestoring,
     onUpload: () => {
       webdavSilentUpload = true;
       bridge?.syncWebDavUploadAsync?.();
@@ -213,11 +215,11 @@ export function initSyncAndSecurity(ctx) {
       showToast(wAuto.checked ? "已开启修改后自动加密上传" : "已关闭自动上传");
     });
 
-    wUrl?.addEventListener("input", () => {
-      if (!wUrl.value.trim().startsWith("https://")) {
+    for (const inputEl of [wUrl, wUser, wPass, wKey]) {
+      inputEl?.addEventListener("input", () => {
         cancelAutoWebDavUpload();
-      }
-    });
+      });
+    }
 
     el("webdav-upload")?.addEventListener("click", () => {
       if (isReadOnly?.()) {
@@ -241,16 +243,22 @@ export function initSyncAndSecurity(ctx) {
     });
 
     el("webdav-download")?.addEventListener("click", () => {
+      cancelAutoWebDavUpload();
       if (!wUrl.value.trim().startsWith("https://")) {
         if (wStat) wStat.textContent = "请先填写 WebDAV 地址与口令";
         showToast("请先填写 WebDAV 地址与口令", true);
         return;
       }
-      if (!saveCfg()) return;
+      webdavRestoring = true;
+      if (!saveCfg()) {
+        webdavRestoring = false;
+        return;
+      }
       if (wStat) wStat.textContent = "正在从 WebDAV 拉取并解密预览…";
       try {
         bridge?.syncWebDavDownloadAsync?.();
       } catch (err) {
+        webdavRestoring = false;
         logError("sync.webdavDownload", err);
         showToast("无法启动 WebDAV 拉取", true);
       }
@@ -263,17 +271,33 @@ export function initSyncAndSecurity(ctx) {
 
       // 预览态：复用 VaultArchive 风格确认合并弹窗，绝不直接覆盖本地卡库
       if (ok && res?.preview) {
+        webdavRestoring = true;
+        cancelAutoWebDavUpload();
+        restoreDecisionSent = false;
+        const finishRestoreOnce = (commit) => {
+          if (restoreDecisionSent) return false;
+          restoreDecisionSent = true;
+          if (!commit) webdavRestoring = false;
+          try {
+            bridge?.finishWebDavRestore?.(Boolean(commit));
+          } catch (err) {
+            if (commit) {
+              restoreDecisionSent = false;
+              showToast("合并请求失败", true);
+            }
+            logError(commit ? "sync.webdavCommit" : "sync.webdavCancel", err);
+            return false;
+          }
+          return true;
+        };
+
         const addCount = Number(res.add || 0);
         const skipCount = Number(res.skip || 0);
         const names = Array.isArray(res.names) ? res.names : [];
         if (wStat) wStat.textContent = `云端预览：将新增 ${addCount} 张，跳过 ${skipCount} 张重复卡片`;
 
         sheet("云端恢复预览", () => {
-          try {
-            bridge?.finishWebDavRestore?.(false);
-          } catch (err) {
-            logError("sync.webdavCancel", err);
-          }
+          finishRestoreOnce(false);
         });
         vaultBody.append(
           row("将新增", `${addCount} 张`),
@@ -281,30 +305,26 @@ export function initSyncAndSecurity(ctx) {
           node("p", "按原顺序安全合并，绝不覆盖现有本地卡片；若预览期间本地卡包发生变动将自动中止。", "micro-note")
         );
         if (addCount > 0) {
+          const confirmBtn = action(
+            "确认合并",
+            () => {
+              if (restoreDecisionSent) return;
+              confirmBtn.disabled = true;
+              if (wStat) wStat.textContent = "正在校验并合并云端卡片…";
+              if (!finishRestoreOnce(true)) {
+                confirmBtn.disabled = false;
+              }
+            },
+            "btn-primary"
+          );
           vaultBody.append(
             node("p", names.join("、") + (addCount > 4 ? "…" : ""), "micro-note"),
-            action(
-              "确认合并",
-              () => {
-                if (wStat) wStat.textContent = "正在校验并合并云端卡片…";
-                try {
-                  bridge?.finishWebDavRestore?.(true);
-                } catch (err) {
-                  logError("sync.webdavCommit", err);
-                  showToast("合并请求失败", true);
-                }
-              },
-              "btn-primary"
-            )
+            confirmBtn
           );
         }
         vaultBody.append(
           action(addCount > 0 ? "取消" : "完成", () => {
-            try {
-              bridge?.finishWebDavRestore?.(false);
-            } catch (err) {
-              logError("sync.webdavDismiss", err);
-            }
+            finishRestoreOnce(false);
             closePanel();
           })
         );
@@ -315,14 +335,20 @@ export function initSyncAndSecurity(ctx) {
       const msg = res?.message || (ok ? "WebDAV 同步完成" : "WebDAV 同步失败");
       if (wStat) wStat.textContent = msg;
       if (res?.cancelled) {
+        restoreDecisionSent = true;
+        webdavRestoring = false;
         closePanel();
         return;
       }
       if (ok && res?.merged !== undefined) {
+        restoreDecisionSent = true;
+        webdavRestoring = false;
         closePanel();
         reloadCards();
         renderWallet();
         renderWriteSources();
+      } else if (!ok) {
+        webdavRestoring = false;
       }
       const wasSilent = webdavSilentUpload;
       webdavSilentUpload = false;
