@@ -10,21 +10,21 @@ const UID_AUTO_KEY = "nfcvault-uid-automation-v1";
 const SCENE_EXPANDED_KEY = "nfcvault-scene-expanded";
 
 const TOOL_TITLES = {
-  "music-tpl": "音乐唱片 / 社交链接",
+  "music-tpl": "影音链接",
   "app-launch": "App 快捷启动",
   "car-nav": "车载导航贴纸",
-  "bt-oob": "蓝牙一碰直连",
+  "bt-oob": "蓝牙配对",
   "vcard-wifi": "电子名片 / 访客 Wi-Fi",
   "move-car": "电话 / 短信",
   "smart-home": "智能家居 / 快捷指令",
   "multi-ndef": "多记录复合卡",
-  clone: "一碰克隆贴纸",
+  clone: "标签克隆",
   "ntag-pwd": "NTAG 密码保护",
   lock: "永久只读锁定",
   assets: "已写贴纸资产",
   m1: "M1 & CUID 写卡",
-  "uid-auto": "废卡 UID 自动化",
-  checkup: "贴纸体检 & 魔术卡探测",
+  "uid-auto": "UID 触发规则",
+  checkup: "标签体检与探测",
   "batch-serial": "批量序列化写卡",
   "auto-task": "组合自动化任务",
 };

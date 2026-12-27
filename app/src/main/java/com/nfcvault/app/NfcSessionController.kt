@@ -132,6 +132,12 @@ internal class NfcSessionController(
                 dispatchEvent("onBackgroundStopped", "{}")
             }
         }
+        HceKeepAliveService.onExternalHceStateChanged = {
+            nfcExecutor.execute {
+                if (foreground) syncNfcRoutingInternal(force = true)
+                pushHardwareStatus()
+            }
+        }
         nfcExecutor.execute {
             HceKeepAliveService.sync(activity.applicationContext, store)
             syncNfcRoutingInternal(force = true)
@@ -186,8 +192,16 @@ internal class NfcSessionController(
         }
     }
 
+    fun syncExternalStateOnFocus() {
+        nfcExecutor.execute {
+            if (foreground) syncNfcRoutingInternal(force = true)
+            pushHardwareStatus()
+        }
+    }
+
     fun onDestroy(isChangingConfigurations: Boolean = false) {
         HceKeepAliveService.onStoppedFromNotification = null
+        HceKeepAliveService.onExternalHceStateChanged = null
         mainHandler.removeCallbacks(releaseShieldRunnable)
         if (!isChangingConfigurations && !store.isBackgroundEmulationEnabled()) {
             store.clearActiveHce()

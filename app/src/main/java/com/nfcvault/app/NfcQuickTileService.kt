@@ -25,6 +25,7 @@ class NfcQuickTileService : TileService() {
         if (activeId.isNotEmpty()) {
             store.clearActiveHce()
             HceKeepAliveService.stop(applicationContext)
+            HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
             refreshTile()
             return
         }
@@ -59,6 +60,7 @@ class NfcQuickTileService : TileService() {
             store.setBackgroundEmulationEnabled(true)
         }
         HceKeepAliveService.sync(applicationContext, store)
+        HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
         refreshTile()
     }
 

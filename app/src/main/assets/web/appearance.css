@@ -170,22 +170,11 @@ button { -webkit-tap-highlight-color:transparent; }
 #start-uid { margin:16px auto 0; width:auto; min-width:0; padding:0 20px; height:40px; border-radius:999px; }
 .wallet-card.is-armed,.wallet-card.is-dragging { opacity:1; }
 .write-source-head { flex-wrap:wrap; }
-.write-source-head h3,#compose h3 { margin:0; font-size:1rem; }
+.write-source-head h3 { margin:0; font-size:1rem; }
 #source-count { margin:4px 0 0; }
 .write-source-item:disabled { opacity:1; color:var(--muted); border-color:transparent; }
 .write-source-item:disabled .source-swatch { opacity:.55; filter:grayscale(.45); }
 .write-source-item:disabled .source-sub { white-space:normal; }
-#compose { width:min(92%,380px); max-height:85vh; max-height:85dvh; padding:20px; background:var(--surface); color:var(--text); border:0; border-radius:var(--panel); }
-#compose::backdrop { background:#10142265; }
-#compose-form { display:grid; gap:15px; }
-#compose-kinds { background:var(--well); display:flex; }
-#compose-kinds button { border:0; min-width:0; padding-inline:4px; }
-#compose-form .field-group { margin:0; min-width:0; }
-#compose-form :is(input,textarea) { margin-top:6px; }
-#compose-error { color:var(--danger); margin:0; font-size:.85rem; }
-.compose-actions { display:flex; gap:10px; }
-.compose-actions button { flex:1; min-height:44px; border-radius:24px; }
-#compose-kinds button[aria-pressed=false] { background:transparent; color:var(--muted); }
 #new-source { min-height:40px; padding-inline:16px; }
 .vault-link,.vault-text,#vault-close { background:transparent; border:none; color:var(--accent); font:inherit; font-size:.875rem; min-height:44px; }
 .vault-link { width:100%; display:flex; justify-content:space-between; align-items:center; padding:0 8px; }

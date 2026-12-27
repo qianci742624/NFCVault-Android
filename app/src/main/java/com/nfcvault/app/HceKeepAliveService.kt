@@ -30,7 +30,7 @@ class HceKeepAliveService : Service() {
         if (action == ACTION_STOP) {
             val store = VaultStore(applicationContext)
             store.clearActiveHce()
-            requestTileRefresh(applicationContext)
+            notifyExternalHceStateChanged(applicationContext)
             onStoppedFromNotification?.invoke()
             stopSelfSafely()
             return START_NOT_STICKY
@@ -125,6 +125,16 @@ class HceKeepAliveService : Service() {
 
         @Volatile
         var onStoppedFromNotification: (() -> Unit)? = null
+
+        @Volatile
+        var onExternalHceStateChanged: (() -> Unit)? = null
+
+        fun notifyExternalHceStateChanged(context: Context) {
+            val appCtx = context.applicationContext
+            requestTileRefresh(appCtx)
+            WalletWidgetProvider.requestUpdate(appCtx)
+            onExternalHceStateChanged?.invoke()
+        }
 
         fun sync(context: Context, store: VaultStore) {
             val appCtx = context.applicationContext

@@ -363,7 +363,6 @@ let disclaimerMandatory = false;
 let detail = null;
 const task = el("confirm-task");
 const panel = el("vault-panel");
-const compose = el("compose");
 let pendingTask = null;
 function confirmTask(title, copy, ok, action, danger = false) {
   if (task.open) return;
@@ -579,7 +578,6 @@ function syncPageScrollLock() {
     bgEditorOpen ||
     proToolsCtrl?.isToolSheetOpen?.() ||
     panel.open ||
-    compose.open ||
     task.open ||
     editSheetOpen ||
     (landscapeMedia.matches && settingsSheetOpen)
@@ -627,7 +625,7 @@ document.addEventListener("touchmove", (e) => {
 function syncBackInterceptor() {
   syncPageScrollLock();
   const inSubTab = !landscapeMedia.matches && currentTab !== "cards";
-  const shouldIntercept = disclaimerOpen || cardMenuOpen || bgEditorOpen || Boolean(proToolsCtrl?.isToolSheetOpen?.()) || panel.open || compose.open || task.open || editSheetOpen || settingsSheetOpen || detail !== null || Boolean(focusCardId) || inSubTab;
+  const shouldIntercept = disclaimerOpen || cardMenuOpen || bgEditorOpen || Boolean(proToolsCtrl?.isToolSheetOpen?.()) || panel.open || task.open || editSheetOpen || settingsSheetOpen || detail !== null || Boolean(focusCardId) || inSubTab;
   try {
     bridge?.setBackInterceptEnabled?.(shouldIntercept);
   } catch (err) { logError("app", err); }
@@ -639,7 +637,6 @@ function handleNativeBack() {
   if (bgEditorOpen) return closeBgEditor(true);
   if (proToolsCtrl?.isToolSheetOpen?.()) return proToolsCtrl.closeToolSheet();
   if (panel.open) return closePanel();
-  if (compose.open) return compose.close();
   if (task.open) return dismissTask();
   if (detail !== null && (settingsSheetOpen || currentTab === "settings")) return openDetail(null);
   if (editSheetOpen) {
@@ -946,7 +943,7 @@ const secondaryPanels = [...document.querySelectorAll(".secondary-grid > .tab-pa
 
 function getFirstWritableSourceId() {
   if (draft?.ndefBase64) return draft.id;
-  if (scannedData?.hasNdef && scannedData.ndefBase64) return "__scanned__";
+  if (!scannedWriteDismissed && scannedData?.hasNdef && scannedData.ndefBase64) return "__scanned__";
   const firstCard = cards.find((c) => Boolean(c.ndefBase64));
   return firstCard ? firstCard.id : "";
 }
@@ -2133,7 +2130,7 @@ function renderWallet() {
   pane.addEventListener("touchstart", (e) => {
     if (rootEl.dataset.layout && rootEl.dataset.layout !== "stack") { lockedOut = true; return; }
     if (e.touches.length !== 1) { lockedOut = true; return; }
-    if (focusCardId || cardMenuOpen || editSheetOpen || bgEditorOpen || settingsSheetOpen || panel.open || compose.open || task.open) {
+    if (focusCardId || cardMenuOpen || editSheetOpen || bgEditorOpen || settingsSheetOpen || panel.open || task.open) {
       lockedOut = true;
       return;
     }
@@ -2203,63 +2200,27 @@ function renderWallet() {
 let draft = null;
 let writeWritableExpanded = false;
 let writeUnwritableExpanded = false;
-let quickKind;
-const quickForm = el("compose-form");
-function chooseKind(kind) {
-  quickKind = kind;
-  for (const b of el("compose-kinds").children) b.setAttribute("aria-pressed", String(b.value === kind));
-  for (const field of quickForm.querySelectorAll("input,textarea")) {
-    const active = field.id === "quick-" + kind || (kind === "wifi" && field.id === "quick-pass");
-    field.disabled = field.parentElement.hidden = !active;
-  }
-  el("compose-error").hidden = true;
-}
-for (const b of el("compose-kinds").children) b.onclick = () => chooseKind(b.value);
+let scannedWriteDismissed = false;
+
 el("new-source").onclick = () => {
-  chooseKind("url");
-  compose.showModal();
-  syncBackInterceptor();
-};
-el("compose-cancel").onclick = () => compose.close();
-quickForm.oninput = () => { el("compose-error").hidden = true; };
-compose.onclose = () => { quickForm.reset(); syncBackInterceptor(); };
-bindDialogBackdropClose(compose, () => compose.close());
-quickForm.onsubmit = e => {
-  e.preventDefault();
-  if (hwState.writeMode) return;
-  const value = el("quick-" + quickKind).value.trim();
-  const error = message => {
-    el("compose-error").textContent = message;
-    el("compose-error").hidden = false;
-  };
-  const type = {url:"网址",text:"文本",wifi:"Wi-Fi"}[quickKind];
-  if (!value) return error("请输入" + (quickKind === "wifi" ? "Wi-Fi 名称" : type));
-  if (quickKind === "url") {
-    try {
-      const parsed = new URL(value.includes("://") ? value : "https://" + value);
-      if (!["https:", "http:"].includes(parsed.protocol)) return error("请输入 HTTP 或 HTTPS 网址");
-    } catch { return error("请检查网址格式"); }
-  }
-  const password = quickKind === "wifi" ? el("quick-pass").value : "";
-  const ndefBase64 = bridge?.encodeNdef(quickKind, value, password);
-  if (!ndefBase64) return error("无法生成写入内容，请检查输入");
-  draft = {id:"__draft__", name:"临时" + type, sub:value, theme:"glacier",
-    size:base64ByteLength(ndefBase64), writable:true, ndefBase64};
-  selectedWriteSourceId = draft.id;
-  compose.close();
-  el("write-result-bar").hidden = true;
-  renderWriteSources();
-  el("write-radar").scrollIntoView({block:"center"});
+  if (hwState.writeMode || writeSessionCtrl.isLocked()) return;
+  if (scannedData) setScanPreviewCompact(true);
+  if (landscapeMedia.matches) selectSplitTab("read", false);
+  else selectTab("read", false);
+  setTimeout(() => {
+    el("card-name")?.focus?.();
+  }, 160);
 };
 
 function resolveWritePayload(sourceId) {
   if (draft && sourceId === draft.id) return {label:draft.name, size:draft.size, ndefBase64:draft.ndefBase64};
-  if (sourceId === "__scanned__" && scannedData?.hasNdef && scannedData.ndefBase64) {
-    const rawSum = (scannedData.summary || "NFC 数据").trim();
+  if (sourceId === "__scanned__" && !scannedWriteDismissed && scannedData?.hasNdef && scannedData.ndefBase64) {
+    const formName = (el("card-name")?.value || "").trim();
+    const rawSum = (scannedData.summary || "临时卡片").trim();
     const shortSum = rawSum.length > 36 ? rawSum.slice(0, 36) + "…" : rawSum;
     return {
       ndefBase64: scannedData.ndefBase64,
-      label: `刚读取 · ${shortSum}`,
+      label: formName || shortSum || "临时卡片",
       size: base64ByteLength(scannedData.ndefBase64),
     };
   }
@@ -2282,7 +2243,7 @@ function updateWriteUi() {
   const title = el("write-radar-title"), note = el("write-radar-sub");
   const button = el("write-toggle");
   button.disabled = !armed && (!resolved || !hwState.nfcEnabled);
-  const available = Boolean(resolved) || cards.some((c) => Boolean(c.ndefBase64)) || Boolean(scannedData?.hasNdef);
+  const available = Boolean(resolved) || cards.some((c) => Boolean(c.ndefBase64)) || (!scannedWriteDismissed && Boolean(scannedData?.hasNdef));
   button.textContent = armed ? "停止写入" : resolved ? "开始写入" : available ? "等待选择" : "等待新建";
   el("write-radar").classList.toggle("is-scanning", armed);
   // Lock source switching during ANY active write session so displayed card ALWAYS matches native payload!
@@ -2306,21 +2267,21 @@ function updateWriteUi() {
       : op === "batch"
         ? "写入中已锁定当前卡片，切换卡片请先停止写入"
         : (activeIsTemp && op !== "format" && op !== "wipe")
-          ? "正在写入临时内容（未存入卡包），保持贴合，完成后自动停止"
-          : "保持贴合，完成后自动停止";
+          ? "正在写入临时卡片（未保存至卡包），请保持贴合"
+          : "请保持贴合，完成后自动停止";
   } else {
     const syncUid = pendingStickerSync && pendingStickerSync.cardId === selectedWriteSourceId
       ? pendingStickerSync.expectedTag?.uid
       : "";
     const selectedIsTemp = selectedWriteSourceId === "__draft__" || selectedWriteSourceId === "__scanned__";
-    title.textContent = resolved ? resolved.label : available ? "选择要写入的内容" : "暂无可写内容";
+    title.textContent = resolved ? resolved.label : available ? "选择要写入的卡片" : "暂无可写入内容";
     note.textContent = syncUid
-      ? `待单次同步到贴纸 ${syncUid}（点「开始写入」重试，选其他卡可退出指定同步）`
+      ? `待单次同步至标签 ${syncUid}（点击「开始写入」重试，切换卡片可退出同步）`
       : resolved
-        ? (selectedIsTemp ? "临时内容（未存入卡包） · 点「开始写入」，贴纸贴近手机背面" : "点「开始写入」，贴纸贴近手机背面")
+        ? (selectedIsTemp ? "临时卡片（未保存至卡包）· 点击「开始写入」开始写入" : "点击「开始写入」，将标签靠近设备背面")
         : available
-          ? "从下方选择或新建内容"
-          : "点「＋ 新建」添加网址、文本或 Wi-Fi";
+          ? "请在下方选择卡片，或点击「＋ 新建」前往读取页创建"
+          : "点击「＋ 新建」前往读取页创建内容";
   }
 }
 
@@ -2370,12 +2331,14 @@ function renderWriteSources() {
 
   const items = draft ? [draft] : [];
   const writable = cards.filter(c => c.ndefBase64).length;
-  const hasTempSource = Boolean(draft || (scannedData?.hasNdef && scannedData.ndefBase64));
-  el("source-count").textContent = "卡包 " + cards.length + " 张 · 可写入 " + writable + " 张" + (hasTempSource ? " · 含临时内容" : "");
-  if (scannedData?.hasNdef && scannedData.ndefBase64) {
+  const hasScannedTemp = !scannedWriteDismissed && Boolean(scannedData?.hasNdef && scannedData.ndefBase64);
+  const hasTempSource = Boolean(draft || hasScannedTemp);
+  el("source-count").textContent = "卡包 " + cards.length + " 张 · 可写入 " + writable + " 张" + (hasTempSource ? " · 含临时卡片" : "");
+  if (hasScannedTemp) {
+    const formName = (el("card-name")?.value || "").trim();
     items.push({
       id: "__scanned__",
-      name: "刚读取的贴纸",
+      name: formName || "临时卡片",
       sub: scannedData.summary || "原始 NDEF 数据",
       theme: "sage",
       bgImage: "",
@@ -2448,7 +2411,7 @@ function renderWriteSources() {
     if (isTempItem) {
       const badge = document.createElement("span");
       badge.className = "source-temp-badge";
-      badge.textContent = it.id === "__scanned__" ? "刚读 · 临时" : "临时";
+      badge.textContent = "临时";
       nameWrap.append(badge);
     }
     const metaSpan = document.createElement("span");
@@ -2478,7 +2441,7 @@ function renderWriteSources() {
       el("write-radar").scrollIntoView({block:"center"});
     });
 
-    if (it.id === "__draft__") {
+    if (isTempItem) {
       const wrap = document.createElement("div");
       wrap.className = "swipe-row";
       const delBtn = document.createElement("button");
@@ -2487,10 +2450,14 @@ function renderWriteSources() {
       delBtn.textContent = "删除";
       const removeDraft = () => {
         if (hwState.writeMode) return;
-        draft = null;
-        if (selectedWriteSourceId === "__draft__") selectedWriteSourceId = "";
+        if (it.id === "__draft__") {
+          draft = null;
+        } else if (it.id === "__scanned__") {
+          scannedWriteDismissed = true;
+        }
+        if (selectedWriteSourceId === it.id) selectedWriteSourceId = "";
         renderWriteSources();
-        showToast("已删除临时内容");
+        showToast("已移除临时卡片");
       };
       delBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -2950,10 +2917,10 @@ function updateScanUi() {
     el("radar-sub").textContent = "轻点顶部状态打开系统设置";
     return;
   }
-  el("radar-title").textContent = on ? "读取中" : "等待读取";
+  el("radar-title").textContent = on ? "正在读取" : "等待读取";
   el("radar-sub").textContent = on
-    ? "请将贴纸贴近手机背面，点「停止读取」取消"
-    : "点「开始读取」后将贴纸贴近手机背面";
+    ? "请将标签靠近设备背面，点击「停止读取」取消"
+    : "点击「开始读取」，将标签靠近设备背面";
 }
 
 function toggleScanMode() {
@@ -2985,17 +2952,17 @@ el("scan-toggle")?.addEventListener("click", () => toggleScanMode());
 
 const BASE_KINDS = new Set(["url", "text", "wifi", "uid"]);
 const INLINE_SCENE_META = {
-  "music-tpl": { label: "音乐唱片", ph: "留空自动提取《歌名》" },
+  "music-tpl": { label: "影音链接", ph: "留空自动提取标题" },
   "app-launch": { label: "App 启动", ph: "如：支付宝扫一扫" },
   "car-nav": { label: "车载导航", ph: "如：导航回家 / 去公司" },
-  "move-car": { label: "电话 / 短信", ph: "如：挪车贴 / 联系电话" },
-  "bt-oob": { label: "蓝牙一碰连", ph: "如：书桌音箱 / 车载蓝牙" },
+  "move-car": { label: "电话 / 短信", ph: "如：联系电话 / 挪车贴" },
+  "bt-oob": { label: "蓝牙配对", ph: "如：书桌音箱 / 车载蓝牙" },
   vcard: { label: "电子名片", ph: "如：张三的名片（留空自动命名）" },
   "smart-home": { label: "智能家居", ph: "如：睡前关灯 / 回家模式" },
-  "auto-task": { label: "组合任务", ph: "如：床头睡前 / 上车模式" },
+  "auto-task": { label: "组合任务", ph: "如：睡前模式 / 车载模式" },
 };
 const BASE_NAME_PH = {
-  url: "如：碰一碰 / 个人主页 / 快捷深链",
+  url: "如：个人主页 / 快捷深链",
   text: "如：备忘文本 / 房间密码",
   wifi: "如：客厅 Wi-Fi / 访客网络",
   uid: "如：小区门禁卡 / 公司工牌",
@@ -3170,6 +3137,7 @@ function clearCreateForm(showFeedback = false, deleteStagedBg = true) {
   createBgStyle = { ...DEFAULT_BG_STYLE };
   renderCreateBgPreview();
   scannedData = null;
+  scannedWriteDismissed = false;
   scanPreviewCompact = false;
   syncReadHeroCard();
   setCreateSwatch(pickNextCardTheme());
@@ -3197,22 +3165,10 @@ for (const id of READ_FORM_INPUT_IDS) {
 // ---------------------------------------------------------------------------
 // 10. Create / Scan Form + Direct Write (Way A)
 // ---------------------------------------------------------------------------
-bindSimpleGestures(
-  el("radar-box"),
-  () => {
-    toggleScanMode();
-  },
-  () => {
-    toggleScanMode();
-  }
-);
-bindSimpleGestures(
-  el("write-radar"),
-  () => {},
-  () => {
-    el("write-toggle").click();
-  }
-);
+el("radar-box")?.addEventListener("click", () => toggleScanMode());
+el("write-radar")?.addEventListener("click", () => {
+  if (!el("write-toggle")?.disabled) el("write-toggle").click();
+});
 
 function setKind(kind, opts = {}) {
   const nextKind = BASE_KINDS.has(kind) || isInlineSceneKind(kind) ? kind : "url";
@@ -3496,11 +3452,12 @@ el("write-direct-btn")?.addEventListener("click", () => {
     return showToast("纯 UID 卡片无法写入普通贴纸，请使用 M1 / CUID 写卡或保存到卡包", true);
   }
   if (isScannedDataUnmodified()) {
+    scannedWriteDismissed = false;
     selectedWriteSourceId = "__scanned__";
     renderWriteSources();
     if (landscapeMedia.matches) selectSplitTab("write", true, true);
     else selectTab("write", true, true);
-    showToast("已载入原卡数据，将目标贴纸贴近背面即可写入", false);
+    showToast("已载入临时卡片，将标签靠近设备背面即可写入", false);
     return;
   }
 
@@ -3519,13 +3476,13 @@ el("write-direct-btn")?.addEventListener("click", () => {
     selectedWriteSourceId = card.id;
     if (landscapeMedia.matches) selectSplitTab("write", true, true);
     else selectTab("write", true, true);
-    showToast(`已保存组合任务「${card.name}」，将贴纸贴近背面即可写入`, false);
+    showToast(`已保存组合任务「${card.name}」，将标签靠近设备背面即可写入`, false);
     return;
   }
 
   draft = {
     id: "__draft__",
-    name: card.name || "临时写入内容",
+    name: card.name || "临时卡片",
     sub: card.summary || card.payloadText || "临时 NDEF 数据",
     theme: card.theme || "glacier",
     size: base64ByteLength(card.ndefBase64),
@@ -3537,7 +3494,7 @@ el("write-direct-btn")?.addEventListener("click", () => {
   renderWriteSources();
   if (landscapeMedia.matches) selectSplitTab("write", true, true);
   else selectTab("write", true, true);
-  showToast(`已载入「${draft.name}」，将贴纸贴近背面即可写入`, false);
+  showToast(`已载入临时卡片「${draft.name}」，将标签靠近设备背面即可写入`, false);
 });
 
 // ---------------------------------------------------------------------------
@@ -4440,6 +4397,8 @@ window.__vaultEvents = {
     }
     if (!hwState.activeHceId && !hwState.activeRootCardId) {
       inlineCardId = "";
+    } else if (hwState.activeHceId && hwState.activeHceId !== prevHceId && !focusCardId) {
+      inlineCardId = hwState.activeHceId;
     }
     const nfcOn = Boolean(hwState.nfcSupported && hwState.nfcEnabled);
     settleTransition();
@@ -4462,7 +4421,7 @@ window.__vaultEvents = {
   onIncomingTag(info) {
     if (task.open) { dismissTask(); return; }
     if (typeof handleLabTagScanned === "function" && handleLabTagScanned(info)) return;
-    if (panel.open || compose.open || editSheetOpen || focusCardId || !el("clear-form").disabled) {
+    if (panel.open || editSheetOpen || focusCardId || !el("clear-form").disabled) {
       showToast("当前内容已保留，请结束编辑后再读取", true);
       return;
     }
@@ -4479,7 +4438,7 @@ window.__vaultEvents = {
     if (typeof handleLabTagScanned === "function" && handleLabTagScanned(info)) return;
     recordRead(info);
     if (hwState.scanMode) { try { bridge?.setScanMode?.(false); } catch (err) { logError("app", err); } }
-    if (panel.open || compose.open || task.open) return;
+    if (panel.open || task.open) return;
     applyScannedInfoToForm(info, false);
   },
 
@@ -4829,6 +4788,7 @@ function findExistingCardForScan(info) {
 function applyScannedInfoToForm(info, fromHistory = false) {
   if (!info) return;
   scannedData = info;
+  scannedWriteDismissed = false;
   scanPreviewCompact = false;
   syncReadHeroCard();
 
@@ -5017,7 +4977,7 @@ function renderInlineHistory() {
       entry.append(node("span", "回填 ›", "log-entry-act"));
       entry.onclick = () => {
         applyScannedInfoToForm(snap, true);
-        showToast("已从当前会话历史回填到表单");
+        showToast("已从读取历史回填表单");
       };
     }
     list.append(entry);

@@ -68,6 +68,9 @@ class MainActivity : AppCompatActivity() {
 
     private var currentThemeMode: String = "auto"
     @Volatile private var hapticEnabled: Boolean = true
+    private val hapticLock = Any()
+    private var lastHapticAtMs: Long = 0L
+    private var lastHapticHeavy: Boolean = false
     @Volatile private var uiFirstFrameReady: Boolean = false
     @Volatile private var pendingImageTarget: String = "create"
     @Volatile private var isPickingExternal: Boolean = false
@@ -481,6 +484,13 @@ class MainActivity : AppCompatActivity() {
         }
         enforceAppLock()
         nfcController.onResume()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::nfcController.isInitialized) {
+            nfcController.syncExternalStateOnFocus()
+        }
     }
 
     override fun onPause() {
@@ -911,6 +921,15 @@ class MainActivity : AppCompatActivity() {
 
     internal fun hapticTick(heavy: Boolean = false) {
         if (!hapticEnabled) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(hapticLock) {
+            val delta = now - lastHapticAtMs
+            if (delta in 0L..60L && (!heavy || lastHapticHeavy)) {
+                return
+            }
+            lastHapticAtMs = now
+            lastHapticHeavy = heavy
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager

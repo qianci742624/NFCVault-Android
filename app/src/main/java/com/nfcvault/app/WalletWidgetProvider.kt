@@ -25,6 +25,7 @@ class WalletWidgetProvider : AppWidgetProvider() {
             val store = VaultStore(context.applicationContext)
             store.clearActiveHce()
             HceKeepAliveService.stop(context.applicationContext)
+            HceKeepAliveService.notifyExternalHceStateChanged(context.applicationContext)
             requestUpdate(context.applicationContext)
         }
     }

@@ -54,10 +54,12 @@ class WidgetTriggerActivity : Activity() {
             if (currentActive == cardId) {
                 store.clearActiveHce()
                 HceKeepAliveService.stop(applicationContext)
+                HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
                 Toast.makeText(applicationContext, "已停止模拟「$name」", Toast.LENGTH_SHORT).show()
             } else if (ndef.isNotEmpty()) {
                 store.setActiveHceCard(cardId, ndef, name)
                 HceKeepAliveService.sync(applicationContext, store)
+                HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
                 Toast.makeText(applicationContext, "已开启模拟「$name」", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(applicationContext, "该卡片无 HCE 数据", Toast.LENGTH_SHORT).show()

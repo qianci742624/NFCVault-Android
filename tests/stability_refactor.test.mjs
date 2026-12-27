@@ -17,6 +17,7 @@ import {
   buildPersistedHistoryEntry,
   createHistoryStore,
   HISTORY_LOG_KEY,
+  HISTORY_SNAPSHOTS_KEY,
   maskUidTail,
 } from "../app/src/main/assets/web/history.mjs";
 import {
@@ -98,45 +99,50 @@ test("3. hideDetails is unified into hideInfo on load/save", () => {
   assert.equal("hideDetails" in legacy, false);
 });
 
-test("4. Read history persists ONLY sanitized summaries and keeps full NDEF/UID/Wi-Fi pass in session memory", () => {
+test("4. Read history keeps masked summaries in log, persists normal tag refill snapshots across restart, and excludes bank/transit cards", () => {
   const storage = makeMemoryStorage();
   const hs = createHistoryStore(storage);
 
-  const sensitiveScan = {
+  const normalScan = {
     uid: "04:AA:BB:CC:DD:EE:FF",
     techs: "NfcA · Ndef",
     chipModel: "NXP NTAG215",
     hasNdef: true,
     ndefSize: 64,
-    ndefBase64: "0xSECRET_NDEF_BASE64",
+    ndefBase64: "0xNORMAL_NDEF_BASE64",
     kind: "wifi",
     summary: "Wi-Fi · MyHomeNet",
     payloadText: "MyHomeNet",
     wifiPass: "SuperSecretWifiPass123!",
   };
+  const bankScan = {
+    uid: "08:11:22:33",
+    techs: "IsoDep",
+    chipModel: "ISO-DEP",
+    hasNdef: false,
+    kind: "uid",
+    transitInfo: { ok: true, cardKind: "bank", cardNo: "6222000011112222" },
+  };
 
-  const entry = hs.record(sensitiveScan);
+  const entry = hs.record(normalScan);
+  const bankEntry = hs.record(bankScan);
   assert.equal(entry.uidMasked, "••:••:EE:FF");
   assert.equal(maskUidTail("04:11:22:33"), "••:••:22:33");
 
-  // Verify localStorage contains ZERO full UID, NDEF, or Wi-Fi password
-  const persistedRaw = storage.getItem(HISTORY_LOG_KEY);
-  assert.ok(persistedRaw);
-  assert.equal(persistedRaw.includes("04:AA:BB:CC"), false);
-  assert.equal(persistedRaw.includes("0xSECRET_NDEF_BASE64"), false);
-  assert.equal(persistedRaw.includes("SuperSecretWifiPass123!"), false);
-  assert.equal(persistedRaw.includes("snapshot"), false);
+  const persistedLog = storage.getItem(HISTORY_LOG_KEY);
+  assert.ok(persistedLog);
+  assert.equal(persistedLog.includes("04:AA:BB:CC"), false);
+  assert.equal(persistedLog.includes("SuperSecretWifiPass123!"), false);
 
-  // Current session memory still has full snapshot for refill
-  const snap = hs.getSessionSnapshot(entry.id);
-  assert.equal(snap.uid, "04:AA:BB:CC:DD:EE:FF");
-  assert.equal(snap.wifiPass, "SuperSecretWifiPass123!");
-
-  // Fresh session after restart has ONLY masked summary, no full snapshot
   const hsAfterRestart = createHistoryStore(storage);
-  assert.equal(hsAfterRestart.entries.length, 1);
-  assert.equal(hsAfterRestart.entries[0].uidMasked, "••:••:EE:FF");
-  assert.equal(hsAfterRestart.getSessionSnapshot(entry.id), null);
+  assert.equal(hsAfterRestart.entries.length, 2);
+  const restored = hsAfterRestart.getSessionSnapshot(entry.id);
+  assert.ok(restored, "Normal tag snapshot should survive restart for refill");
+  assert.equal(restored.uid, "04:AA:BB:CC:DD:EE:FF");
+  assert.equal(restored.ndefBase64, "0xNORMAL_NDEF_BASE64");
+  assert.equal(hsAfterRestart.getSessionSnapshot(bankEntry.id), null, "Bank/transit card must never persist refill snapshot");
+  const rawSnaps = storage.getItem(HISTORY_SNAPSHOTS_KEY) || "";
+  assert.equal(rawSnaps.includes("6222000011112222"), false);
 });
 
 test("5. Legacy unmasked history entries in localStorage are scrubbed on load", () => {
@@ -309,7 +315,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 316 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 317 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -532,7 +538,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.0.0, versionCode 307
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 316"), true);
+  assert.equal(gradle.includes("versionCode = 317"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -754,12 +760,39 @@ test("29. v3.1.0 (316): restore toggleScanMode/#scan-toggle, unify .detail trans
   assert.equal(appSrc.includes("function prewarmThemeDetailOnce()"), true, "Settings-visible theme prewarm must exist");
   assert.equal(appSrc.includes('activePage.classList.add("is-entering")'), true, "Unified layout-before-transition for detail pages");
   assert.equal(appSrc.includes("source-temp-badge"), true, "Temporary write source badge must be rendered");
-  assert.equal(appSrc.includes("含临时内容"), true, "Write source count must flag temporary items");
-  assert.equal(appSrc.includes("临时内容（未存入卡包）"), true, "Write radar subtitle must label temporary source");
+  assert.equal(appSrc.includes("含临时卡片"), true, "Write source count must flag temporary items");
+  assert.equal(appSrc.includes("临时卡片（未保存至卡包）"), true, "Write radar subtitle must label temporary source");
 
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes(".detail.is-entering"), true);
   assert.equal(css.includes(".detail.is-animating"), true);
   assert.equal(css.includes(".source-temp-badge"), true);
   assert.equal(css.includes(".write-source-item.is-temp-source"), true);
+});
+
+
+test("30. v3.1.0 (317): haptic 60ms coalesce, QS tile live sync, unified swipeable temp card, #new-source->Read tab, Workshop/Pro reorder & aligned copy", () => {
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes("onWindowFocusChanged"), true, "Window focus sync must catch QS tile changes");
+  assert.equal(mainKt.includes("lastHapticAtMs"), true, "Native 60ms haptic coalescing must exist");
+
+  const tileKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NfcQuickTileService.kt"), "utf8");
+  assert.equal(tileKt.includes("notifyExternalHceStateChanged"), true, "QS tile must push live state to foreground");
+
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('id="compose"'), false, "Redundant #compose dialog must be removed");
+  assert.equal(html.includes("刚读"), false, "Redundant 刚读 wording must be cleaned up");
+  assert.equal(html.includes("快捷指令 / HA"), true, "Smart Home subtitle must match options and fit without ellipsis");
+
+  const wsPane = html.slice(html.indexOf('data-adv-pane="workshop"'), html.indexOf('data-adv-pane="pro"'));
+  const wsTools = [...wsPane.matchAll(/data-open-tool="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(wsTools, ["clone", "batch-serial", "assets", "checkup", "ntag-pwd", "lock"]);
+
+  const proPane = html.slice(html.indexOf('data-adv-pane="pro"'), html.indexOf('data-adv-pane="geek"'));
+  const proTools = [...proPane.matchAll(/data-open-tool="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(proTools, ["multi-ndef", "m1", "vcard-wifi", "uid-auto"]);
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("if (isTempItem) {"), true, "Both __draft__ and __scanned__ must support swipe-left delete");
+  assert.equal(appSrc.includes('el("radar-box")?.addEventListener("click"'), true, "Radar box must use clean tap without double-haptic long press");
 });
