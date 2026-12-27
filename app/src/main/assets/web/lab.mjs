@@ -197,6 +197,7 @@ export function createLabController(ctx) {
     lookupStickerAsset,
     closeToolSheet,
     shouldRememberTemplateDraft,
+    onInlineFormMutated,
   } = ctx;
 
   let labMode = null;
@@ -232,7 +233,6 @@ export function createLabController(ctx) {
 
   function clearTemplateForm(key) {
     if (key === "music-tpl") {
-      if (el("lab-tpl-name")) el("lab-tpl-name").value = "";
       if (el("lab-tpl-url")) el("lab-tpl-url").value = "";
       if (el("lab-tpl-fetch-cover")) el("lab-tpl-fetch-cover").checked = false;
       lastMusicDirectScheme = "";
@@ -266,9 +266,10 @@ export function createLabController(ctx) {
       setLabStatus("lab-tpl-preview", "");
       return;
     }
-    if (resolved.extractedTitle && el("lab-tpl-name") && !el("lab-tpl-name").value.trim()) {
-      el("lab-tpl-name").value = resolved.extractedTitle;
+    if (resolved.extractedTitle && el("card-name") && !el("card-name").value.trim()) {
+      el("card-name").value = resolved.extractedTitle;
     }
+    onInlineFormMutated?.();
     lastMusicDirectScheme = resolved.directScheme || "";
     if (rowEl) rowEl.hidden = false;
     if (copyBtn) copyBtn.hidden = !lastMusicDirectScheme;
@@ -453,8 +454,8 @@ export function createLabController(ctx) {
     };
   }
 
-  function buildLabTemplateCard() {
-    const rawInput = el("lab-tpl-url").value.trim();
+  function buildLabTemplateCard(overrideName = "") {
+    const rawInput = (el("lab-tpl-url")?.value || "").trim();
     if (!rawInput) {
       showToast("请先粘贴分享链接或分享口令", true);
       return null;
@@ -464,7 +465,7 @@ export function createLabController(ctx) {
       showToast("未识别到有效链接，请检查输入", true);
       return null;
     }
-    const name = el("lab-tpl-name").value.trim() || resolved.extractedTitle || resolved.defaultName;
+    const name = String(overrideName || el("card-name")?.value || "").trim() || resolved.extractedTitle || resolved.defaultName;
     const b64 = resolved.aarPkg
       ? (bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "url", value1: resolved.finalUri }]), resolved.aarPkg) || "")
       : (bridge?.encodeNdef?.("url", resolved.finalUri, "") || "");
@@ -691,39 +692,6 @@ export function createLabController(ctx) {
     },
   });
 
-  el("lab-tpl-save")?.addEventListener("click", () => {
-    const card = buildLabTemplateCard();
-    if (!card) return;
-    const saved = commitCards((draft) => {
-      draft.unshift(card);
-      return draft;
-    });
-    if (!saved) return;
-    renderWallet();
-    renderWriteSources();
-    maybeFetchMusicCover(card);
-    if (!shouldRememberTemplateDraft?.()) clearTemplateForm("music-tpl");
-    closeToolSheet?.();
-    showToast(`已将「${card.name}」存入卡包`, false);
-  });
-
-  el("lab-tpl-write")?.addEventListener("click", () => {
-    const card = buildLabTemplateCard();
-    if (!card) return;
-    const saved = commitCards((draft) => {
-      draft.unshift(card);
-      return draft;
-    });
-    if (!saved) return;
-    renderWallet();
-    maybeFetchMusicCover(card);
-    if (!shouldRememberTemplateDraft?.()) clearTemplateForm("music-tpl");
-    closeToolSheet?.();
-    openDetail(null);
-    selectWriteWithCard(card.id);
-    showToast(`已创建「${card.name}」，将贴纸贴近背面即可写入`, false);
-  });
-
   return {
     stopLabTools,
     handleLabTagScanned,
@@ -731,5 +699,8 @@ export function createLabController(ctx) {
     syncLabButtons,
     clearInspectResult,
     clearTemplateForm,
+    buildMusicCard: buildLabTemplateCard,
+    maybeFetchMusicCover,
+    resolveMusicCardTarget,
   };
 }

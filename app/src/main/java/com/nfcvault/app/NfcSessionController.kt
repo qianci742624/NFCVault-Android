@@ -314,12 +314,6 @@ internal class NfcSessionController(
                     store.isM1UseDefaultKeys()
                 )
                 "transit_read" -> TransitCardReader.readCard(tag)
-                "identity_read" -> IdentityCardReader.readIdentityCard(
-                    tag,
-                    params.optString("docNumber", ""),
-                    params.optString("birthDate", ""),
-                    params.optString("expiryDate", "")
-                )
                 "raw_apdu" -> RawApduEngine.executeScript(
                     tag,
                     params.optString("protocol", "isodep"),

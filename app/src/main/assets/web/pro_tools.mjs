@@ -96,6 +96,7 @@ export function createProToolsController(ctx) {
     emitHaptic,
     syncBackInterceptor,
     syncPageScrollLock,
+    onInlineFormMutated,
   } = ctx;
 
   let activeProTool = "";
@@ -192,7 +193,6 @@ export function createProToolsController(ctx) {
       ["m1-cuid-btn", "m1_write_cuid", "写入 CUID 0块", "取消写入"],
       ["m1-write-dump-btn", "m1_write_dump", "回写整卡", "取消写入"],
       ["transit-read-btn", "transit_read", "贴卡查询", "取消查询"],
-      ["id-read-btn", "identity_read", "贴卡读取", "取消读取"],
       ["apdu-run-btn", "raw_apdu", "贴卡执行脚本", "取消执行"],
       ["checkup-run-btn", "tag_checkup", "贴卡体检", "取消体检"],
       ["uid-auto-listen-btn", "uid_auto", "开启 UID 自动化监听", "停止 UID 监听"],
@@ -247,31 +247,26 @@ export function createProToolsController(ctx) {
           b.classList.remove("is-active");
         }
       }
-      if (el("tpl-app-name")) el("tpl-app-name").value = "";
       if (el("tpl-app-uri")) el("tpl-app-uri").value = "";
       if (el("tpl-app-pkg")) el("tpl-app-pkg").value = "";
       return;
     }
     if (toolKey === "car-nav") {
-      if (el("tpl-nav-name")) el("tpl-nav-name").value = "";
       if (el("tpl-nav-dest")) el("tpl-nav-dest").value = "";
       if (el("tpl-nav-coords")) el("tpl-nav-coords").value = "";
       return;
     }
     if (toolKey === "bt-oob") {
-      if (el("tpl-bt-name")) el("tpl-bt-name").value = "";
       if (el("tpl-bt-mac")) el("tpl-bt-mac").value = "";
       if (el("tpl-bt-devname")) el("tpl-bt-devname").value = "";
       return;
     }
     if (toolKey === "move-car") {
-      if (el("tpl-move-name")) el("tpl-move-name").value = "";
       if (el("tpl-move-phone")) el("tpl-move-phone").value = "";
       if (el("tpl-move-body")) el("tpl-move-body").value = "";
       return;
     }
     if (toolKey === "smart-home") {
-      if (el("tpl-home-name")) el("tpl-home-name").value = "";
       if (el("tpl-home-sc-name")) el("tpl-home-sc-name").value = "";
       if (el("tpl-home-wh-url")) el("tpl-home-wh-url").value = "";
       return;
@@ -313,7 +308,6 @@ export function createProToolsController(ctx) {
       return;
     }
     if (toolKey === "auto-task") {
-      if (el("auto-card-name")) el("auto-card-name").value = "";
       autoSteps = [{ type: "volume_media", value1: "50", value2: "" }];
       renderAutoSteps();
       return;
@@ -625,7 +619,6 @@ export function createProToolsController(ctx) {
   }
 
   function clearTransitQueryUi() {
-    clearIdentityResultUi();
     transitViews.transit.data = null;
     transitViews.transit.revealed = false;
     transitViews.transit.logsExpanded = false;
@@ -692,14 +685,15 @@ export function createProToolsController(ctx) {
     for (const b of el("tpl-app-presets").querySelectorAll("button[data-app-preset]")) {
       b.classList.toggle("is-active", b.dataset.appPreset === key);
     }
-    if (el("tpl-app-name")) el("tpl-app-name").value = p.name;
+    if (el("card-name")) el("card-name").value = p.name;
     if (el("tpl-app-uri")) el("tpl-app-uri").value = p.uri;
     if (el("tpl-app-pkg")) el("tpl-app-pkg").value = p.pkg;
     emitHaptic?.(false);
+    onInlineFormMutated?.();
   });
 
-  function buildAppLaunchCard() {
-    const name = (el("tpl-app-name")?.value || "").trim() || "App 快捷启动";
+  function buildAppLaunchCard(overrideName = "") {
+    const name = String(overrideName || el("card-name")?.value || "").trim() || "App 快捷启动";
     const uri = (el("tpl-app-uri")?.value || "").trim();
     const pkg = (el("tpl-app-pkg")?.value || "").trim();
     if (!uri && !pkg) {
@@ -723,8 +717,6 @@ export function createProToolsController(ctx) {
       theme: presetTheme,
     });
   }
-  el("tpl-app-save")?.addEventListener("click", () => saveGeneratedCard(buildAppLaunchCard(), false, "app-launch"));
-  el("tpl-app-write")?.addEventListener("click", () => saveGeneratedCard(buildAppLaunchCard(), true, "app-launch"));
 
   el("tpl-nav-app-seg")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-nav-app]");
@@ -738,7 +730,7 @@ export function createProToolsController(ctx) {
     emitHaptic?.(false);
   });
 
-  function buildCarNavCard() {
+  function buildCarNavCard(overrideName = "") {
     const dest = (el("tpl-nav-dest")?.value || "").trim();
     const coordsRaw = (el("tpl-nav-coords")?.value || "").trim().replace(/，/g, ",");
     const parts = coordsRaw ? coordsRaw.split(",").map((s) => s.trim()) : [];
@@ -786,7 +778,7 @@ export function createProToolsController(ctx) {
       showToast("导航卡片编码失败", true);
       return null;
     }
-    const name = (el("tpl-nav-name")?.value || "").trim() || `导航 · ${dest || coordsRaw}`;
+    const name = String(overrideName || el("card-name")?.value || "").trim() || `导航 · ${dest || coordsRaw}`;
     return makeCardShell({
       name,
       kind: "url",
@@ -797,10 +789,8 @@ export function createProToolsController(ctx) {
       theme: "glacier",
     });
   }
-  el("tpl-nav-save")?.addEventListener("click", () => saveGeneratedCard(buildCarNavCard(), false, "car-nav"));
-  el("tpl-nav-write")?.addEventListener("click", () => saveGeneratedCard(buildCarNavCard(), true, "car-nav"));
 
-  function buildBtOobCard() {
+  function buildBtOobCard(overrideName = "") {
     const mac = (el("tpl-bt-mac")?.value || "").trim();
     const clean = mac.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
     if (clean.length !== 12) {
@@ -814,7 +804,7 @@ export function createProToolsController(ctx) {
       return null;
     }
     const formattedMac = clean.replace(/(..)(?=.)/g, "$1:");
-    const name = (el("tpl-bt-name")?.value || "").trim() || (devName ? `蓝牙 · ${devName}` : `蓝牙 ${formattedMac.slice(-5)}`);
+    const name = String(overrideName || el("card-name")?.value || "").trim() || (devName ? `蓝牙 · ${devName}` : `蓝牙 ${formattedMac.slice(-5)}`);
     return makeCardShell({
       name,
       kind: "bluetooth",
@@ -826,8 +816,6 @@ export function createProToolsController(ctx) {
       theme: "indigo",
     });
   }
-  el("tpl-bt-save")?.addEventListener("click", () => saveGeneratedCard(buildBtOobCard(), false, "bt-oob"));
-  el("tpl-bt-write")?.addEventListener("click", () => saveGeneratedCard(buildBtOobCard(), true, "bt-oob"));
 
   el("tpl-move-seg")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-move-mode]");
@@ -842,7 +830,7 @@ export function createProToolsController(ctx) {
     emitHaptic?.(false);
   });
 
-  function buildMoveCarCard() {
+  function buildMoveCarCard(overrideName = "") {
     const phone = (el("tpl-move-phone")?.value || "").trim();
     if (!phone) {
       showToast("请输入联系电话", true);
@@ -857,7 +845,7 @@ export function createProToolsController(ctx) {
       showToast("联系卡片编码失败", true);
       return null;
     }
-    const name = (el("tpl-move-name")?.value || "").trim() || (moveModeKey === "sms" ? `快捷短信 · ${phone}` : `快捷拨号 · ${phone}`);
+    const name = String(overrideName || el("card-name")?.value || "").trim() || (moveModeKey === "sms" ? `快捷短信 · ${phone}` : `快捷拨号 · ${phone}`);
     return makeCardShell({
       name,
       kind: "url",
@@ -867,8 +855,6 @@ export function createProToolsController(ctx) {
       theme: "amber",
     });
   }
-  el("tpl-move-save")?.addEventListener("click", () => saveGeneratedCard(buildMoveCarCard(), false, "move-car"));
-  el("tpl-move-write")?.addEventListener("click", () => saveGeneratedCard(buildMoveCarCard(), true, "move-car"));
 
   el("tpl-home-seg")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-home-mode]");
@@ -884,7 +870,7 @@ export function createProToolsController(ctx) {
     emitHaptic?.(false);
   });
 
-  function buildSmartHomeCard() {
+  function buildSmartHomeCard(overrideName = "") {
     let uri = "";
     let defaultName = "";
     if (homeModeKey === "shortcut") {
@@ -908,7 +894,7 @@ export function createProToolsController(ctx) {
       showToast("智能家居卡片编码失败", true);
       return null;
     }
-    const name = (el("tpl-home-name")?.value || "").trim() || defaultName;
+    const name = String(overrideName || el("card-name")?.value || "").trim() || defaultName;
     return makeCardShell({
       name,
       kind: "url",
@@ -918,8 +904,6 @@ export function createProToolsController(ctx) {
       theme: "teal",
     });
   }
-  el("tpl-home-save")?.addEventListener("click", () => saveGeneratedCard(buildSmartHomeCard(), false, "smart-home"));
-  el("tpl-home-write")?.addEventListener("click", () => saveGeneratedCard(buildSmartHomeCard(), true, "smart-home"));
 
   el("ntag-pwd-set-btn")?.addEventListener("click", () => {
     const newPassword = (el("ntag-pwd-new")?.value || "").trim();
@@ -1641,16 +1625,6 @@ export function createProToolsController(ctx) {
         return;
       }
 
-      if (tool === "identity_read") {
-        if (ok) {
-          setStatus("id-status", "");
-          renderIdentityResult(res);
-        } else {
-          setStatus("id-status", msg, "error");
-        }
-        return;
-      }
-
       if (tool === "ntag_set_pwd" || tool === "ntag_clear_pwd" || tool === "ntag_verify_pwd") {
         setStatus("ntag-pwd-status", msg, ok ? "ok" : "error");
       } else if (tool === "ntag_dump") {
@@ -1685,23 +1659,6 @@ export function createProToolsController(ctx) {
         renderM1Dict();
       }
       showToast(res.message || "密钥字典已更新", false);
-    },
-    onMrzScanned(res) {
-      if (!res) return;
-      if (!res.ok) {
-        if (res.error) showToast(res.error, true);
-        return;
-      }
-      if (el("id-doc-no")) el("id-doc-no").value = res.docNumber || "";
-      if (el("id-dob")) el("id-dob").value = res.birthDate || "";
-      if (el("id-exp")) el("id-exp").value = res.expiryDate || "";
-      showToast(`已识别 ${res.format || "MRZ"} 机读码，请将证件贴近背面`, false);
-      armProTool(
-        "identity_read",
-        { docNumber: res.docNumber || "", birthDate: res.birthDate || "", expiryDate: res.expiryDate || "" },
-        "id-status",
-        "已自动填入 MRZ 密钥，请将护照/通行证贴近手机背面 1–2 秒…"
-      );
     },
     onAutomationResult(res) {
       if (!res) return;
@@ -2100,13 +2057,13 @@ export function createProToolsController(ctx) {
           valControl.append(o);
         }
         step.value1 = valControl.value;
-        valControl.addEventListener("change", () => { step.value1 = valControl.value; });
+        valControl.addEventListener("change", () => { step.value1 = valControl.value; onInlineFormMutated?.(); });
       } else {
         valControl = document.createElement("input");
         valControl.type = step.type === "volume_media" || step.type === "delay" ? "number" : "text";
         valControl.placeholder = meta.ph;
         valControl.value = step.value1 || "";
-        valControl.addEventListener("input", () => { step.value1 = valControl.value; });
+        valControl.addEventListener("input", () => { step.value1 = valControl.value; onInlineFormMutated?.(); });
       }
 
       card.append(head, valControl);
@@ -2119,10 +2076,11 @@ export function createProToolsController(ctx) {
     if (!btn) return;
     const p = AUTO_PRESETS[btn.dataset.autoPreset];
     if (!p) return;
-    if (el("auto-card-name")) el("auto-card-name").value = p.name;
+    if (el("card-name")) el("card-name").value = p.name;
     autoSteps = p.steps.map((s) => ({ ...s }));
     renderAutoSteps();
     emitHaptic?.(false);
+    onInlineFormMutated?.();
   });
 
   el("auto-add-step")?.addEventListener("click", () => {
@@ -2140,17 +2098,17 @@ export function createProToolsController(ctx) {
   el("auto-test-btn")?.addEventListener("click", () => {
     const valid = collectValidAutoSteps();
     if (!valid.length) return showToast("请至少填写一步有效动作", true);
-    const title = (el("auto-card-name")?.value || "").trim() || "组合任务测试";
+    const title = (el("card-name")?.value || "").trim() || "组合任务测试";
     bridge?.runAutomationStepsAsync?.(JSON.stringify(valid), title);
   });
 
-  function buildAutoTaskCard() {
+  function buildAutoTaskCard(overrideName = "") {
     const valid = collectValidAutoSteps();
     if (!valid.length) {
       showToast("请至少填写一步有效动作", true);
       return null;
     }
-    const name = (el("auto-card-name")?.value || "").trim() || `组合任务 (${valid.length}步)`;
+    const name = String(overrideName || el("card-name")?.value || "").trim() || `组合任务 (${valid.length}步)`;
     const id = "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     const triggerUri = `nfcvault://auto/${id}`;
     const b64 = bridge?.encodeNdef?.("url", triggerUri, "") || "";
@@ -2175,120 +2133,39 @@ export function createProToolsController(ctx) {
     return shell;
   }
 
-  el("auto-save-btn")?.addEventListener("click", () => saveGeneratedCard(buildAutoTaskCard(), false, "auto-task"));
-  el("auto-write-btn")?.addEventListener("click", () => saveGeneratedCard(buildAutoTaskCard(), true, "auto-task"));
   renderAutoSteps();
 
 
-  // =========================================================================
-  // v3.1.0 (313) Identity Card Offline Reader (ICAO 9303 BAC + CN ID + SSC)
-  // =========================================================================
-  let lastIdentityData = null;
-  let identityRevealed = false;
-
-  function clearIdentityResultUi() {
-    lastIdentityData = null;
-    identityRevealed = false;
-    if (el("id-result")) el("id-result").hidden = true;
-    if (el("id-res-photo")) {
-      el("id-res-photo").hidden = true;
-      el("id-res-photo").removeAttribute("src");
-    }
-    if (el("id-res-fields")) el("id-res-fields").replaceChildren();
-    setStatus("id-status", "");
+  function buildInlineSceneCard(sceneKey, overrideName = "") {
+    if (sceneKey === "app-launch") return buildAppLaunchCard(overrideName);
+    if (sceneKey === "car-nav") return buildCarNavCard(overrideName);
+    if (sceneKey === "bt-oob") return buildBtOobCard(overrideName);
+    if (sceneKey === "move-car") return buildMoveCarCard(overrideName);
+    if (sceneKey === "smart-home") return buildSmartHomeCard(overrideName);
+    if (sceneKey === "auto-task") return buildAutoTaskCard(overrideName);
+    return null;
   }
 
-  function paintIdentityResult() {
-    const res = lastIdentityData;
-    const box = el("id-result");
-    if (!box || !res) return;
-    box.hidden = false;
-    if (el("id-res-title")) el("id-res-title").textContent = res.title || "电子证件";
-    if (el("id-res-sub")) el("id-res-sub").textContent = res.subtitle || "";
-    if (el("id-res-note")) el("id-res-note").textContent = res.note || "";
-
-    const eyeBtn = el("id-eye-btn");
-    if (eyeBtn) {
-      eyeBtn.setAttribute("aria-pressed", String(identityRevealed));
-      const offIco = eyeBtn.querySelector(".eye-icon-off");
-      const onIco = eyeBtn.querySelector(".eye-icon-on");
-      if (offIco) offIco.hidden = identityRevealed;
-      if (onIco) onIco.hidden = !identityRevealed;
-    }
-
-    const photoEl = el("id-res-photo");
-    if (photoEl) {
-      if (res.photoDataUrl && identityRevealed) {
-        photoEl.src = res.photoDataUrl;
-        photoEl.hidden = false;
-      } else {
-        photoEl.hidden = true;
-        photoEl.removeAttribute("src");
-      }
-    }
-
-    const list = el("id-res-fields");
-    if (list) {
-      list.replaceChildren();
-      const fields = Array.isArray(res.fields) ? res.fields : [];
-      for (const f of fields) {
-        const row = document.createElement("div");
-        row.className = "fact-row";
-        const k = document.createElement("span");
-        k.textContent = f.label || "";
-        const v = document.createElement("b");
-        v.textContent = identityRevealed ? (f.full || f.masked || "—") : (f.masked || "—");
-        row.append(k, v);
-        list.append(row);
-      }
-    }
+  function hasInlineSceneInput(sceneKey) {
+    if (sceneKey === "app-launch") return Boolean((el("tpl-app-uri")?.value || "").trim() || (el("tpl-app-pkg")?.value || "").trim());
+    if (sceneKey === "car-nav") return Boolean((el("tpl-nav-dest")?.value || "").trim() || (el("tpl-nav-coords")?.value || "").trim());
+    if (sceneKey === "bt-oob") return Boolean((el("tpl-bt-mac")?.value || "").trim() || (el("tpl-bt-devname")?.value || "").trim());
+    if (sceneKey === "move-car") return Boolean((el("tpl-move-phone")?.value || "").trim() || (el("tpl-move-body")?.value || "").trim());
+    if (sceneKey === "smart-home") return Boolean((el("tpl-home-sc-name")?.value || "").trim() || (el("tpl-home-wh-url")?.value || "").trim());
+    if (sceneKey === "auto-task") return collectValidAutoSteps().length > 0;
+    return false;
   }
-
-  function renderIdentityResult(res) {
-    lastIdentityData = res;
-    identityRevealed = false;
-    paintIdentityResult();
-  }
-
-  el("id-eye-btn")?.addEventListener("click", () => {
-    if (!lastIdentityData) return;
-    identityRevealed = !identityRevealed;
-    emitHaptic?.(false);
-    paintIdentityResult();
-  });
-
-  el("id-scan-mrz-btn")?.addEventListener("click", () => {
-    emitHaptic?.(false);
-    if (typeof bridge?.scanMrzCode === "function") {
-      bridge.scanMrzCode();
-    } else {
-      showToast("当前环境不支持相机扫描 MRZ，请手动输入三项", true);
-    }
-  });
-
-  el("id-clear-mrz-btn")?.addEventListener("click", () => {
-    for (const id of ["id-doc-no", "id-dob", "id-exp"]) {
-      if (el(id)) el(id).value = "";
-    }
-    clearIdentityResultUi();
-  });
-
-  el("id-read-btn")?.addEventListener("click", () => {
-    const docNumber = (el("id-doc-no")?.value || "").trim().toUpperCase();
-    const birthDate = (el("id-dob")?.value || "").trim();
-    const expiryDate = (el("id-exp")?.value || "").trim();
-    const hasPartial = Boolean(docNumber || birthDate || expiryDate);
-    if (hasPartial && (!docNumber || !/^\d{6}$/.test(birthDate) || !/^\d{6}$/.test(expiryDate))) {
-      return showToast("护照/通行证需填写完整证件号与 6 位 YYMMDD 生日和有效期（身份证/社保卡请留空）", true);
-    }
-    const prompt = docNumber
-      ? "请将电子护照/通行证紧贴手机背面 1–2 秒完成 BAC 解密…"
-      : "请将二代身份证或三代社保卡贴近手机背面…";
-    armProTool("identity_read", { docNumber, birthDate, expiryDate }, "id-status", prompt);
-  });
 
   return {
     stopProTools,
+    buildInlineSceneCard,
+    hasInlineSceneInput,
+    clearToolPaneInputs,
+    applySceneGridExpanded,
+    getMoveMode: () => moveModeKey,
+    getHomeMode: () => homeModeKey,
+    getNavApp: () => navAppKey,
+    hasAutoSteps: () => collectValidAutoSteps().length > 0,
     openToolSheet,
     handleBatchSerialTagWritten,
     stopBatchSerial,

@@ -127,11 +127,6 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun scanMrzCode() {
-        activity.launchMrzScanner()
-    }
-
-    @JavascriptInterface
     fun describeNdef(base64: String): String = try {
         val decoded = Base64.decode(base64, Base64.DEFAULT)
         val message = android.nfc.NdefMessage(decoded)

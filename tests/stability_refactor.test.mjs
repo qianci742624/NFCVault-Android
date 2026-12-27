@@ -309,7 +309,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 313 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 314 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -532,7 +532,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.0.0, versionCode 307
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 313"), true);
+  assert.equal(gradle.includes("versionCode = 314"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -624,10 +624,11 @@ test("23. v3.1.0 checks: 3 UI polish fixes + wallet groups + optional music cove
   assert.equal(html.includes('id="edit-group"'), true);
   assert.equal(html.includes('id="wallet-active-filter"'), true);
   assert.equal(html.includes('id="lab-tpl-fetch-cover"'), true);
-  assert.equal(html.includes('id="scan-health-box"'), true);
+  assert.equal(html.includes('id="scan-health-top"'), true);
+  assert.equal(html.includes('id="scan-health-warn"'), true);
   assert.equal(html.includes('data-tool-pane="checkup"'), true);
   assert.equal(html.includes('data-tool-pane="batch-serial"'), true);
-  assert.equal(html.includes('data-tool-pane="auto-task"'), true);
+  assert.equal(html.includes('auto-task'), true); // 314 moved to scene builder
   assert.equal(html.includes('id="m1-dict-fold"'), true);
 
   const manifest = fs.readFileSync(path.resolve("app/src/main/AndroidManifest.xml"), "utf8");
@@ -677,21 +678,23 @@ test("25. v3.1.0 (312) UI polish: scene collapse toggle (展开/隐藏), clean s
 });
 
 
-test("26. v3.1.0 (313): launchVeil cold-start fix, theme pre-warm, inline read history, cross-tab return, unified bottom-sheet modals & offline identity reader", () => {
+test("26. v3.1.0 (313->314): launchVeil cold-start fix, theme pre-warm, inline read history, cross-tab return, unified bottom-sheet modals & ML Kit/ID fully removed", () => {
   const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
   assert.equal(mainKt.includes("addOnPreDrawListener"), false, "Blocking OnPreDrawListener must be removed");
   assert.equal(mainKt.includes("dismissLaunchVeil()"), true);
-  assert.equal(mainKt.includes("launchMrzScanner()"), true);
+  assert.equal(mainKt.includes("launchMrzScanner"), false, "MRZ scanner must be removed");
 
-  assert.equal(fs.existsSync(path.resolve("app/src/main/java/com/nfcvault/app/IdentityCardReader.kt")), true);
-  assert.equal(fs.existsSync(path.resolve("app/src/main/java/com/nfcvault/app/MrzScanActivity.kt")), true);
+  assert.equal(fs.existsSync(path.resolve("app/src/main/java/com/nfcvault/app/IdentityCardReader.kt")), false);
+  assert.equal(fs.existsSync(path.resolve("app/src/main/java/com/nfcvault/app/MrzScanActivity.kt")), false);
+
+  const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
+  assert.equal(gradle.includes("mlkit"), false, "ML Kit OCR dependency must be removed");
 
   const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
   assert.equal(html.includes('id="read-open-transit"'), false, "Redundant read-open-transit button must be removed");
+  assert.equal(html.includes('id="identity-card-section"'), false, "Identity card section must be removed");
   assert.equal(html.includes('id="read-history-toggle"'), true);
   assert.equal(html.includes('id="read-history-collapse"'), true);
-  assert.equal(html.includes('id="id-read-btn"'), true);
-  assert.equal(html.includes('id="id-scan-mrz-btn"'), true);
   assert.equal(html.includes('class="modal-sheet-dialog"'), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
@@ -702,4 +705,24 @@ test("26. v3.1.0 (313): launchVeil cold-start fix, theme pre-warm, inline read h
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes("dialog.modal-sheet-dialog"), true);
   assert.equal(css.includes("@keyframes modalSheetUp"), true);
+});
+
+test("27. v3.1.0 (314) Unified Read Builder: single scan health card, 2x4 inline scenes, stacked Save/Write (Way A), live capacity & separate history card", () => {
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('id="scan-health-box"'), false, "Duplicate scan-health-box must be consolidated");
+  assert.equal(html.includes('id="scan-direct-write"'), false, "Old duplicate scan-direct-write must be consolidated into #write-direct-btn");
+  assert.equal(html.includes('id="scan-compact-bar"'), true);
+  assert.equal(html.includes('class="surface read-history-card"'), true);
+  assert.equal(html.includes('id="write-direct-btn"'), true);
+  assert.equal(html.includes('id="form-cap-hint"'), true);
+  assert.equal(html.includes('id="active-scene-chip"'), true);
+  assert.equal(html.includes('data-prefix="tel:"'), false, "Redundant URL prefix chips must be removed");
+  const inlineSceneCount = (html.match(/data-inline-scene="/g) || []).length;
+  assert.equal(inlineSceneCount, 8, "Should have exact 2x4 (8) deduplicated inline scenarios");
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("function buildCurrentFormCard()"), true);
+  assert.equal(appSrc.includes("function updateFormCapacityHint()"), true);
+  assert.equal(appSrc.includes("function setScanPreviewCompact("), true);
+  assert.equal(appSrc.includes('el("write-direct-btn")'), true);
 });

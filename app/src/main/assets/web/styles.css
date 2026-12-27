@@ -3999,36 +3999,6 @@ html.simulating #wallet-filter-bar {
   display: none;
 }
 
-/* Identity Card Reader (ICAO 9303 BAC + CN ID + 3rd-Gen SSC) */
-.id-mrz-bar {
-  display: flex;
-  gap: 8px;
-  margin: 8px 0 4px;
-}
-.id-mrz-bar > :first-child {
-  flex: 1;
-}
-.id-mrz-grid {
-  display: grid;
-  grid-template-columns: 1.35fr 1fr 1fr;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.id-mrz-grid input {
-  font-family: var(--font-mono);
-  font-size: 0.78125rem;
-  padding: 0 10px;
-}
-.id-res-photo {
-  width: 88px;
-  height: 112px;
-  object-fit: cover;
-  border-radius: 14px;
-  background: var(--well);
-  align-self: flex-start;
-  margin: 4px 0;
-}
-
 /* Unified Bottom-Sheet Modals (Portrait: slide up from bottom; Desktop/Wide >= 720px: centered card) */
 .modal-sheet-handle {
   width: 36px;
@@ -4099,4 +4069,131 @@ dialog.modal-sheet-dialog::backdrop {
   visibility: hidden !important;
   pointer-events: none !important;
   animation: none !important;
+}
+
+/* ==========================================================================
+   v3.1.0 (314) Unified In-Place Read Builder, 2-Card Layout & Live Capacity
+   ========================================================================== */
+.read-history-card {
+  margin-top: 12px;
+  padding: 13px 16px !important;
+}
+.scan-compact-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.scan-compact-bar[hidden],
+.scan-preview-body[hidden] {
+  display: none !important;
+}
+.scan-compact-text {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.scan-compact-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.scan-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.scan-content-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+  cursor: pointer;
+}
+.scan-content-clamp.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+}
+.cap-fill.is-warn {
+  background: #f59e0b;
+}
+.cap-fill.is-danger {
+  background: var(--danger, #e11d48);
+}
+
+.scene-tpl-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.active-scene-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 640;
+  cursor: pointer;
+}
+.active-scene-chip[hidden] {
+  display: none !important;
+}
+.scene-tile.is-active {
+  background: color-mix(in srgb, var(--accent) 15%, var(--well));
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.scene-tile.is-active .scene-ico {
+  background: var(--accent);
+  color: var(--on-primary, #ffffff);
+}
+.inline-scene-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.inline-scene-pane[hidden] {
+  display: none !important;
+}
+.form-cap-hint {
+  margin: -2px 2px 0;
+  font-size: 0.72rem;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.form-cap-hint[hidden] {
+  display: none !important;
+}
+.form-cap-hint.is-warn {
+  color: #d97706;
+}
+:root[data-effective="dark"] .form-cap-hint.is-warn {
+  color: #fbbf24;
+}
+.form-cap-hint.is-danger {
+  color: var(--danger, #e11d48);
+}
+.read-action-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 2px;
+}
+.read-action-stack > button {
+  width: 100%;
 }

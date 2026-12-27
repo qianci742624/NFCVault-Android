@@ -121,13 +121,13 @@
             <div class="header-line">
               <h1>读取</h1>
               <div class="head-actions">
-                <button id="clear-form" type="button" class="mini-action" disabled>一键清除</button>
+                <button id="clear-form" type="button" class="mini-action" disabled hidden>一键清除</button>
                 <button id="scan-toggle" type="button" class="mini-action accent-action">开始读取</button>
               </div>
             </div>
           </header>
-          <section class="surface">
 
+          <section class="surface read-main-card">
             <div id="radar-box" class="radar-box">
               <div class="radar-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -143,73 +143,296 @@
             </div>
 
             <div id="scan-preview" class="scan-preview" hidden>
-              <!-- Smart Transit / Bank Card Auto-Result (Default Masked, Tap Eye to Reveal) -->
-              <div id="read-transit-card" class="transit-card-box" hidden>
-                <div class="transit-head-row">
-                  <strong id="rt-name" class="transit-title">—</strong>
-                  <button id="rt-eye-btn" type="button" class="eye-toggle-btn" aria-label="显示完整卡号与隐私信息" aria-pressed="false" title="显示/隐藏隐私信息">
-                    <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
-                    <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
-                  </button>
+              <!-- Compact collapsed bar when user switches to a scenario template -->
+              <div id="scan-compact-bar" class="scan-compact-bar" hidden>
+                <span id="scan-compact-text" class="scan-compact-text">—</span>
+                <div class="scan-compact-actions">
+                  <button id="scan-expand-btn" type="button" class="mini-action">展开</button>
+                  <button id="scan-clear-btn" type="button" class="mini-action">清除</button>
                 </div>
-                <button id="rt-no" type="button" class="transit-pan-btn" title="展开明文后轻点复制">—</button>
-                <div class="transit-bal-row">
-                  <div id="rt-balance" class="transit-bal" hidden>—</div>
-                  <p id="rt-balance-note" class="micro-note transit-bal-note"></p>
-                </div>
-                <div class="inspect-grid">
-                  <div><span>UID</span><code id="rt-uid">—</code></div>
-                  <div><span>有效期</span><span id="rt-exp">—</span></div>
-                </div>
-                <div id="rt-logs" class="transit-logs"></div>
               </div>
 
-              <!-- Unified Tag Health & Inspection Summary -->
-              <div id="scan-health-top" class="inspect-top" hidden>
-                <strong id="scan-chip-name">—</strong>
-                <div class="lab-badges" id="scan-badges"></div>
-              </div>
-              <div class="cap-wrap" id="scan-cap-wrap" hidden>
-                <div class="cap-head"><span>容量占用</span><span id="scan-cap-text">0 / 0 B</span></div>
-                <div class="cap-bar"><div class="cap-fill" id="scan-cap-fill" style="width:0%"></div></div>
-              </div>
-              <div class="preview-row">
-                <span>UID</span>
-                <code id="scan-uid">—</code>
-              </div>
-              <div class="preview-row">
-                <span>协议 / SAK</span>
-                <code id="scan-tech">—</code>
-              </div>
-              <div class="preview-row">
-                <span>内容</span>
-                <span id="scan-content">—</span>
-              </div>
-              <div id="scan-diag" class="scan-diag" hidden></div>
-              <div id="scan-health-box" class="scan-health-box" hidden>
-                <div class="health-head">
-                  <strong id="scan-health-chip">—</strong>
-                  <span id="scan-health-score" class="lab-badge">良好</span>
+              <div id="scan-preview-body" class="scan-preview-body">
+                <!-- Smart Transit / Bank Card Auto-Result (Default Masked, Tap Eye to Reveal) -->
+                <div id="read-transit-card" class="transit-card-box" hidden>
+                  <div class="transit-head-row">
+                    <strong id="rt-name" class="transit-title">—</strong>
+                    <button id="rt-eye-btn" type="button" class="eye-toggle-btn" aria-label="显示完整卡号与隐私信息" aria-pressed="false" title="显示/隐藏隐私信息">
+                      <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
+                      <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+                    </button>
+                  </div>
+                  <button id="rt-no" type="button" class="transit-pan-btn" title="展开明文后轻点复制">—</button>
+                  <div class="transit-bal-row">
+                    <div id="rt-balance" class="transit-bal" hidden>—</div>
+                    <p id="rt-balance-note" class="micro-note transit-bal-note"></p>
+                  </div>
+                  <div class="inspect-grid">
+                    <div><span>UID</span><code id="rt-uid">—</code></div>
+                    <div><span>有效期</span><span id="rt-exp">—</span></div>
+                  </div>
+                  <div id="rt-logs" class="transit-logs"></div>
                 </div>
-                <div class="health-bar-track" id="scan-health-cap-wrap" hidden>
-                  <div class="health-bar-fill" id="scan-health-cap-fill"></div>
+
+                <!-- Consolidated Single Tag Health & Inspection Summary -->
+                <div id="scan-health-top" class="inspect-top" hidden>
+                  <strong id="scan-chip-name">—</strong>
+                  <div class="lab-badges" id="scan-badges"></div>
                 </div>
-                <p class="micro-note" id="scan-health-meta"></p>
-                <p class="micro-note health-warn" id="scan-health-warn" hidden></p>
+                <div class="cap-wrap" id="scan-cap-wrap" hidden>
+                  <div class="cap-head"><span>容量占用</span><span id="scan-cap-text">0 / 0 B</span></div>
+                  <div class="cap-bar"><div class="cap-fill" id="scan-cap-fill" style="width:0%"></div></div>
+                </div>
+                <div class="preview-row">
+                  <span>UID</span>
+                  <code id="scan-uid">—</code>
+                </div>
+                <div class="preview-row">
+                  <span>协议 / SAK</span>
+                  <code id="scan-tech">—</code>
+                </div>
+                <div class="preview-row">
+                  <span>内容</span>
+                  <span id="scan-content" class="scan-content-clamp" title="点击展开或收起完整内容">—</span>
+                </div>
+                <p id="scan-health-warn" class="micro-note health-warn" hidden></p>
+                <div id="scan-diag" class="scan-diag" hidden></div>
+                <div id="scan-asset-bar" class="scan-asset-bar" hidden>
+                  <span id="scan-asset-text"></span>
+                  <button id="scan-asset-sync" type="button" class="mini-action accent-action" hidden>一键同步</button>
+                </div>
+                <div id="scan-ctx-actions" class="scan-ctx-actions" hidden>
+                  <button id="scan-ctx-m1" type="button" class="mini-action accent-action" hidden>查看 M1 扇区 →</button>
+                  <button id="scan-ctx-ntag-pwd" type="button" class="mini-action" hidden>NTAG 密码保护</button>
+                  <button id="scan-ctx-ntag-pages" type="button" class="mini-action" hidden>底层内存页 →</button>
+                </div>
               </div>
-              <div id="scan-asset-bar" class="scan-asset-bar" hidden>
-                <span id="scan-asset-text"></span>
-                <button id="scan-asset-sync" type="button" class="mini-action accent-action" hidden>一键同步</button>
-              </div>
-              <div id="scan-ctx-actions" class="scan-ctx-actions" hidden>
-                <button id="scan-ctx-m1" type="button" class="mini-action accent-action" hidden>查看 M1 扇区 →</button>
-                <button id="scan-ctx-ntag-pwd" type="button" class="mini-action" hidden>NTAG 密码保护</button>
-                <button id="scan-ctx-ntag-pages" type="button" class="mini-action" hidden>底层内存页 →</button>
-              </div>
-              <button id="scan-direct-write" type="button" class="btn-soft compact-action preview-write-btn" hidden>直接写入到其他实体贴纸 →</button>
             </div>
 
-            <div class="read-history-section is-collapsed" id="read-history-section" aria-label="读取历史">
+            <div class="divider-line"></div>
+
+            <!-- Unified Card Builder: 4 Base Kinds + Collapsible 2x4 Inline Scenarios -->
+            <div class="kind-tabs" role="tablist" aria-label="基础类型">
+              <button type="button" class="kind-btn is-active" data-kind="url">网址</button>
+              <button type="button" class="kind-btn" data-kind="text">文本</button>
+              <button type="button" class="kind-btn" data-kind="wifi">Wi-Fi</button>
+              <button type="button" class="kind-btn" data-kind="uid">纯 UID</button>
+            </div>
+
+            <div class="scene-tpl-section is-collapsed" id="scene-tpl-section" aria-label="更多场景建卡">
+              <div class="scene-tpl-head">
+                <div class="scene-tpl-left">
+                  <span class="create-tpl-label">更多场景</span>
+                  <button id="active-scene-chip" type="button" class="active-scene-chip" hidden title="返回基础类型">
+                    <span id="active-scene-label"></span>
+                    <span aria-hidden="true">×</span>
+                  </button>
+                </div>
+                <button id="scene-tpl-toggle" type="button" class="scene-tpl-toggle" aria-expanded="false">展开 ▾</button>
+              </div>
+              <div id="scene-tpl-collapse" class="scene-tpl-collapse is-collapsed" aria-hidden="true">
+                <div id="scene-tpl-grid" class="scene-tpl-grid is-collapsed">
+                  <button type="button" class="scene-tile" data-inline-scene="music-tpl">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
+                    <strong>音乐唱片</strong>
+                    <small>网易云 / Spotify</small>
+                  </button>
+                  <button type="button" class="scene-tile" data-inline-scene="app-launch">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14 17.5h7M17.5 14v7"/></svg></span>
+                    <strong>App 启动</strong>
+                    <small>扫码 / 付款 / AAR</small>
+                  </button>
+                  <button type="button" class="scene-tile" data-inline-scene="car-nav">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg></span>
+                    <strong>车载导航</strong>
+                    <small>高德 / 百度 / 坐标</small>
+                  </button>
+                  <button type="button" class="scene-tile" data-inline-scene="move-car">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
+                    <strong>电话 / 短信</strong>
+                    <small>一键拨号 / 预设短信</small>
+                  </button>
+                  <button type="button" class="scene-tile" data-inline-scene="bt-oob">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg></span>
+                    <strong>蓝牙一碰连</strong>
+                    <small>音箱 / 耳机 OOB</small>
+                  </button>
+                  <button type="button" class="scene-tile" data-inline-scene="vcard">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="9" cy="11" r="2"/><path d="M6 16a3 3 0 0 1 6 0M15 10h3M15 14h2"/></svg></span>
+                    <strong>电子名片</strong>
+                    <small>vCard 联系人</small>
+                  </button>
+                  <button type="button" class="scene-tile" data-inline-scene="smart-home">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M10 20v-5h4v5"/></svg></span>
+                    <strong>智能家居</strong>
+                    <small>Webhook / 快捷指令</small>
+                  </button>
+                  <button type="button" class="scene-tile" data-inline-scene="auto-task">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg></span>
+                    <strong>组合任务</strong>
+                    <small>一碰多步自动化</small>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <form id="card-form" class="clean-form">
+              <div class="field-group">
+                <label for="card-name">名称</label>
+                <input id="card-name" placeholder="如：碰一碰 / 家门禁 / 客厅 Wi-Fi" maxlength="32">
+              </div>
+
+              <!-- Base 1: URL -->
+              <div id="group-url" class="field-group">
+                <label for="input-url">链接 / 深链</label>
+                <input id="input-url" placeholder="https://example.com" spellcheck="false" autocomplete="off" autocapitalize="none">
+              </div>
+
+              <!-- Base 2: Text -->
+              <div id="group-text" class="field-group" hidden>
+                <label for="input-text">文本</label>
+                <input id="input-text" placeholder="触发后展示的文本" maxlength="240">
+              </div>
+
+              <!-- Base 3: Wi-Fi -->
+              <div id="group-wifi" class="field-group" hidden>
+                <label for="input-ssid">Wi-Fi 名称</label>
+                <input id="input-ssid" placeholder="SSID" autocomplete="off">
+                <label for="input-pass" class="sub-label">密码（无密码留空）</label>
+                <input id="input-pass" placeholder="密码" autocomplete="off">
+              </div>
+
+              <!-- Inline Scene 1: Music / Social -->
+              <div id="group-scene-music-tpl" class="inline-scene-pane" hidden>
+                <div class="lab-fields">
+                  <label class="field"><span>分享链接或整段分享口令</span><input id="lab-tpl-url" type="text" placeholder="直接粘贴整段分享文案或链接" spellcheck="false" autocomplete="off"></label>
+                </div>
+                <p class="micro-note">支持网易云、QQ 音乐、Spotify、Apple Music、B 站链接，留空名称自动提取歌名。</p>
+                <label class="switch-row compact-switch">
+                  <div>
+                    <span>自动抓取封面作卡背</span>
+                    <p class="micro-note">联网提取封面存入本地，离线自动跳过</p>
+                  </div>
+                  <input id="lab-tpl-fetch-cover" type="checkbox">
+                </label>
+                <div id="lab-tpl-preview-row" class="tpl-preview-row" hidden>
+                  <p class="micro-note lab-status" id="lab-tpl-preview"></p>
+                  <button type="button" class="mini-action" id="lab-tpl-copy-scheme" hidden>复制直达协议</button>
+                </div>
+              </div>
+
+              <!-- Inline Scene 2: App Launch -->
+              <div id="group-scene-app-launch" class="inline-scene-pane" hidden>
+                <div class="uri-presets" id="tpl-app-presets">
+                  <button type="button" class="uri-chip" data-app-preset="alipay_scan">支付宝扫一扫</button>
+                  <button type="button" class="uri-chip" data-app-preset="alipay_pay">支付宝付款码</button>
+                  <button type="button" class="uri-chip" data-app-preset="alipay_bus">支付宝乘车码</button>
+                  <button type="button" class="uri-chip" data-app-preset="alipay_recv">支付宝收款码</button>
+                  <button type="button" class="uri-chip" data-app-preset="wechat_scan">微信扫一扫</button>
+                </div>
+                <div class="lab-fields">
+                  <label class="field"><span>直达深链 URI</span><input id="tpl-app-uri" type="text" placeholder="alipays:// 或 https://" spellcheck="false" autocomplete="off"></label>
+                  <label class="field"><span>应用包名 AAR</span><input id="tpl-app-pkg" type="text" placeholder="如：com.tencent.mm" spellcheck="false" autocomplete="off"></label>
+                </div>
+              </div>
+
+              <!-- Inline Scene 3: Car Navigation -->
+              <div id="group-scene-car-nav" class="inline-scene-pane" hidden>
+                <div class="seg-control seg-4" id="tpl-nav-app-seg" role="tablist">
+                  <button type="button" class="seg-choice is-active" data-nav-app="amap_web" aria-pressed="true">高德通用</button>
+                  <button type="button" class="seg-choice" data-nav-app="amap" aria-pressed="false">高德直达</button>
+                  <button type="button" class="seg-choice" data-nav-app="baidu" aria-pressed="false">百度地图</button>
+                  <button type="button" class="seg-choice" data-nav-app="apple" aria-pressed="false">Apple地图</button>
+                </div>
+                <div class="lab-fields">
+                  <label class="field"><span>目的地名称或地址</span><input id="tpl-nav-dest" type="text" placeholder="如：天安门 / 某某小区南门"></label>
+                  <label class="field"><span>经纬度坐标</span><input id="tpl-nav-coords" type="text" placeholder="纬度,经度，如 39.9042,116.4074" spellcheck="false"></label>
+                </div>
+              </div>
+
+              <!-- Inline Scene 4: Phone / SMS -->
+              <div id="group-scene-move-car" class="inline-scene-pane" hidden>
+                <div class="seg-control" id="tpl-move-seg" role="tablist">
+                  <button type="button" class="seg-choice is-active" data-move-mode="tel" aria-pressed="true">一键拨号</button>
+                  <button type="button" class="seg-choice" data-move-mode="sms" aria-pressed="false">预设短信</button>
+                </div>
+                <div class="lab-fields">
+                  <label class="field"><span>联系电话</span><input id="tpl-move-phone" type="tel" placeholder="如：13800138000"></label>
+                  <div id="tpl-move-sms-wrap" hidden>
+                    <label class="field"><span>预设短信内容</span><input id="tpl-move-body" type="text" placeholder="如：您好，请联系我一下"></label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Inline Scene 5: Bluetooth OOB -->
+              <div id="group-scene-bt-oob" class="inline-scene-pane" hidden>
+                <div class="lab-fields">
+                  <label class="field"><span>蓝牙 MAC 地址</span><input id="tpl-bt-mac" type="text" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off"></label>
+                  <label class="field"><span>蓝牙设备名称</span><input id="tpl-bt-devname" type="text" placeholder="如：Marshall Acton III"></label>
+                </div>
+              </div>
+
+              <!-- Inline Scene 6: Electronic vCard -->
+              <div id="group-scene-vcard" class="inline-scene-pane" hidden>
+                <div class="lab-fields">
+                  <label class="field"><span>姓名 / 昵称</span><input id="rc-vc-name" type="text" placeholder="如：张三"></label>
+                  <label class="field"><span>手机号</span><input id="rc-vc-phone" type="tel" placeholder="如：13800138000"></label>
+                  <label class="field"><span>邮箱</span><input id="rc-vc-email" type="email" placeholder="name@example.com"></label>
+                  <label class="field"><span>个人主页 / 链接</span><input id="rc-vc-url" type="url" placeholder="https://"></label>
+                </div>
+              </div>
+
+              <!-- Inline Scene 7: Smart Home / Shortcuts -->
+              <div id="group-scene-smart-home" class="inline-scene-pane" hidden>
+                <div class="seg-control" id="tpl-home-seg" role="tablist">
+                  <button type="button" class="seg-choice is-active" data-home-mode="shortcut" aria-pressed="true">快捷指令</button>
+                  <button type="button" class="seg-choice" data-home-mode="webhook" aria-pressed="false">Webhook / HA</button>
+                </div>
+                <div class="lab-fields">
+                  <div id="tpl-home-sc-wrap">
+                    <label class="field"><span>快捷指令名称（iOS Shortcuts）</span><input id="tpl-home-sc-name" type="text" placeholder="如：睡前模式"></label>
+                  </div>
+                  <div id="tpl-home-wh-wrap" hidden>
+                    <label class="field"><span>Webhook 或自动化触发链接</span><input id="tpl-home-wh-url" type="url" placeholder="https://ha.local/api/webhook/bedtime" spellcheck="false" autocomplete="off"></label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Inline Scene 8: Multi-Step Auto Task -->
+              <div id="group-scene-auto-task" class="inline-scene-pane" hidden>
+                <div class="uri-presets" id="auto-presets">
+                  <button type="button" class="uri-chip" data-auto-preset="bedtime">睡前模式</button>
+                  <button type="button" class="uri-chip" data-auto-preset="car">车载模式</button>
+                  <button type="button" class="uri-chip" data-auto-preset="work">静音办公</button>
+                </div>
+                <div id="auto-steps-list" class="multi-rec-list"></div>
+                <div class="lab-btn-row">
+                  <button type="button" class="btn-ghost compact-action" id="auto-add-step">＋ 添加动作</button>
+                  <button type="button" class="btn-ghost compact-action" id="auto-test-btn">试运行</button>
+                </div>
+              </div>
+
+              <!-- Smart UID Field: shown only in Pure UID mode or when a tag was scanned -->
+              <div id="group-uid" class="field-group" hidden>
+                <label for="input-uid">卡号 UID</label>
+                <input id="input-uid" placeholder="如 04:A1:B2:C3" spellcheck="false" autocomplete="off" autocapitalize="characters">
+              </div>
+
+              <!-- Live NDEF Byte Capacity Estimator -->
+              <p id="form-cap-hint" class="form-cap-hint" hidden></p>
+
+              <!-- Stacked Dual Actions: Save to Wallet + Direct Write to NFC Sticker -->
+              <div class="read-action-stack">
+                <button id="save-card" type="submit" class="btn-primary">保存到卡包</button>
+                <button id="write-direct-btn" type="button" class="btn-soft">写入实体 NFC</button>
+              </div>
+            </form>
+            <p id="form-status" class="status-line" role="status" aria-live="polite"></p>
+          </section>
+
+          <!-- Independent Bottom Collapsible Card: Read History -->
+          <section class="surface read-history-card" aria-label="读取历史">
+            <div class="read-history-section is-collapsed" id="read-history-section">
               <div class="scene-tpl-head">
                 <div class="read-history-title">
                   <span class="create-tpl-label">读取历史</span>
@@ -231,109 +454,6 @@
                 </div>
               </div>
             </div>
-
-            <div class="divider-line"></div>
-
-            <div class="scene-tpl-section is-collapsed" id="scene-tpl-section" aria-label="高频场景建卡模板">
-              <div class="scene-tpl-head">
-                <span class="create-tpl-label">常用场景建卡</span>
-                <button id="scene-tpl-toggle" type="button" class="scene-tpl-toggle" aria-expanded="false">展开 ▾</button>
-              </div>
-              <div id="scene-tpl-collapse" class="scene-tpl-collapse is-collapsed">
-                <div id="scene-tpl-grid" class="scene-tpl-grid is-collapsed">
-                <button type="button" class="scene-tile" data-open-tool="music-tpl">
-                  <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
-                  <strong>音乐唱片</strong>
-                  <small>网易云 / Spotify</small>
-                </button>
-                <button type="button" class="scene-tile" data-open-tool="app-launch">
-                  <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14 17.5h7M17.5 14v7"/></svg></span>
-                  <strong>App 启动</strong>
-                  <small>扫码 / 付款 / AAR</small>
-                </button>
-                <button type="button" class="scene-tile" data-open-tool="car-nav">
-                  <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg></span>
-                  <strong>车载导航</strong>
-                  <small>高德 / 百度 / 坐标</small>
-                </button>
-                <button type="button" class="scene-tile" data-open-tool="bt-oob">
-                  <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg></span>
-                  <strong>蓝牙一碰连</strong>
-                  <small>音箱 / 耳机 OOB</small>
-                </button>
-                <button type="button" class="scene-tile" data-open-tool="vcard-wifi">
-                  <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="9" cy="11" r="2"/><path d="M6 16a3 3 0 0 1 6 0M15 10h3M15 14h2"/></svg></span>
-                  <strong>名片 / Wi-Fi</strong>
-                  <small>vCard / 访客配网</small>
-                </button>
-                <button type="button" class="scene-tile" data-open-tool="move-car">
-                  <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
-                  <strong>电话 / 短信</strong>
-                  <small>一键拨号 / 预设短信</small>
-                </button>
-                <button type="button" class="scene-tile" data-open-tool="smart-home">
-                  <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M10 20v-5h4v5"/></svg></span>
-                  <strong>智能家居</strong>
-                  <small>Webhook / 快捷指令</small>
-                </button>
-                <button type="button" class="scene-tile" data-open-tool="multi-ndef">
-                  <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg></span>
-                  <strong>多记录复合</strong>
-                  <small>组合 NDEF + AAR</small>
-                </button>
-                <button type="button" class="scene-tile" data-open-tool="auto-task">
-                  <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg></span>
-                  <strong>组合任务</strong>
-                  <small>一碰多步自动化</small>
-                </button>
-                </div>
-              </div>
-            </div>
-
-            <div class="kind-tabs" role="tablist" aria-label="贴纸类型">
-              <button type="button" class="kind-btn is-active" data-kind="url">网址</button>
-              <button type="button" class="kind-btn" data-kind="text">文本</button>
-              <button type="button" class="kind-btn" data-kind="wifi">Wi-Fi</button>
-              <button type="button" class="kind-btn" data-kind="uid">纯 UID</button>
-            </div>
-
-            <form id="card-form" class="clean-form">
-              <div class="field-group">
-                <label for="card-name">名称</label>
-                <input id="card-name" placeholder="如：碰一碰 / 家门禁 / 客厅 Wi-Fi" maxlength="32" required>
-              </div>
-
-              <div id="group-url" class="field-group">
-                <label for="input-url">链接 / 快捷动作</label>
-                <div class="uri-presets" role="group" aria-label="常用 URI 模板">
-                  <button type="button" class="uri-chip" data-prefix="https://" data-ph="https://example.com">网址</button>
-                  <button type="button" class="uri-chip" data-prefix="tel:" data-ph="tel:13800138000">拨号</button>
-                  <button type="button" class="uri-chip" data-prefix="mailto:" data-ph="mailto:name@example.com">邮箱</button>
-                  <button type="button" class="uri-chip" data-prefix="sms:" data-ph="sms:13800138000">短信</button>
-                </div>
-                <input id="input-url" placeholder="https://example.com" spellcheck="false" autocomplete="off" autocapitalize="none">
-              </div>
-
-              <div id="group-text" class="field-group" hidden>
-                <label for="input-text">文本</label>
-                <input id="input-text" placeholder="触发后展示的文本" maxlength="240">
-              </div>
-
-              <div id="group-wifi" class="field-group" hidden>
-                <label for="input-ssid">Wi-Fi 名称</label>
-                <input id="input-ssid" placeholder="SSID" autocomplete="off">
-                <label for="input-pass" class="sub-label">密码（无密码留空）</label>
-                <input id="input-pass" placeholder="密码" autocomplete="off">
-              </div>
-
-              <div class="field-group">
-                <label for="input-uid">卡号 UID</label>
-                <input id="input-uid" placeholder="如 04:A1:B2:C3" spellcheck="false" autocomplete="off" autocapitalize="characters">
-              </div>
-
-              <button id="save-card" type="submit" class="btn-primary">保存到卡包</button>
-            </form>
-            <p id="form-status" class="status-line" role="status" aria-live="polite"></p>
           </section>
           </div>
 
@@ -990,42 +1110,6 @@
           </div>
         </div>
 
-        <p class="group-caption">电子证件离线读取（护照 / 身份证 / 社保卡）</p>
-        <div class="settings-card lab-card" id="identity-card-section">
-          <div class="lab-head">
-            <div>
-              <strong>电子证件芯片读取</strong>
-              <p class="micro-note">护照/港澳台通行证支持扫 MRZ 或手输离线 BAC 解密；二代身份证测芯片及物理号；三代社保卡直读</p>
-            </div>
-            <button type="button" class="mini-action accent-action" id="id-read-btn">贴卡读取</button>
-          </div>
-          <div class="id-mrz-bar">
-            <button type="button" class="btn-soft compact-action" id="id-scan-mrz-btn">扫 MRZ 自动填入</button>
-            <button type="button" class="btn-ghost compact-action" id="id-clear-mrz-btn">清空</button>
-          </div>
-          <div class="id-mrz-grid">
-            <label class="field"><span>证件号</span><input id="id-doc-no" type="text" maxlength="16" placeholder="如 E12345678" spellcheck="false" autocomplete="off" autocapitalize="characters"></label>
-            <label class="field"><span>出生日期</span><input id="id-dob" type="text" inputmode="numeric" maxlength="6" placeholder="YYMMDD" spellcheck="false" autocomplete="off"></label>
-            <label class="field"><span>有效期至</span><input id="id-exp" type="text" inputmode="numeric" maxlength="6" placeholder="YYMMDD" spellcheck="false" autocomplete="off"></label>
-          </div>
-          <p class="micro-note">读取二代身份证或三代社保卡时以上三项留空直接贴卡即可。</p>
-          <p class="micro-note lab-status" id="id-status" hidden></p>
-          <div id="id-result" class="transit-card-box" hidden>
-            <div class="transit-head-row">
-              <div>
-                <strong id="id-res-title" class="transit-title">—</strong>
-                <p id="id-res-sub" class="micro-note"></p>
-              </div>
-              <button id="id-eye-btn" type="button" class="eye-toggle-btn" aria-label="显示敏感证件明文" aria-pressed="false" title="显示/隐藏敏感明文">
-                <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
-                <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
-              </button>
-            </div>
-            <img id="id-res-photo" class="id-res-photo" alt="证件照片" hidden>
-            <div id="id-res-fields" class="fact-list"></div>
-            <p id="id-res-note" class="micro-note"></p>
-          </div>
-        </div>
       </div>
 
       <!-- Adv Pane 2: 贴纸工坊 (Clean 2x2 Bento Grid -> opens #tool-sheet) -->
@@ -1478,93 +1562,6 @@
     </div>
 
     <div class="tool-sheet-body">
-      <!-- Template 1: Music / Social Quick Link (Auto Platform Detection, Compact Link Cleaner, Copy Direct Scheme) -->
-      <div class="tool-pane" data-tool-pane="music-tpl" hidden>
-        <div class="lab-card-plain">
-          <div class="lab-fields">
-            <label class="field"><span>卡片名称</span><input id="lab-tpl-name" type="text" placeholder="留空自动提取《歌名》"></label>
-            <label class="field"><span>分享链接或整段分享口令</span><input id="lab-tpl-url" type="text" placeholder="直接粘贴整段分享文案或链接" spellcheck="false" autocomplete="off"></label>
-          </div>
-          <p class="micro-note">支持网易云、QQ 音乐、Spotify、Apple Music、B 站链接，自动提取歌名。</p>
-          <label class="switch-row compact-switch">
-            <div>
-              <span>自动抓取封面作卡背</span>
-              <p class="micro-note">联网提取封面存入本地，离线自动跳过</p>
-            </div>
-            <input id="lab-tpl-fetch-cover" type="checkbox">
-          </label>
-          <div id="lab-tpl-preview-row" class="tpl-preview-row" hidden>
-            <p class="micro-note lab-status" id="lab-tpl-preview"></p>
-            <button type="button" class="mini-action" id="lab-tpl-copy-scheme" hidden>复制直达协议</button>
-          </div>
-          <div class="lab-btn-row">
-            <button type="button" class="btn-primary" id="lab-tpl-write">去写入贴纸</button>
-            <button type="button" class="btn-soft" id="lab-tpl-save">存入卡包</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Template 2: App Launcher & Alipay/WeChat Quick Actions (AAR + Deep Link) -->
-      <div class="tool-pane" data-tool-pane="app-launch" hidden>
-        <div class="lab-card-plain">
-          <p class="micro-note">选择常用快捷项，或手动填写应用深链与包名。</p>
-          <div class="uri-presets" id="tpl-app-presets">
-            <button type="button" class="uri-chip" data-app-preset="alipay_scan">支付宝扫一扫</button>
-            <button type="button" class="uri-chip" data-app-preset="alipay_pay">支付宝付款码</button>
-            <button type="button" class="uri-chip" data-app-preset="alipay_bus">支付宝乘车码</button>
-            <button type="button" class="uri-chip" data-app-preset="alipay_recv">支付宝收款码</button>
-            <button type="button" class="uri-chip" data-app-preset="wechat_scan">微信扫一扫</button>
-          </div>
-          <div class="lab-fields">
-            <label class="field"><span>卡片名称</span><input id="tpl-app-name" type="text" maxlength="32" placeholder="如：支付宝扫一扫"></label>
-            <label class="field"><span>直达深链 URI</span><input id="tpl-app-uri" type="text" placeholder="alipays:// 或 https://" spellcheck="false" autocomplete="off"></label>
-            <label class="field"><span>应用包名 AAR</span><input id="tpl-app-pkg" type="text" placeholder="如：com.tencent.mm" spellcheck="false" autocomplete="off"></label>
-          </div>
-          <div class="lab-btn-row">
-            <button type="button" class="btn-primary" id="tpl-app-write">去写入贴纸</button>
-            <button type="button" class="btn-soft" id="tpl-app-save">存入卡包</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Template 3: In-Car Navigation (Amap / Baidu / Generic Geo) -->
-      <div class="tool-pane" data-tool-pane="car-nav" hidden>
-        <div class="lab-card-plain">
-          <p class="micro-note">一碰直接拉起地图导航至目标地点。</p>
-          <div class="seg-control seg-4" id="tpl-nav-app-seg" role="tablist">
-            <button type="button" class="seg-choice is-active" data-nav-app="amap_web" aria-pressed="true">高德通用</button>
-            <button type="button" class="seg-choice" data-nav-app="amap" aria-pressed="false">高德直达</button>
-            <button type="button" class="seg-choice" data-nav-app="baidu" aria-pressed="false">百度地图</button>
-            <button type="button" class="seg-choice" data-nav-app="apple" aria-pressed="false">Apple地图</button>
-          </div>
-          <div class="lab-fields">
-            <label class="field"><span>卡片名称</span><input id="tpl-nav-name" type="text" maxlength="32" placeholder="如：导航回家 / 去公司"></label>
-            <label class="field"><span>目的地名称或地址</span><input id="tpl-nav-dest" type="text" placeholder="如：天安门 / 某某小区南门"></label>
-            <label class="field"><span>经纬度坐标</span><input id="tpl-nav-coords" type="text" placeholder="纬度,经度，如 39.9042,116.4074" spellcheck="false"></label>
-          </div>
-          <div class="lab-btn-row">
-            <button type="button" class="btn-primary" id="tpl-nav-write">去写入贴纸</button>
-            <button type="button" class="btn-soft" id="tpl-nav-save">存入卡包</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Template 4: Bluetooth One-Tap OOB Pairing -->
-      <div class="tool-pane" data-tool-pane="bt-oob" hidden>
-        <div class="lab-card-plain">
-          <p class="micro-note">生成标准蓝牙 OOB 记录，贴在音箱或车机上一碰直连。</p>
-          <div class="lab-fields">
-            <label class="field"><span>卡片名称</span><input id="tpl-bt-name" type="text" maxlength="32" placeholder="如：书桌音箱 / 车载蓝牙"></label>
-            <label class="field"><span>蓝牙 MAC 地址</span><input id="tpl-bt-mac" type="text" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off"></label>
-            <label class="field"><span>蓝牙设备名称</span><input id="tpl-bt-devname" type="text" placeholder="如：Marshall Acton III"></label>
-          </div>
-          <div class="lab-btn-row">
-            <button type="button" class="btn-primary" id="tpl-bt-write">去写入贴纸</button>
-            <button type="button" class="btn-soft" id="tpl-bt-save">存入卡包</button>
-          </div>
-        </div>
-      </div>
-
       <!-- Template 5: Electronic vCard / Guest Wi-Fi -->
       <div class="tool-pane" data-tool-pane="vcard-wifi" hidden>
         <div class="lab-card-plain">
@@ -1588,52 +1585,6 @@
             <button type="button" class="btn-soft" id="lab-hce-save">存入卡包</button>
           </div>
           <p class="micro-note lab-status" id="lab-hce-status">安卓原生支持 vCard / Wi-Fi 弹窗；iPhone 后台碰一碰仅自动弹网址</p>
-        </div>
-      </div>
-
-      <!-- Template 6: Move-Car / Emergency Contact Sticker -->
-      <div class="tool-pane" data-tool-pane="move-car" hidden>
-        <div class="lab-card-plain">
-          <p class="micro-note">一碰直接拨号或发送预设短信，适合联系牌、挪车贴、行李牌等。</p>
-          <div class="seg-control" id="tpl-move-seg" role="tablist">
-            <button type="button" class="seg-choice is-active" data-move-mode="tel" aria-pressed="true">一键拨号</button>
-            <button type="button" class="seg-choice" data-move-mode="sms" aria-pressed="false">预设短信</button>
-          </div>
-          <div class="lab-fields">
-            <label class="field"><span>卡片名称</span><input id="tpl-move-name" type="text" maxlength="32" placeholder="如：联系电话 / 挪车贴 / 行李牌"></label>
-            <label class="field"><span>联系电话</span><input id="tpl-move-phone" type="tel" placeholder="如：13800138000"></label>
-            <div id="tpl-move-sms-wrap" hidden>
-              <label class="field"><span>预设短信内容</span><input id="tpl-move-body" type="text" placeholder="如：您好，请联系我一下"></label>
-            </div>
-          </div>
-          <div class="lab-btn-row">
-            <button type="button" class="btn-primary" id="tpl-move-write">去写入贴纸</button>
-            <button type="button" class="btn-soft" id="tpl-move-save">存入卡包</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Template 7: Smart Home / Webhook / iOS Shortcuts -->
-      <div class="tool-pane" data-tool-pane="smart-home" hidden>
-        <div class="lab-card-plain">
-          <p class="micro-note">一碰触发快捷指令或 Home Assistant Webhook。</p>
-          <div class="seg-control" id="tpl-home-seg" role="tablist">
-            <button type="button" class="seg-choice is-active" data-home-mode="shortcut" aria-pressed="true">快捷指令</button>
-            <button type="button" class="seg-choice" data-home-mode="webhook" aria-pressed="false">Webhook / HA</button>
-          </div>
-          <div class="lab-fields">
-            <label class="field"><span>卡片名称</span><input id="tpl-home-name" type="text" maxlength="32" placeholder="如：睡前关灯 / 回家模式"></label>
-            <div id="tpl-home-sc-wrap">
-              <label class="field"><span>快捷指令名称（iOS Shortcuts）</span><input id="tpl-home-sc-name" type="text" placeholder="如：睡前模式"></label>
-            </div>
-            <div id="tpl-home-wh-wrap" hidden>
-              <label class="field"><span>Webhook 或自动化触发链接</span><input id="tpl-home-wh-url" type="url" placeholder="https://ha.local/api/webhook/bedtime" spellcheck="false" autocomplete="off"></label>
-            </div>
-          </div>
-          <div class="lab-btn-row">
-            <button type="button" class="btn-primary" id="tpl-home-write">去写入贴纸</button>
-            <button type="button" class="btn-soft" id="tpl-home-save">存入卡包</button>
-          </div>
         </div>
       </div>
 
@@ -1872,27 +1823,6 @@
         </div>
       </div>
 
-      <!-- Tool: Multi-step Local Automation Card -->
-      <div class="tool-pane" data-tool-pane="auto-task" hidden>
-        <div class="lab-card-plain">
-          <p class="micro-note">串联多步本机动作，碰贴纸或点桌面微件一键执行。</p>
-          <div class="uri-presets" id="auto-presets">
-            <button type="button" class="uri-chip" data-auto-preset="bedtime">睡前模式</button>
-            <button type="button" class="uri-chip" data-auto-preset="car">车载模式</button>
-            <button type="button" class="uri-chip" data-auto-preset="work">静音办公</button>
-          </div>
-          <div class="lab-fields">
-            <label class="field"><span>任务名称</span><input id="auto-card-name" type="text" maxlength="32" placeholder="如：床头睡前 / 上车模式"></label>
-          </div>
-          <div id="auto-steps-list" class="multi-rec-list"></div>
-          <button type="button" class="btn-ghost compact-action" id="auto-add-step">＋ 添加一步动作</button>
-          <div class="lab-btn-row-3">
-            <button type="button" class="btn-ghost compact-action" id="auto-test-btn">试运行</button>
-            <button type="button" class="btn-soft compact-action" id="auto-save-btn">存入卡包</button>
-            <button type="button" class="btn-primary compact-action" id="auto-write-btn">去写入贴纸</button>
-          </div>
-        </div>
-      </div>
     </div>
   </aside>
 

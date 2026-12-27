@@ -56,7 +56,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var lockVeil: FrameLayout
     private lateinit var launchVeil: View
-    @Volatile private var pendingCameraAction: String = "qr"
     private lateinit var lockMessageView: TextView
     private lateinit var store: VaultStore
     private lateinit var rootEngine: RootUidEngine
@@ -199,43 +198,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    private val mrzScanLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            isPickingExternal = false
-            if (result.resultCode == RESULT_OK) {
-                val data = result.data
-                val payload = JSONObject().apply {
-                    put("ok", true)
-                    put("docNumber", data?.getStringExtra(MrzScanActivity.EXTRA_DOC_NO).orEmpty())
-                    put("birthDate", data?.getStringExtra(MrzScanActivity.EXTRA_BIRTH_DATE).orEmpty())
-                    put("expiryDate", data?.getStringExtra(MrzScanActivity.EXTRA_EXPIRY_DATE).orEmpty())
-                    put("format", data?.getStringExtra(MrzScanActivity.EXTRA_MRZ_FORMAT).orEmpty())
-                }
-                dispatchEvent("onMrzScanned", payload.toString())
-            }
-        }
-
     private val cameraPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
-                if (pendingCameraAction == "mrz") {
-                    startMrzScanActivityInternal()
-                } else {
-                    startQrScanActivityInternal()
-                }
+                startQrScanActivityInternal()
             } else {
                 isPickingExternal = false
-                if (pendingCameraAction == "mrz") {
-                    dispatchEvent(
-                        "onMrzScanned",
-                        JSONObject().put("ok", false).put("error", "未授予相机权限，可手动输入证件号、生日与有效期").toString()
-                    )
-                } else {
-                    dispatchEvent(
-                        "onQrImage",
-                        JSONObject().put("error", "未授予相机权限，可在系统设置开启或改用相册选图").toString()
-                    )
-                }
+                dispatchEvent(
+                    "onQrImage",
+                    JSONObject().put("error", "未授予相机权限，可在系统设置开启或改用相册选图").toString()
+                )
             }
         }
 
@@ -720,7 +692,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun launchQrScanner() {
-        pendingCameraAction = "qr"
         runOnUiThread {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 startQrScanActivityInternal()
@@ -748,39 +719,6 @@ class MainActivity : AppCompatActivity() {
             dispatchEvent(
                 "onQrImage",
                 JSONObject().put("error", "无法启动扫码页面，请改用相册选图").toString()
-            )
-        }
-    }
-
-    internal fun launchMrzScanner() {
-        pendingCameraAction = "mrz"
-        runOnUiThread {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                startMrzScanActivityInternal()
-            } else {
-                isPickingExternal = true
-                try {
-                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                } catch (_: Exception) {
-                    isPickingExternal = false
-                    dispatchEvent(
-                        "onMrzScanned",
-                        JSONObject().put("ok", false).put("error", "无法请求相机权限，请手动输入").toString()
-                    )
-                }
-            }
-        }
-    }
-
-    private fun startMrzScanActivityInternal() {
-        isPickingExternal = true
-        try {
-            mrzScanLauncher.launch(Intent(this, MrzScanActivity::class.java))
-        } catch (_: Exception) {
-            isPickingExternal = false
-            dispatchEvent(
-                "onMrzScanned",
-                JSONObject().put("ok", false).put("error", "无法启动 MRZ 扫码页，请手动输入").toString()
             )
         }
     }
