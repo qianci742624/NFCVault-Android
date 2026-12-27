@@ -79,6 +79,40 @@ export function initSyncAndSecurity(ctx) {
   const wAuto = el("webdav-auto");
   const wStat = el("webdav-status");
 
+  let webdavAutoTimer = null;
+  let webdavSilentUpload = false;
+
+  function updateWebDavFoldHint() {
+    const hint = el("webdav-fold-hint");
+    if (!hint) return;
+    const hasUrl = Boolean(wUrl?.value?.trim()?.startsWith("https://"));
+    if (!hasUrl) {
+      hint.textContent = "未配置";
+      hint.classList.remove("is-warn");
+    } else if (wAuto?.checked) {
+      hint.textContent = "自动同步开";
+      hint.classList.remove("is-warn");
+    } else {
+      hint.textContent = "已配置";
+      hint.classList.remove("is-warn");
+    }
+  }
+
+  function scheduleAutoWebDavUpload() {
+    if (!wAuto?.checked) return;
+    if (!wUrl?.value?.trim()?.startsWith("https://")) return;
+    clearTimeout(webdavAutoTimer);
+    webdavAutoTimer = setTimeout(() => {
+      try {
+        webdavSilentUpload = true;
+        bridge?.syncWebDavUploadAsync?.();
+      } catch (err) {
+        webdavSilentUpload = false;
+        logError("sync.autoWebDavUpload", err);
+      }
+    }, 3000);
+  }
+
   if (wUrl) {
     try {
       const cfg = JSON.parse(bridge?.getWebDavConfig?.() || "{}");
@@ -87,6 +121,7 @@ export function initSyncAndSecurity(ctx) {
       if (cfg.hasPassword) wPass.placeholder = "已保存（留空则保持不变）";
       if (cfg.hasPassphrase) wKey.placeholder = "已保存（留空则保持不变）";
       if (wAuto) wAuto.checked = Boolean(cfg.autoSync);
+      updateWebDavFoldHint();
     } catch (err) {
       logError("sync.loadWebDavConfig", err);
     }
@@ -104,6 +139,7 @@ export function initSyncAndSecurity(ctx) {
           showToast("保存 WebDAV 加密凭据失败", true);
           return false;
         }
+        updateWebDavFoldHint();
         return true;
       } catch (err) {
         logError("sync.saveWebDavConfig", err);
@@ -217,7 +253,9 @@ export function initSyncAndSecurity(ctx) {
         renderWallet();
         renderWriteSources();
       }
-      showToast(msg, !ok);
+      const wasSilent = webdavSilentUpload;
+      webdavSilentUpload = false;
+      if (!wasSilent || !ok) showToast(msg, !ok);
     },
 
     // 后台通知栏点击「停止模拟」：同步更新卡包、模拟页面和快捷按钮
@@ -235,4 +273,9 @@ export function initSyncAndSecurity(ctx) {
       renderWriteSources();
     },
   });
+
+  return {
+    scheduleAutoWebDavUpload,
+    updateWebDavFoldHint,
+  };
 }

@@ -2,6 +2,7 @@ package com.nfcvault.app
 
 import android.nfc.Tag
 import android.nfc.tech.MifareClassic
+import android.nfc.tech.NfcA
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -89,6 +90,15 @@ object MifareClassicEngine {
         val mc = MifareClassic.get(tag)
             ?: return fail("该卡片不是 MIFARE Classic (M1) 或当前手机 NFC 芯片不支持 M1 接口")
         val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
+        var sakHex = ""
+        var atqaHex = ""
+        try {
+            val nfcA = NfcA.get(tag)
+            if (nfcA != null) {
+                sakHex = String.format("%02X", nfcA.sak.toInt() and 0xFF)
+                atqaHex = NdefCodec.bytesToHex(nfcA.atqa, "")
+            }
+        } catch (_: Exception) {}
         val keys = parseKeys(extraKeysText)
 
         return try {
@@ -159,6 +169,8 @@ object MifareClassicEngine {
                 put("ok", true)
                 put("tool", "m1_read")
                 put("uid", uidHex)
+                put("sak", sakHex)
+                put("atqa", atqaHex)
                 put("size", sizeBytes)
                 put("sectorCount", sectorCount)
                 put("blockCount", totalBlocks)

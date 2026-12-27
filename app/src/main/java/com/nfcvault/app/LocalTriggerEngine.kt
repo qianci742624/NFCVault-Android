@@ -3,6 +3,7 @@ package com.nfcvault.app
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -16,12 +17,20 @@ import android.provider.Settings
 import android.util.Base64
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
 
 /**
  * Simulates a local NFC tap on this device using a saved NDEF sticker payload,
  * without requiring the physical NFC sticker to be present.
+ * Includes smart auto-play music deep-linking, WeChat shortcut routing, and Android 11+ safe app launching.
  */
 object LocalTriggerEngine {
+
+    private const val PKG_WECHAT = "com.tencent.mm"
+    private const val PKG_NETEASE = "com.netease.cloudmusic"
+    private const val PKG_SPOTIFY = "com.spotify.music"
+    private const val PKG_QQMUSIC = "com.tencent.qqmusic"
+    private const val PKG_BILIBILI = "tv.danmaku.bili"
 
     fun trigger(
         context: Context,
@@ -45,21 +54,20 @@ object LocalTriggerEngine {
 
         val uidBytes = NdefCodec.parseHexUid(uidHex)
 
-        // Extract optional Android Application Record (AAR) package name
         val aarPkg = ndefMessage?.records?.firstOrNull { rec ->
             rec.tnf == NdefRecord.TNF_EXTERNAL_TYPE &&
                 String(rec.type, StandardCharsets.US_ASCII) == "android.com:pkg"
         }?.let { String(it.payload, StandardCharsets.UTF_8).trim() }?.takeIf { it.isNotEmpty() }
 
-        // 1. Inspect NDEF primary record if available
         val primary = ndefMessage?.records?.firstOrNull()
         if (primary != null && ndefMessage != null) {
             when (primary.tnf) {
                 NdefRecord.TNF_WELL_KNOWN -> {
                     if (primary.type.contentEquals(NdefRecord.RTD_URI)) {
-                        val uri = primary.toUri()
-                        if (uri != null) {
-                            return launchUriSticker(context, uri, ndefMessage, uidBytes, aarPkg)
+                        val rawUriStr = primary.toUri()?.toString().orEmpty()
+                        val cleaned = extractCleanUri(rawUriStr)
+                        if (cleaned != null) {
+                            return launchUriSticker(context, cleaned, ndefMessage, uidBytes, aarPkg)
                         }
                     } else if (primary.type.contentEquals(NdefRecord.RTD_TEXT)) {
                         val text = decodeTextRecord(primary).ifEmpty { payloadText }
@@ -68,8 +76,9 @@ object LocalTriggerEngine {
                 }
                 NdefRecord.TNF_ABSOLUTE_URI -> {
                     val rawUri = String(primary.type, StandardCharsets.UTF_8).trim()
-                    if (rawUri.isNotEmpty()) {
-                        return launchUriSticker(context, Uri.parse(rawUri), ndefMessage, uidBytes, aarPkg)
+                    val cleaned = extractCleanUri(rawUri)
+                    if (cleaned != null) {
+                        return launchUriSticker(context, cleaned, ndefMessage, uidBytes, aarPkg)
                     }
                 }
                 NdefRecord.TNF_MIME_MEDIA -> {
@@ -93,26 +102,35 @@ object LocalTriggerEngine {
             }
         }
 
-        // 2. Fallback to stored card metadata if NDEF message was absent
         return when (kind) {
             "url" -> {
-                val trimmed = payloadText.trim()
-                if (trimmed.isEmpty()) result(false, "链接为空，无法本机触发")
-                else {
-                    val full = if (trimmed.contains("://") || trimmed.startsWith("tel:") || trimmed.startsWith("mailto:")) {
-                        trimmed
-                    } else {
-                        "https://$trimmed"
-                    }
-                    launchUriSticker(context, Uri.parse(full), ndefMessage, uidBytes, aarPkg)
-                }
+                val cleaned = extractCleanUri(payloadText)
+                if (cleaned == null) result(false, "链接无效或为空，无法本机触发")
+                else launchUriSticker(context, cleaned, ndefMessage, uidBytes, aarPkg)
             }
             "wifi" -> triggerWifi(context, payloadText.trim(), wifiPass)
             "text" -> triggerText(context, payloadText, ndefMessage, uidBytes, aarPkg)
             else -> {
                 if (aarPkg != null) launchPackage(context, aarPkg)
-                else result(false, "该卡片仅含卡号 UID，没有可在本机触发的 NDEF 内容")
+                else result(false, "该卡片仅含卡号 UID，没有可在本机触发的内容")
             }
+        }
+    }
+
+    private fun extractCleanUri(raw: String): Uri? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val embedded = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE).find(trimmed)?.value
+        val candidate = when {
+            embedded != null -> embedded.trimEnd(')', ']', '}', '。', '，', ',', ';', '！', '!')
+            Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:.+""").matches(trimmed) -> trimmed
+            trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
+            else -> return null
+        }
+        return try {
+            Uri.parse(candidate)
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -123,6 +141,33 @@ object LocalTriggerEngine {
         uidBytes: ByteArray?,
         aarPkg: String?
     ): JSONObject {
+        val rawStr = uri.toString()
+
+        // 0. Dedicated WeChat Shortcut Routing
+        if (rawStr.startsWith("weixin://", ignoreCase = true)) {
+            val handled = handleWeChatShortcut(context, rawStr)
+            if (handled != null) return handled
+        }
+
+        // 0.5 Smart Music / Video App Direct Auto-Play (works even on legacy HTTPS music cards!)
+        val directMusic = resolveDirectMediaIntent(uri)
+        if (directMusic != null) {
+            val (directUri, targetPkg) = directMusic
+            val targetedView = Intent(Intent.ACTION_VIEW, directUri).apply {
+                if (targetPkg.isNotEmpty()) setPackage(targetPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartActivity(context, targetedView)) {
+                return result(true, "已直达应用开始播放")
+            }
+            val openView = Intent(Intent.ACTION_VIEW, directUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartActivity(context, openView)) {
+                return result(true, "已直达应用开始播放")
+            }
+        }
+
         val nfcExtras: (Intent) -> Unit = { intent ->
             if (ndefMessage != null) {
                 intent.putExtra(NfcAdapter.EXTRA_NDEF_MESSAGES, arrayOf<Parcelable>(ndefMessage))
@@ -133,24 +178,28 @@ object LocalTriggerEngine {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-        // 1. If AAR package is present, try targeted ACTION_NDEF_DISCOVERED first
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val isHttp = scheme == "http" || scheme == "https"
+        if (aarPkg != null && !isHttp) {
+            val directView = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage(aarPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartActivity(context, directView)) {
+                return result(true, "已直达关联应用触发")
+            }
+        }
+
         if (aarPkg != null) {
             val targeted = Intent(NfcAdapter.ACTION_NDEF_DISCOVERED, uri).apply {
                 setPackage(aarPkg)
                 nfcExtras(this)
             }
             if (tryStartActivity(context, targeted)) {
-                return result(true, "本机触发原生NFC协议")
+                return result(true, "已触发原生 NFC 协议")
             }
         }
 
-        // 2. Try native ACTION_NDEF_DISCOVERED (exact system NFC dispatch behavior)
-        val ndefIntent = Intent(NfcAdapter.ACTION_NDEF_DISCOVERED, uri).apply(nfcExtras)
-        if (tryStartActivity(context, ndefIntent)) {
-            return result(true, "本机触发原生NFC协议")
-        }
-
-        // 3. Smart deep-link extraction (e.g., Alipay 碰一碰 https://render.alipay.com/...&scheme=alipay%3A%2F%2F...)
         val embeddedScheme = extractEmbeddedScheme(uri)
         if (embeddedScheme != null) {
             val schemeIntent = Intent(Intent.ACTION_VIEW, embeddedScheme).apply {
@@ -161,7 +210,11 @@ object LocalTriggerEngine {
             }
         }
 
-        // 4. Standard ACTION_VIEW (App Links / Browser / Dialer / Custom Scheme)
+        val ndefIntent = Intent(NfcAdapter.ACTION_NDEF_DISCOVERED, uri).apply(nfcExtras)
+        if (tryStartActivity(context, ndefIntent)) {
+            return result(true, "已触发原生 NFC 协议")
+        }
+
         val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
             if (aarPkg != null) setPackage(aarPkg)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -170,7 +223,6 @@ object LocalTriggerEngine {
             return result(true, "已在本机打开对应链接")
         }
 
-        // 5. Unscoped ACTION_VIEW fallback if AAR package wasn't installed
         if (aarPkg != null) {
             val fallbackView = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -180,7 +232,131 @@ object LocalTriggerEngine {
             }
         }
 
-        return result(false, "未找到可处理该链接的应用：${uri.scheme ?: uri.toString()}")
+        return result(false, "未找到可处理「${scheme.ifEmpty { "此协议" }}」的应用")
+    }
+
+    private fun resolveDirectMediaIntent(uri: Uri): Pair<Uri, String>? {
+        val raw = uri.toString()
+        val host = uri.host?.lowercase().orEmpty()
+
+        if (host.contains("music.163.com")) {
+            val songId = Regex("""(?:[?&]id=|/song/)(\d+)""").find(raw)?.groupValues?.get(1)
+            val isPlaylist = raw.contains("playlist", ignoreCase = true)
+            val isAlbum = raw.contains("album", ignoreCase = true)
+            val isRadio = raw.contains("djradio", ignoreCase = true) || raw.contains("program", ignoreCase = true)
+            if (songId != null) {
+                val target = when {
+                    isPlaylist -> "orpheus://playlist/$songId"
+                    isAlbum -> "orpheus://album/$songId"
+                    isRadio -> "orpheus://djradio/$songId"
+                    else -> "orpheus://song/$songId/?autoplay=1"
+                }
+                return Uri.parse(target) to PKG_NETEASE
+            }
+        }
+
+        if (host.contains("open.spotify.com")) {
+            val m = Regex("""/(track|playlist|album)/([A-Za-z0-9]+)""").find(raw)
+            if (m != null) {
+                val type = m.groupValues[1]
+                val id = m.groupValues[2]
+                val target = if (type == "track") "spotify:track:$id" else "spotify:$type:$id:play"
+                return Uri.parse(target) to PKG_SPOTIFY
+            }
+        }
+
+        if (host.contains("bilibili.com")) {
+            val bv = Regex("""/video/(BV[0-9A-Za-z]+)""").find(raw)?.groupValues?.get(1)
+            if (bv != null) return Uri.parse("bilibili://video/$bv") to PKG_BILIBILI
+            val av = Regex("""/video/av(\d+)""", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+            if (av != null) return Uri.parse("bilibili://video/$av") to PKG_BILIBILI
+        }
+
+        if (host.contains("y.qq.com")) {
+            val songMid = Regex("""songDetail/([A-Za-z0-9]+)""").find(raw)?.groupValues?.get(1)
+                ?: uri.getQueryParameter("songmid")
+            val songId = uri.getQueryParameter("songid")
+            if (!songMid.isNullOrBlank()) {
+                val pJson = """{"song":[{"type":"0","songmid":"$songMid"}],"action":"play"}"""
+                return Uri.parse("qqmusic://qq.com/media/playSonglist?p=${Uri.encode(pJson)}") to PKG_QQMUSIC
+            }
+            if (!songId.isNullOrBlank() && songId.all { it.isDigit() }) {
+                val pJson = """{"song":[{"type":"0","songid":$songId}],"action":"play"}"""
+                return Uri.parse("qqmusic://qq.com/media/playSonglist?p=${Uri.encode(pJson)}") to PKG_QQMUSIC
+            }
+        }
+
+        return null
+    }
+
+    private fun handleWeChatShortcut(context: Context, rawUri: String): JSONObject? {
+        val lower = rawUri.lowercase()
+
+        if (lower.startsWith("weixin://scanqrcode")) {
+            val scanIntent = Intent().apply {
+                component = ComponentName(PKG_WECHAT, "com.tencent.mm.ui.LauncherUI")
+                putExtra("LauncherUI.From.Scaner.Shortcut", true)
+                action = Intent.ACTION_VIEW
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            if (tryStartActivity(context, scanIntent)) {
+                return result(true, "已拉起微信扫一扫")
+            }
+            val viewScan = Intent(Intent.ACTION_VIEW, Uri.parse(rawUri)).apply {
+                setPackage(PKG_WECHAT)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartActivity(context, viewScan)) {
+                return result(true, "已拉起微信扫一扫")
+            }
+            return launchPackage(context, PKG_WECHAT)
+        }
+
+        if (lower.startsWith("weixin://nfcvault/pay")) {
+            if (tryRootAmStart("$PKG_WECHAT/.plugin.offline.ui.WalletOfflineCoinPurseUI")) {
+                return result(true, "已通过 Root 直达微信付款码")
+            }
+            val opened = launchPackage(context, PKG_WECHAT)
+            return if (opened.optBoolean("ok")) {
+                result(true, "已打开微信（付款码直达需授予 Root）")
+            } else opened
+        }
+
+        if (lower.startsWith("weixin://nfcvault/receive")) {
+            if (tryRootAmStart("$PKG_WECHAT/.plugin.collect.ui.CollectMainUI")) {
+                return result(true, "已通过 Root 直达微信收款码")
+            }
+            val opened = launchPackage(context, PKG_WECHAT)
+            return if (opened.optBoolean("ok")) {
+                result(true, "已打开微信（收款码直达需授予 Root）")
+            } else opened
+        }
+
+        if (lower.startsWith("weixin://nfcvault/bus")) {
+            val opened = launchPackage(context, PKG_WECHAT)
+            return if (opened.optBoolean("ok")) {
+                result(true, "已打开微信（可在模板填入城市乘车码小程序链接直达）")
+            } else opened
+        }
+
+        return null
+    }
+
+    private fun tryRootAmStart(component: String): Boolean {
+        return try {
+            val proc = ProcessBuilder("su", "-c", "am start -n $component")
+                .redirectErrorStream(true)
+                .start()
+            val finished = proc.waitFor(3, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return false
+            }
+            val out = proc.inputStream.bufferedReader().readText()
+            proc.exitValue() == 0 && !out.contains("Error", ignoreCase = true) && !out.contains("Exception", ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun extractEmbeddedScheme(uri: Uri): Uri? {
@@ -241,17 +417,14 @@ object LocalTriggerEngine {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return result(false, "文本内容为空")
 
-        // If the stored text itself is a URI/deeplink, launch it directly
-        if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.+").matches(trimmed) ||
-            trimmed.startsWith("tel:") ||
-            trimmed.startsWith("mailto:")
-        ) {
-            return launchUriSticker(context, Uri.parse(trimmed), ndefMessage, uidBytes, aarPkg)
+        val extracted = extractCleanUri(trimmed)
+        if (extracted != null && (trimmed.contains("://") || trimmed.startsWith("tel:") || trimmed.startsWith("mailto:"))) {
+            return launchUriSticker(context, extracted, ndefMessage, uidBytes, aarPkg)
         }
 
         copyToClipboard(context, "NFC 文本", trimmed)
-        val preview = if (trimmed.length > 26) trimmed.take(26) + "…" else trimmed
-        return result(true, "已本机触发并复制文本：$preview")
+        val preview = if (trimmed.length > 22) trimmed.take(22) + "…" else trimmed
+        return result(true, "已复制文本：$preview")
     }
 
     private fun triggerMime(
@@ -269,23 +442,31 @@ object LocalTriggerEngine {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         if (tryStartActivity(context, intent)) {
-            return result(true, "已按 MIME ($mime) 本机触发")
+            return result(true, "已按 $mime 协议触发")
         }
         if (aarPkg != null) {
             return launchPackage(context, aarPkg)
         }
-        return result(false, "本机未找到可处理 $mime 的应用")
+        return result(false, "本机未找到可处理此类型的应用")
     }
 
     private fun launchPackage(context: Context, pkg: String): JSONObject {
-        val launch = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+        val pm = context.packageManager
+        val launch = pm.getLaunchIntentForPackage(pkg)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return if (launch != null && tryStartActivity(context, launch)) {
-            result(true, "已启动关联应用：$pkg")
-        } else {
-            result(false, "本机未安装关联应用：$pkg")
+        if (launch != null && tryStartActivity(context, launch)) {
+            return result(true, "已启动关联应用")
         }
+        val mainIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            setPackage(pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (tryStartActivity(context, mainIntent)) {
+            return result(true, "已启动关联应用")
+        }
+        return result(false, "未找到已安装应用：$pkg")
     }
 
     private fun decodeTextRecord(rec: NdefRecord): String {

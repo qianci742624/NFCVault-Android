@@ -5,11 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -28,6 +30,7 @@ class HceKeepAliveService : Service() {
         if (action == ACTION_STOP) {
             val store = VaultStore(applicationContext)
             store.clearActiveHce()
+            requestTileRefresh(applicationContext)
             onStoppedFromNotification?.invoke()
             stopSelfSafely()
             return START_NOT_STICKY
@@ -138,12 +141,24 @@ class HceKeepAliveService : Service() {
             }
         }
 
+        fun requestTileRefresh(context: Context) {
+            try {
+                val appCtx = context.applicationContext
+                TileService.requestListeningState(
+                    appCtx,
+                    ComponentName(appCtx, NfcQuickTileService::class.java)
+                )
+            } catch (_: Exception) {
+            }
+        }
+
         fun stop(context: Context) {
             val appCtx = context.applicationContext
             try {
                 appCtx.stopService(Intent(appCtx, HceKeepAliveService::class.java))
             } catch (_: Exception) {
             }
+            requestTileRefresh(appCtx)
         }
     }
 }

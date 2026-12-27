@@ -2,6 +2,7 @@ package com.nfcvault.app
 
 import android.nfc.Tag
 import android.nfc.tech.IsoDep
+import android.nfc.tech.NfcA
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -248,6 +249,25 @@ object TransitCardReader {
         val iso = IsoDep.get(tag)
             ?: return fail("该卡片不支持 ISO-DEP（请贴近交通联合公交卡或芯片银行卡）")
         val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
+        var sakHex = ""
+        var atqaHex = ""
+        var atsHex = ""
+        try {
+            NfcA.get(tag)?.let { nfcA ->
+                sakHex = String.format("%02X", nfcA.sak.toInt() and 0xFF)
+                atqaHex = NdefCodec.bytesToHex(nfcA.atqa, "")
+            }
+        } catch (_: Exception) {}
+        try {
+            val hist = iso.historicalBytes ?: iso.hiLayerResponse
+            if (hist != null && hist.isNotEmpty()) atsHex = NdefCodec.bytesToHex(hist, "")
+        } catch (_: Exception) {}
+
+        fun attachRf(obj: JSONObject): JSONObject = obj.apply {
+            if (sakHex.isNotEmpty()) put("sak", sakHex)
+            if (atqaHex.isNotEmpty()) put("atqa", atqaHex)
+            if (atsHex.isNotEmpty()) put("ats", atsHex)
+        }
 
         return try {
             iso.connect()
@@ -257,7 +277,7 @@ object TransitCardReader {
             for (spec in TRANSIT_APPS) {
                 val r = selectAid(iso, spec.aidHex)
                 if (isOk(r)) {
-                    return parseTransitCard(iso, spec, uidHex)
+                    return attachRf(parseTransitCard(iso, spec, uidHex))
                 }
             }
 
@@ -275,9 +295,9 @@ object TransitCardReader {
                     val sel = selectAid(iso, aidHex)
                     if (!isOk(sel) || sel == null) continue
                     if (aidHex.startsWith("A000000632") || aidHex.startsWith("A0000000038698")) {
-                        return parseTransitCard(iso, CardAppSpec(friendlyBankName(aidHex, lbl), "transit", aidHex), uidHex)
+                        return attachRf(parseTransitCard(iso, CardAppSpec(friendlyBankName(aidHex, lbl), "transit", aidHex), uidHex))
                     }
-                    return parseBankCard(iso, CardAppSpec(friendlyBankName(aidHex, lbl), "bank", aidHex), sel, uidHex)
+                    return attachRf(parseBankCard(iso, CardAppSpec(friendlyBankName(aidHex, lbl), "bank", aidHex), sel, uidHex))
                 }
             }
 
@@ -285,20 +305,20 @@ object TransitCardReader {
             for (spec in BANK_FALLBACK_APPS) {
                 val r = selectAid(iso, spec.aidHex)
                 if (isOk(r) && r != null) {
-                    return parseBankCard(iso, spec, r, uidHex)
+                    return attachRf(parseBankCard(iso, spec, r, uidHex))
                 }
             }
 
             // 4. Fallback: classic regional PBOC 1001 / 3F00->1001 (Shanghai, regional bus cards)
             val r1001 = selectFileId(iso, 0x10, 0x01)
             if (isOk(r1001)) {
-                return parseTransitCard(iso, CardAppSpec("地方 PBOC 交通卡 (1001)", "transit", "1001"), uidHex)
+                return attachRf(parseTransitCard(iso, CardAppSpec("地方 PBOC 交通卡 (1001)", "transit", "1001"), uidHex))
             }
             val r3f00 = selectFileId(iso, 0x3F, 0x00)
             if (isOk(r3f00)) {
                 val rSub = selectFileId(iso, 0x10, 0x01)
                 if (isOk(rSub)) {
-                    return parseTransitCard(iso, CardAppSpec("上海 / 地区 PBOC 交通卡", "transit", "3F001001"), uidHex)
+                    return attachRf(parseTransitCard(iso, CardAppSpec("上海 / 地区 PBOC 交通卡", "transit", "3F001001"), uidHex))
                 }
             }
 
@@ -500,13 +520,23 @@ object TransitCardReader {
         val fullNo = if (rawPan.isNotEmpty()) groupCardNo(rawPan) else "银行卡脱敏保护中"
         val expFull = expiry.ifEmpty { "—" }
 
-        val balanceNote = if (ecFen != null) {
-            val extras = mutableListOf<String>()
-            if (ecLimitFen != null) extras.add("上限 ${formatYuan(ecLimitFen, currencySym)}")
-            if (ecSingleFen != null) extras.add("单笔 ${formatYuan(ecSingleFen, currencySym)}")
-            if (extras.isNotEmpty()) "芯片电子现金余额（${extras.joinToString(" · ")}）" else "芯片电子现金余额"
-        } else {
-            "无脱机电子现金（主账户余额仅存银行端，NFC 无法离线读取）"
+        val hasActiveEc = ecFen != null && ecFen > 0L
+        val hasPositiveLimit = ecLimitFen != null && ecLimitFen > 0L
+        val hasPositiveSingle = ecSingleFen != null && ecSingleFen > 0L
+
+        val balanceNote = when {
+            hasActiveEc -> {
+                val extras = mutableListOf<String>()
+                if (hasPositiveLimit) extras.add("上限 ${formatYuan(ecLimitFen!!, currencySym)}")
+                if (hasPositiveSingle) extras.add("单笔 ${formatYuan(ecSingleFen!!, currencySym)}")
+                if (extras.isNotEmpty()) "芯片电子现金余额（${extras.joinToString(" · ")}）" else "芯片电子现金余额"
+            }
+            ecFen != null && hasPositiveLimit -> {
+                "脱机电子现金 ${formatYuan(0L, currencySym)}（未圈存，上限 ${formatYuan(ecLimitFen!!, currencySym)}）· 主账户余额仅存银行端，NFC 无法离线读取"
+            }
+            else -> {
+                "未开通脱机电子现金 · 主账户余额仅存银行端，NFC 无法离线读取"
+            }
         }
 
         return JSONObject().apply {
@@ -522,8 +552,8 @@ object TransitCardReader {
             put("hasCardNumber", rawPan.isNotEmpty())
             put("expiry", expFull)
             put("expiryMasked", maskExpiry(expFull))
-            put("hasOfflineBalance", ecFen != null)
-            put("balance", ecFen?.let { formatYuan(it, currencySym) } ?: "")
+            put("hasOfflineBalance", hasActiveEc)
+            put("balance", if (hasActiveEc) formatYuan(ecFen!!, currencySym) else "")
             put("balanceNote", balanceNote)
             put("logs", logsArr)
             put("message", "已识别「${spec.name}」")

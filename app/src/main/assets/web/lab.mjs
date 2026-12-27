@@ -1,30 +1,154 @@
 /**
- * lab.mjs — 设置 → 进阶功能 (#detail-5)：
- * 贴纸体检、一碰克隆 (NDEF)、永久只读锁定、手机变身电子名片 / 访客 Wi-Fi、快捷模板。
+ * lab.mjs — 贴纸深度体检、一碰克隆 (NDEF)、永久只读锁定、
+ * 电子名片 / 访客 Wi-Fi、音乐唱片直达开播模板。
  */
 
 import { bridge, hwState } from "./nfc.mjs";
 import { logError } from "./storage.mjs";
 
 const LAB_TEMPLATES = {
-  netease: { name: "网易云歌单", placeholder: "粘贴网易云音乐歌单/单曲链接", color: "#d13b47" },
-  qqmusic: { name: "QQ 音乐歌单", placeholder: "粘贴 QQ 音乐歌单/单曲链接", color: "#07c160" },
-  apple: { name: "Apple Music", placeholder: "粘贴 Apple Music 专辑/歌单链接", color: "#fa2d48" },
-  spotify: { name: "Spotify 歌单", placeholder: "粘贴 Spotify 专辑/歌单链接", color: "#1db954" },
-  bilibili: { name: "B 站视频/合集", placeholder: "粘贴 B 站视频或收藏夹链接", color: "#fb7299" },
-  home: { name: "个人主页", placeholder: "粘贴你的个人主页 / 社交链接", color: "#1677ff" },
+  netease:  { name: "网易云音乐", placeholder: "直接粘贴网易云单曲/歌单分享口令或链接", color: "crimson", pkg: "com.netease.cloudmusic" },
+  qqmusic:  { name: "QQ 音乐",   placeholder: "粘贴 QQ 音乐歌曲/歌单分享口令或链接", color: "wechat",  pkg: "com.tencent.qqmusic" },
+  apple:    { name: "Apple Music", placeholder: "粘贴 Apple Music 专辑/歌单链接", color: "crimson", pkg: "com.apple.android.music" },
+  spotify:  { name: "Spotify",   placeholder: "粘贴 Spotify 单曲/歌单/专辑链接", color: "sage",    pkg: "com.spotify.music" },
+  bilibili: { name: "B 站视频",   placeholder: "粘贴 B 站 BV 号或视频分享口令/链接", color: "crimson", pkg: "tv.danmaku.bili" },
+  home:     { name: "个人主页",   placeholder: "粘贴你的个人主页 / 社交链接", color: "alipay",  pkg: "" },
 };
 
-export function createLabController(ctx) {
-  const { el, rootEl, showToast, confirmTask, commitCards, renderWallet, renderWriteSources, openDetail, selectWriteWithCard, lookupStickerAsset, closeToolSheet } = ctx;
+export function parseSharedLinkText(rawInput) {
+  const raw = String(rawInput || "").trim();
+  if (!raw) return { url: "", title: "" };
+  const titleMatch = raw.match(/《([^《》]{1,30})》/);
+  const title = titleMatch ? titleMatch[1].trim() : "";
 
-  let labMode = null; // null | "inspect" | "clone-read" | "clone-write" | "lock"
+  const httpMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
+  if (httpMatch) {
+    const cleanUrl = httpMatch[0].replace(/[)\]\}。，,;！!]+$/, "");
+    return { url: cleanUrl, title };
+  }
+  const schemeMatch = raw.match(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'<>]+/);
+  if (schemeMatch) {
+    return { url: schemeMatch[0].replace(/[)\]\}。，,;！!]+$/, ""), title };
+  }
+  const bvMatch = raw.match(/\b(BV[0-9A-Za-z]{8,14})\b/);
+  if (bvMatch) {
+    return { url: `https://www.bilibili.com/video/${bvMatch[1]}`, title };
+  }
+  return { url: raw, title };
+}
+
+function resolveMusicCardTarget(rawInput, tplKey, mode) {
+  const { url, title } = parseSharedLinkText(rawInput);
+  if (!url) return null;
+  const tpl = LAB_TEMPLATES[tplKey] || LAB_TEMPLATES.home;
+  const lower = url.toLowerCase();
+
+  let detectedPkg = tpl.pkg || "";
+  if (lower.includes("music.163.com") || lower.startsWith("orpheus://")) detectedPkg = "com.netease.cloudmusic";
+  else if (lower.includes("open.spotify.com") || lower.startsWith("spotify:")) detectedPkg = "com.spotify.music";
+  else if (lower.includes("y.qq.com") || lower.startsWith("qqmusic://")) detectedPkg = "com.tencent.qqmusic";
+  else if (lower.includes("bilibili.com") || lower.includes("b23.tv") || lower.startsWith("bilibili://")) detectedPkg = "tv.danmaku.bili";
+  else if (lower.includes("music.apple.com")) detectedPkg = "com.apple.android.music";
+
+  if (mode === "universal") {
+    return {
+      finalUri: url,
+      aarPkg: "",
+      extractedTitle: title,
+      note: "双端通用 HTTPS 链接（兼容 iPhone 后台碰一碰）",
+    };
+  }
+
+  if (lower.includes("music.163.com")) {
+    const idMatch = url.match(/(?:[?&]id=|\/song\/|\/playlist\/|\/album\/|\/djradio\/)(\d+)/i);
+    if (idMatch) {
+      const id = idMatch[1];
+      let schemeUri = `orpheus://song/${id}/?autoplay=1`;
+      let label = "网易云单曲直达自动播放";
+      if (/playlist/i.test(url)) {
+        schemeUri = `orpheus://playlist/${id}`;
+        label = "网易云歌单直达客户端";
+      } else if (/album/i.test(url)) {
+        schemeUri = `orpheus://album/${id}`;
+        label = "网易云专辑直达客户端";
+      } else if (/djradio|program/i.test(url)) {
+        schemeUri = `orpheus://djradio/${id}`;
+        label = "网易云播客直达客户端";
+      }
+      return { finalUri: schemeUri, aarPkg: "com.netease.cloudmusic", extractedTitle: title, note: `${label}：${schemeUri}` };
+    }
+  }
+
+  if (lower.includes("open.spotify.com")) {
+    const m = url.match(/\/(track|playlist|album)\/([A-Za-z0-9]+)/i);
+    if (m) {
+      const type = m[1].toLowerCase();
+      const id = m[2];
+      const schemeUri = type === "track" ? `spotify:track:${id}` : `spotify:${type}:${id}:play`;
+      return { finalUri: schemeUri, aarPkg: "com.spotify.music", extractedTitle: title, note: `Spotify 直达开播：${schemeUri}` };
+    }
+  }
+
+  if (lower.includes("bilibili.com")) {
+    const bv = url.match(/\/video\/(BV[0-9A-Za-z]+)/i);
+    if (bv) {
+      const schemeUri = `bilibili://video/${bv[1]}`;
+      return { finalUri: schemeUri, aarPkg: "tv.danmaku.bili", extractedTitle: title, note: `B 站客户端直达播放：${schemeUri}` };
+    }
+    const av = url.match(/\/video\/av(\d+)/i);
+    if (av) {
+      const schemeUri = `bilibili://video/${av[1]}`;
+      return { finalUri: schemeUri, aarPkg: "tv.danmaku.bili", extractedTitle: title, note: `B 站客户端直达播放：${schemeUri}` };
+    }
+  }
+
+  if (lower.includes("y.qq.com")) {
+    const mid = url.match(/songDetail\/([A-Za-z0-9]+)/i)?.[1] || url.match(/[?&]songmid=([A-Za-z0-9]+)/i)?.[1];
+    const sid = url.match(/[?&]songid=(\d+)/i)?.[1];
+    if (mid) {
+      const p = JSON.stringify({ song: [{ type: "0", songmid: mid }], action: "play" });
+      const schemeUri = `qqmusic://qq.com/media/playSonglist?p=${encodeURIComponent(p)}`;
+      return { finalUri: schemeUri, aarPkg: "com.tencent.qqmusic", extractedTitle: title, note: "QQ 音乐直达自动播放协议" };
+    }
+    if (sid) {
+      const p = JSON.stringify({ song: [{ type: "0", songid: Number(sid) }], action: "play" });
+      const schemeUri = `qqmusic://qq.com/media/playSonglist?p=${encodeURIComponent(p)}`;
+      return { finalUri: schemeUri, aarPkg: "com.tencent.qqmusic", extractedTitle: title, note: "QQ 音乐直达自动播放协议" };
+    }
+  }
+
+  return {
+    finalUri: url,
+    aarPkg: detectedPkg,
+    extractedTitle: title,
+    note: detectedPkg ? `已提取纯链接并绑定 ${detectedPkg} 直达` : `已提取纯链接：${url.slice(0, 42)}`,
+  };
+}
+
+export function createLabController(ctx) {
+  const {
+    el,
+    rootEl,
+    showToast,
+    confirmTask,
+    commitCards,
+    renderWallet,
+    renderWriteSources,
+    openDetail,
+    selectWriteWithCard,
+    lookupStickerAsset,
+    closeToolSheet,
+    shouldRememberTemplateDraft,
+  } = ctx;
+
+  let labMode = null;
   let labCloneBytes = "";
   let labCloneSummary = "";
   let labCloneCount = 0;
   let labHceKind = "vcard";
   let labHceActive = false;
   let labTplKey = "netease";
+  let labTplMode = "direct";
 
   function setLabStatus(id, text, state = "") {
     const node = el(id);
@@ -33,6 +157,50 @@ export function createLabController(ctx) {
     node.textContent = text || "";
     node.classList.toggle("is-error", state === "error");
     node.classList.toggle("is-ok", state === "ok");
+  }
+
+  function clearInspectResult() {
+    const panelEl = el("lab-inspect-result");
+    if (panelEl) panelEl.hidden = true;
+    if (el("insp-chip")) el("insp-chip").textContent = "—";
+    if (el("insp-uid")) el("insp-uid").textContent = "—";
+    if (el("insp-atqa")) el("insp-atqa").textContent = "—";
+    if (el("insp-type")) el("insp-type").textContent = "—";
+    if (el("insp-records")) el("insp-records").textContent = "0";
+    if (el("insp-summary")) el("insp-summary").textContent = "—";
+    if (el("insp-badges")) el("insp-badges").innerHTML = "";
+    if (el("insp-cap-wrap")) el("insp-cap-wrap").hidden = true;
+    setLabStatus("lab-inspect-status", "");
+  }
+
+  function clearTemplateForm(key) {
+    if (key === "music-tpl") {
+      if (el("lab-tpl-name")) el("lab-tpl-name").value = "";
+      if (el("lab-tpl-url")) el("lab-tpl-url").value = "";
+      setLabStatus("lab-tpl-preview", "");
+    } else if (key === "vcard-wifi") {
+      for (const id of ["lab-vc-name", "lab-vc-phone", "lab-vc-email", "lab-vc-url", "lab-wf-ssid", "lab-wf-pass"]) {
+        if (el(id)) el(id).value = "";
+      }
+      setLabStatus("lab-hce-status", "安卓原生支持 vCard / Wi-Fi 弹窗；iPhone 后台碰一碰仅自动弹网址");
+    }
+  }
+
+  function updateMusicPreview() {
+    const raw = (el("lab-tpl-url")?.value || "").trim();
+    if (!raw) {
+      setLabStatus("lab-tpl-preview", "");
+      return;
+    }
+    const resolved = resolveMusicCardTarget(raw, labTplKey, labTplMode);
+    if (!resolved) {
+      setLabStatus("lab-tpl-preview", "");
+      return;
+    }
+    if (resolved.extractedTitle && el("lab-tpl-name") && !el("lab-tpl-name").value.trim()) {
+      el("lab-tpl-name").value = resolved.extractedTitle;
+    }
+    setLabStatus("lab-tpl-preview", resolved.note, "ok");
   }
 
   function syncLabButtons() {
@@ -56,25 +224,13 @@ export function createLabController(ctx) {
     const prev = labMode;
     labMode = null;
     if (prev === "inspect" || prev === "clone-read") {
-      try {
-        bridge?.setScanMode?.(false);
-      } catch (err) {
-        logError("lab.stopScan", err);
-      }
+      try { bridge?.setScanMode?.(false); } catch (err) { logError("lab.stopScan", err); }
     } else if (prev === "clone-write" || prev === "lock") {
-      try {
-        bridge?.stopWriteMode?.();
-      } catch (err) {
-        logError("lab.stopWrite", err);
-      }
+      try { bridge?.stopWriteMode?.(); } catch (err) { logError("lab.stopWrite", err); }
     }
     if (labHceActive) {
       labHceActive = false;
-      try {
-        bridge?.stopHceEmulation?.();
-      } catch (err) {
-        logError("lab.stopHce", err);
-      }
+      try { bridge?.stopHceEmulation?.(); } catch (err) { logError("lab.stopHce", err); }
       const hceBtn = el("lab-hce-start");
       if (hceBtn) hceBtn.textContent = "开启 HCE 模拟";
     }
@@ -84,11 +240,7 @@ export function createLabController(ctx) {
 
   function handleLabTagScanned(info) {
     if (labMode !== "inspect" && labMode !== "clone-read") return false;
-    try {
-      bridge?.setScanMode?.(false);
-    } catch (err) {
-      logError("lab.scanDone", err);
-    }
+    try { bridge?.setScanMode?.(false); } catch (err) { logError("lab.scanDone", err); }
 
     if (labMode === "inspect") {
       labMode = null;
@@ -227,33 +379,47 @@ export function createLabController(ctx) {
 
   function buildLabTemplateCard() {
     const tpl = LAB_TEMPLATES[labTplKey] || LAB_TEMPLATES.home;
-    const rawUrl = el("lab-tpl-url").value.trim();
-    if (!rawUrl) {
-      showToast("请先粘贴分享链接", true);
+    const rawInput = el("lab-tpl-url").value.trim();
+    if (!rawInput) {
+      showToast("请先粘贴分享链接或分享口令", true);
       return null;
     }
-    const name = el("lab-tpl-name").value.trim() || tpl.name;
-    const b64 = bridge?.encodeNdef?.("url", rawUrl, "") || "";
+    const resolved = resolveMusicCardTarget(rawInput, labTplKey, labTplMode);
+    if (!resolved || !resolved.finalUri) {
+      showToast("未识别到有效链接，请检查输入", true);
+      return null;
+    }
+    const name = el("lab-tpl-name").value.trim() || resolved.extractedTitle || tpl.name;
+    const b64 = resolved.aarPkg
+      ? (bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "url", value1: resolved.finalUri }]), resolved.aarPkg) || "")
+      : (bridge?.encodeNdef?.("url", resolved.finalUri, "") || "");
     if (!b64) {
-      showToast("链接编码失败", true);
+      showToast("链接编码失败，请检查格式", true);
       return null;
     }
     return {
-      id: "card_" + Date.now(),
+      id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       name,
       kind: "url",
+      summary: resolved.finalUri,
       theme: tpl.color,
       pattern: rootEl.dataset.defaultCardPattern || "chevron",
-      payloadText: rawUrl,
+      payloadText: resolved.finalUri,
       ndefBase64: b64,
       uid: "",
       sak: "",
+      atqa: "",
+      ats: "",
+      bgImage: "",
+      bgStyle: null,
       hideInfo: false,
+      useCount: 0,
+      lastUsedAt: 0,
+      pinned: false,
       createdAt: Date.now(),
     };
   }
 
-  // Bind UI events
   el("lab-inspect-btn")?.addEventListener("click", () => {
     if (labMode === "inspect") {
       stopLabTools(true);
@@ -261,16 +427,12 @@ export function createLabController(ctx) {
       return;
     }
     if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+    clearInspectResult();
     stopLabTools(true);
     labMode = "inspect";
     syncLabButtons();
     setLabStatus("lab-inspect-status", "请将 NFC 贴纸贴近手机背面…", "ok");
-    try {
-      bridge?.setScanMode?.(true);
-    } catch (err) {
-      logError("lab.startInspect", err);
-      showToast("无法启动读取模式", true);
-    }
+    try { bridge?.setScanMode?.(true); } catch (err) { logError("lab.startInspect", err); showToast("无法启动读取模式", true); }
   });
 
   el("lab-clone-read")?.addEventListener("click", () => {
@@ -284,12 +446,7 @@ export function createLabController(ctx) {
     labMode = "clone-read";
     syncLabButtons();
     setLabStatus("lab-clone-status", "请将「源贴纸」贴近手机背面…", "ok");
-    try {
-      bridge?.setScanMode?.(true);
-    } catch (err) {
-      logError("lab.startCloneRead", err);
-      showToast("无法启动读取模式", true);
-    }
+    try { bridge?.setScanMode?.(true); } catch (err) { logError("lab.startCloneRead", err); showToast("无法启动读取模式", true); }
   });
 
   el("lab-clone-write")?.addEventListener("click", () => {
@@ -349,11 +506,7 @@ export function createLabController(ctx) {
   el("lab-hce-start")?.addEventListener("click", () => {
     if (labHceActive) {
       labHceActive = false;
-      try {
-        bridge?.stopHceEmulation?.();
-      } catch (err) {
-        logError("lab.stopHceBtn", err);
-      }
+      try { bridge?.stopHceEmulation?.(); } catch (err) { logError("lab.stopHceBtn", err); }
       el("lab-hce-start").textContent = "开启 HCE 模拟";
       setLabStatus("lab-hce-status", "已停止模拟");
       return;
@@ -373,17 +526,25 @@ export function createLabController(ctx) {
     const built = buildLabHcePayload();
     if (!built) return;
     const newCard = {
-      id: "card_" + Date.now(),
+      id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       name: built.name,
       kind: built.kind,
-      theme: labHceKind === "vcard" ? "#1677ff" : "#2d6a4f",
+      summary: built.payloadText,
+      theme: labHceKind === "vcard" ? "alipay" : "sage",
       pattern: rootEl.dataset.defaultCardPattern || "chevron",
       payloadText: built.payloadText,
       wifiPass: built.wifiPass || "",
       ndefBase64: built.ndefBase64,
       uid: "",
       sak: "",
+      atqa: "",
+      ats: "",
+      bgImage: "",
+      bgStyle: null,
       hideInfo: false,
+      useCount: 0,
+      lastUsedAt: 0,
+      pinned: false,
       createdAt: Date.now(),
     };
     const saved = commitCards((draft) => {
@@ -393,8 +554,9 @@ export function createLabController(ctx) {
     if (!saved) return;
     renderWallet();
     renderWriteSources();
+    if (!shouldRememberTemplateDraft?.()) clearTemplateForm("vcard-wifi");
     closeToolSheet?.();
-    showToast(`已将「${newCard.name}」保存到卡包`, false);
+    showToast(`已将「${newCard.name}」存入卡包`, false);
   });
 
   el("lab-tpl-chips")?.addEventListener("click", (e) => {
@@ -406,8 +568,22 @@ export function createLabController(ctx) {
     }
     const tpl = LAB_TEMPLATES[labTplKey] || LAB_TEMPLATES.home;
     el("lab-tpl-url").placeholder = tpl.placeholder;
-    if (!el("lab-tpl-name").value.trim()) el("lab-tpl-name").placeholder = `如：${tpl.name}`;
+    updateMusicPreview();
   });
+
+  el("lab-tpl-mode-seg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-tpl-mode]");
+    if (!btn) return;
+    labTplMode = btn.dataset.tplMode;
+    for (const b of el("lab-tpl-mode-seg").querySelectorAll("button[data-tpl-mode]")) {
+      const active = b.dataset.tplMode === labTplMode;
+      b.classList.toggle("is-active", active);
+      b.setAttribute("aria-pressed", String(active));
+    }
+    updateMusicPreview();
+  });
+
+  el("lab-tpl-url")?.addEventListener("input", updateMusicPreview);
 
   el("lab-tpl-save")?.addEventListener("click", () => {
     const card = buildLabTemplateCard();
@@ -419,9 +595,9 @@ export function createLabController(ctx) {
     if (!saved) return;
     renderWallet();
     renderWriteSources();
-    el("lab-tpl-url").value = "";
+    if (!shouldRememberTemplateDraft?.()) clearTemplateForm("music-tpl");
     closeToolSheet?.();
-    showToast(`已将「${card.name}」保存到卡包`, false);
+    showToast(`已将「${card.name}」存入卡包`, false);
   });
 
   el("lab-tpl-write")?.addEventListener("click", () => {
@@ -433,11 +609,11 @@ export function createLabController(ctx) {
     });
     if (!saved) return;
     renderWallet();
-    el("lab-tpl-url").value = "";
+    if (!shouldRememberTemplateDraft?.()) clearTemplateForm("music-tpl");
     closeToolSheet?.();
     openDetail(null);
     selectWriteWithCard(card.id);
-    showToast(`已创建并选中「${card.name}」，将贴纸贴近背面即可写入`, false);
+    showToast(`已创建「${card.name}」，将贴纸贴近背面即可写入`, false);
   });
 
   return {
@@ -445,5 +621,7 @@ export function createLabController(ctx) {
     handleLabTagScanned,
     handleLabTagWritten,
     syncLabButtons,
+    clearInspectResult,
+    clearTemplateForm,
   };
 }

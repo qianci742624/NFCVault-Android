@@ -14,7 +14,7 @@ import { bridge, hwState } from "./nfc.mjs";
 import { syncWalletEmulationBadges, triggerInlineTapFeedback } from "./wallet.mjs";
 import { cleanupOrphanBgImages } from "./editor.mjs";
 import { initSyncAndSecurity } from "./sync.mjs";
-import { createLabController } from "./lab.mjs";
+import { createLabController, parseSharedLinkText } from "./lab.mjs";
 import { createProToolsController } from "./pro_tools.mjs";
 const THEME_KEY = "nfcvault-theme";
 const rootEl = document.documentElement;
@@ -29,6 +29,9 @@ let splitTab = "read";         // read | write (landscape right pane)
 let currentKind = "url";
 let labCtrl = null;
 let proToolsCtrl = null;
+let syncCtrl = null;
+let walletSearchQuery = "";
+let walletFilterMode = "all";
 const CARD_THEMES = ["copper", "glacier", "sage", "sand", "obsidian", "clay", "pearl"];
 const THEME_FAMILY = {
   copper: "warm",
@@ -380,8 +383,9 @@ function openDetail(button) {
   else window.scrollTo(0, restoreY);
   if (detail !== "3") {
     labCtrl?.stopLabTools?.(true);
+    labCtrl?.clearInspectResult?.();
     proToolsCtrl?.stopProTools?.(true);
-    proToolsCtrl?.clearVolatileTransit?.();
+    proToolsCtrl?.clearTransitQueryUi?.();
   }
   if (detail === "3") {
     proToolsCtrl?.refreshHceDebugUi?.();
@@ -401,6 +405,7 @@ let userSettings = {
   autoWrite: false,
   keepAwake: true,
   haptic: true,
+  rememberTemplateDraft: false,
   autoProbeRoot: true,
 };
 let inlineCardId = "";
@@ -444,7 +449,30 @@ document.addEventListener("contextmenu", (e) => {
 // ---------------------------------------------------------------------------
 // 1. Native Android Back Stack Sync
 // ---------------------------------------------------------------------------
+function syncPageScrollLock() {
+  const hasOverlay = Boolean(
+    disclaimerOpen ||
+    cardMenuOpen ||
+    bgEditorOpen ||
+    proToolsCtrl?.isToolSheetOpen?.() ||
+    panel.open ||
+    compose.open ||
+    task.open ||
+    editSheetOpen ||
+    (landscapeMedia.matches && settingsSheetOpen) ||
+    focusCardId
+  );
+  document.body.classList.toggle("is-scroll-locked", hasOverlay);
+}
+
+for (const bd of document.querySelectorAll(".modal-backdrop, .sheet-backdrop")) {
+  bd.addEventListener("touchmove", (e) => {
+    e.preventDefault();
+  }, { passive: false });
+}
+
 function syncBackInterceptor() {
+  syncPageScrollLock();
   const inSubTab = !landscapeMedia.matches && currentTab !== "cards";
   const shouldIntercept = disclaimerOpen || cardMenuOpen || bgEditorOpen || Boolean(proToolsCtrl?.isToolSheetOpen?.()) || panel.open || compose.open || task.open || editSheetOpen || settingsSheetOpen || detail !== null || Boolean(focusCardId) || inSubTab;
   try {
@@ -560,7 +588,18 @@ const sortButtons = [...document.querySelectorAll(".sort-btn")];
 
 function getDisplayCards() {
   const mode = userSettings.sortMode || "manual";
-  const arr = [...cards];
+  const q = walletSearchQuery.trim().toLowerCase();
+  const f = walletFilterMode || "all";
+  const arr = cards.filter((c) => {
+    if (f === "pinned" && !c.pinned) return false;
+    if (f === "ndef" && !c.ndefBase64) return false;
+    if (f === "uid" && !c.uid) return false;
+    if (q) {
+      const hay = `${c.name || ""} ${c.summary || ""} ${c.payloadText || ""} ${c.uid || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
   arr.sort((a, b) => {
     const pa = a.pinned ? 1 : 0;
     const pb = b.pinned ? 1 : 0;
@@ -609,6 +648,7 @@ function applySettings() {
   if (el("setting-auto-write")) el("setting-auto-write").checked = Boolean(userSettings.autoWrite);
   el("setting-keep-awake").checked = Boolean(userSettings.keepAwake);
   el("setting-haptic").checked = Boolean(userSettings.haptic);
+  if (el("setting-remember-draft")) el("setting-remember-draft").checked = Boolean(userSettings.rememberTemplateDraft);
   el("setting-auto-root").checked = userSettings.autoProbeRoot !== false;
   try { bridge?.setHapticEnabled?.(Boolean(userSettings.haptic)); } catch (err) { logError("app", err); }
   try { bridge?.setKeepScreenOn?.(Boolean(focusCardId && userSettings.keepAwake)); } catch (err) { logError("app", err); }
@@ -657,6 +697,11 @@ el("setting-keep-awake").addEventListener("change", (e) => {
   try { bridge?.setKeepScreenOn?.(Boolean(focusCardId && userSettings.keepAwake)); } catch (err) { logError("app", err); }
 });
 
+el("setting-remember-draft")?.addEventListener("change", (e) => {
+  userSettings.rememberTemplateDraft = e.target.checked;
+  saveSettings();
+  showToast(e.target.checked ? "已开启记住模板上次填写内容" : "保存后将自动清空模板表单");
+});
 el("setting-haptic").addEventListener("change", (e) => {
   userSettings.haptic = e.target.checked;
   saveSettings();
@@ -852,6 +897,7 @@ function commitCards(mutate, { candidateImagesToClean = [], errorMsg = "保存�
     showToast(errorMsg, true);
     return false;
   }
+  syncCtrl?.scheduleAutoWebDavUpload?.();
   return true;
 }
 
@@ -1563,6 +1609,17 @@ function renderWallet() {
   el("card-count").textContent = `${cards.length} 张`;
   el("empty-state").hidden = cards.length > 0;
   el("wallet-tip").hidden = cards.length === 0;
+  const filterBar = el("wallet-filter-bar");
+  if (filterBar) {
+    const showFilter = cards.length >= 6;
+    filterBar.hidden = !showFilter;
+    if (!showFilter && (walletSearchQuery || walletFilterMode !== "all")) {
+      walletSearchQuery = "";
+      walletFilterMode = "all";
+      if (el("wallet-search")) el("wallet-search").value = "";
+      if (el("wallet-search-clear")) el("wallet-search-clear").hidden = true;
+    }
+  }
 
   const stack = el("wallet-stack");
   stack.replaceChildren();
@@ -2211,6 +2268,7 @@ function renderEditBgPreview() {
   pickBtn.textContent = hasBg ? "更换图片" : "选择图片";
   if (adjustBtn) adjustBtn.hidden = !hasBg;
   if (clearBtn) clearBtn.hidden = !hasBg;
+  updateEditAppearanceDot();
 }
 
 el("edit-bg-pick")?.addEventListener("click", () => {
@@ -2591,7 +2649,8 @@ el("card-form").addEventListener("submit", (e) => {
     summary = scannedData.summary || "已克隆 NDEF 数据";
     payloadText = scannedData.payloadText || "";
     if (kind === "url") {
-      const editedUrl = el("input-url").value.trim();
+      const parsedEdited = parseSharedLinkText(el("input-url").value.trim());
+      const editedUrl = parsedEdited.url || el("input-url").value.trim();
       if (editedUrl && editedUrl !== payloadText) {
         ndefBase64 = bridge?.encodeNdef("url", editedUrl, "") || ndefBase64;
         summary = editedUrl;
@@ -2701,6 +2760,25 @@ function setEditSwatch(theme) {
       picker.style.color = "#ffffff";
     }
   }
+  updateEditAppearanceDot();
+}
+
+function updateEditAppearanceDot() {
+  const dot = el("edit-app-preview-dot");
+  if (!dot) return;
+  if (editBgFile) {
+    dot.style.background = "";
+    dot.style.backgroundImage = `url("${bgUrlFor(editBgFile)}")`;
+    dot.removeAttribute("data-theme-card");
+  } else if (isHexColor(editSwatch)) {
+    dot.style.backgroundImage = "";
+    dot.style.background = editSwatch;
+    dot.removeAttribute("data-theme-card");
+  } else {
+    dot.style.backgroundImage = "";
+    dot.style.background = "";
+    dot.dataset.themeCard = editSwatch || "copper";
+  }
 }
 
 for (const sw of document.querySelectorAll("#edit-swatches button.swatch")) {
@@ -2804,6 +2882,8 @@ function openEditSheet(cardId) {
     uidBtn.hidden = true;
   }
 
+  if (el("edit-appearance-fold")) el("edit-appearance-fold").open = false;
+  updateEditAppearanceDot();
   el("edit-backdrop").classList.add("is-open");
   el("edit-backdrop").setAttribute("aria-hidden", "false");
   el("edit-sheet").classList.add("is-open");
@@ -4233,6 +4313,7 @@ labCtrl = createLabController({
   openDetail,
   lookupStickerAsset: (uid) => proToolsCtrl?.lookupStickerAsset?.(uid) || null,
   closeToolSheet: () => proToolsCtrl?.closeToolSheet?.(),
+  shouldRememberTemplateDraft: () => Boolean(userSettings.rememberTemplateDraft),
   selectWriteWithCard(cardId) {
     selectedWriteSourceId = cardId;
     renderWriteSources();
@@ -4263,8 +4344,62 @@ proToolsCtrl = createProToolsController({
     if (c) triggerCardLocal(c);
   },
   stopLabTools: (silent) => labCtrl?.stopLabTools?.(silent),
+  clearLabTemplateForm: (k) => labCtrl?.clearTemplateForm?.(k),
+  clearLabInspectResult: () => labCtrl?.clearInspectResult?.(),
+  shouldRememberTemplateDraft: () => Boolean(userSettings.rememberTemplateDraft),
   emitHaptic,
   syncBackInterceptor,
+  syncPageScrollLock,
+});
+
+el("wallet-search")?.addEventListener("input", (e) => {
+  walletSearchQuery = e.target.value || "";
+  if (el("wallet-search-clear")) el("wallet-search-clear").hidden = !walletSearchQuery;
+  renderWallet();
+});
+el("wallet-search-clear")?.addEventListener("click", () => {
+  walletSearchQuery = "";
+  if (el("wallet-search")) el("wallet-search").value = "";
+  if (el("wallet-search-clear")) el("wallet-search-clear").hidden = true;
+  renderWallet();
+});
+el("wallet-filter-chips")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-wfilter]");
+  if (!btn) return;
+  walletFilterMode = btn.dataset.wfilter || "all";
+  for (const b of el("wallet-filter-chips").querySelectorAll("button[data-wfilter]")) {
+    const on = b.dataset.wfilter === walletFilterMode;
+    b.classList.toggle("is-active", on);
+    b.setAttribute("aria-pressed", String(on));
+  }
+  emitHaptic(false);
+  renderWallet();
+});
+
+el("edit-duplicate")?.addEventListener("click", () => {
+  const src = cards.find((c) => c.id === editingCardId);
+  if (!src) return;
+  const copy = {
+    ...src,
+    id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    name: `${(src.name || "卡片").slice(0, 26)} (副本)`,
+    bgStyle: src.bgStyle ? { ...src.bgStyle } : null,
+    useCount: 0,
+    lastUsedAt: 0,
+    pinned: false,
+    createdAt: Date.now(),
+  };
+  const ok = commitCards((draft) => {
+    const idx = draft.findIndex((x) => x.id === src.id);
+    if (idx >= 0) draft.splice(idx + 1, 0, copy);
+    else draft.unshift(copy);
+    return draft;
+  });
+  if (!ok) return;
+  renderWallet();
+  renderWriteSources();
+  closeEditSheet(false);
+  showToast(`已创建副本「${copy.name}」`, false);
 });
 
 el("scan-ctx-m1")?.addEventListener("click", () => {
@@ -4305,7 +4440,7 @@ function handleLabTagWritten(res) {
 
 syncBackInterceptor();
 
-initSyncAndSecurity({
+syncCtrl = initSyncAndSecurity({
   el,
   showToast,
   sheet,
@@ -4329,9 +4464,32 @@ const DISCLAIMER_VERSION = "v1";
 const DISCLAIMER_KEY = "nfcvault-disclaimer-version";
 const GITHUB_REPO_URL = "https://github.com/qianci742624/NFCVault-Android";
 
-function openDisclaimerModal(mandatory) {
+function switchLegalTab(tab = "disclaimer") {
+  const isPrivacy = tab === "privacy";
+  const discPane = el("legal-pane-disclaimer");
+  const privPane = el("legal-pane-privacy");
+  if (discPane) { discPane.hidden = isPrivacy; discPane.scrollTop = 0; }
+  if (privPane) { privPane.hidden = !isPrivacy; privPane.scrollTop = 0; }
+  const titleEl = el("disclaimer-title");
+  if (titleEl) {
+    titleEl.textContent = disclaimerMandatory
+      ? "免责协议与隐私政策"
+      : (isPrivacy ? "隐私政策" : "免责协议");
+  }
+  const seg = el("legal-seg");
+  if (seg) {
+    for (const b of seg.querySelectorAll("button[data-legal-tab]")) {
+      const active = b.dataset.legalTab === (isPrivacy ? "privacy" : "disclaimer");
+      b.classList.toggle("is-active", active);
+      b.setAttribute("aria-pressed", String(active));
+    }
+  }
+}
+
+function openDisclaimerModal(mandatory, initialTab = "disclaimer") {
   disclaimerMandatory = Boolean(mandatory);
   disclaimerOpen = true;
+  switchLegalTab(initialTab);
   el("disclaimer-actions-mandatory").hidden = !disclaimerMandatory;
   el("disclaimer-actions-review").hidden = disclaimerMandatory;
   el("disclaimer-backdrop").classList.add("is-open");
@@ -4357,7 +4515,7 @@ function checkFirstLaunchDisclaimer() {
     accepted = bridge?.getAcceptedDisclaimerVersion?.() || localStorage.getItem(DISCLAIMER_KEY) || "";
   } catch {}
   if (accepted !== DISCLAIMER_VERSION) {
-    openDisclaimerModal(true);
+    openDisclaimerModal(true, "disclaimer");
   }
 }
 
@@ -4375,7 +4533,14 @@ function checkFirstLaunchDisclaimer() {
     });
   }
 
-  el("about-disclaimer")?.addEventListener("click", () => openDisclaimerModal(false));
+  el("about-disclaimer")?.addEventListener("click", () => openDisclaimerModal(false, "disclaimer"));
+  el("about-privacy")?.addEventListener("click", () => openDisclaimerModal(false, "privacy"));
+  el("legal-seg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-legal-tab]");
+    if (!btn) return;
+    emitHaptic(false);
+    switchLegalTab(btn.dataset.legalTab);
+  });
 
   el("disclaimer-accept")?.addEventListener("click", () => {
     try { bridge?.acceptDisclaimer?.(DISCLAIMER_VERSION); } catch {}

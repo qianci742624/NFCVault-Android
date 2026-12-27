@@ -425,7 +425,7 @@ object NdefCodec {
                 put("transitInfo", transitInfo)
             }
             put("techs", techs.joinToString(" · "))
-            put("hasNdef", rawNdefBytes != null && rawNdefBytes.isNotEmpty())
+            put("hasNdef", hasNdef)
             put("ndefSize", rawNdefBytes?.size ?: 0)
             put("maxSize", maxSize)
             put("writable", writable)
