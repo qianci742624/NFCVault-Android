@@ -355,7 +355,7 @@ export function createLabController(ctx) {
     const built = buildLabHcePayload();
     if (!built) return;
     stopLabTools(true);
-    const ok = bridge?.activateHceCard?.("__lab_hce__", built.ndefBase64);
+    const ok = bridge?.activateHceCard?.("__lab_hce__", built.name || "NFC 贴纸", built.ndefBase64);
     if (!ok) return showToast("无法启动 HCE 模拟", true);
     labHceActive = true;
     el("lab-hce-start").textContent = "停止模拟";
@@ -427,7 +427,7 @@ export function createLabController(ctx) {
     el("lab-tpl-url").value = "";
     openDetail(null);
     selectWriteWithCard(card.id);
-    showToast(`已创建并选中「${card.name}」，长按顶部卡片即可写入`, false);
+    showToast(`已创建并选中「${card.name}」，将贴纸贴近背面即可写入`, false);
   });
 
   return {

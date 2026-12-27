@@ -11,6 +11,8 @@ import android.nfc.Tag
 import android.nfc.cardemulation.CardEmulation
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
@@ -54,7 +56,16 @@ internal class NfcSessionController(
     @Volatile private var lastTagAtMs: Long = 0L
     @Volatile private var justWrittenUid: String = ""
     @Volatile private var ignoreUntil: Long = 0L
+    @Volatile private var postScanShieldUntil: Long = 0L
     @Volatile private var foreground: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val releaseShieldRunnable = Runnable {
+        nfcExecutor.execute {
+            if (foreground && nfcMode == MODE_IDLE && store.getActiveHceCardId().isEmpty()) {
+                syncNfcRoutingInternal(force = true)
+            }
+        }
+    }
     @Volatile private var pageReady: Boolean = false
     @Volatile private var incomingTag: Tag? = null
     private var receiverRegistered: Boolean = false
@@ -126,6 +137,8 @@ internal class NfcSessionController(
     fun onPause() {
         foreground = false
         currentRoutingKey = ""
+        postScanShieldUntil = 0L
+        mainHandler.removeCallbacks(releaseShieldRunnable)
         if (receiverRegistered) {
             try {
                 activity.unregisterReceiver(stateReceiver)
@@ -244,6 +257,7 @@ internal class NfcSessionController(
             val result = NdefCodec.writeNdefToTag(tag, bytes, label)
             justWrittenUid = uidHex
             ignoreUntil = SystemClock.elapsedRealtime() + WRITE_DEBOUNCE_MS
+            postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
             result.put("label", label)
             if (!result.optBoolean("ok")) {
                 if (!result.optBoolean("written")) lastTagAtMs = 0L
@@ -259,7 +273,10 @@ internal class NfcSessionController(
             return
         }
 
-        // MODE_READ
+        // MODE_READ: record brief shield window so lifting the sticker never triggers system jump
+        justWrittenUid = uidHex
+        ignoreUntil = SystemClock.elapsedRealtime() + READ_DEBOUNCE_MS
+        postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
         val inspected = NdefCodec.inspectTag(tag)
         nfcExecutor.execute { hapticTick(false) }
         dispatchEvent("onTagScanned", inspected.toString())
@@ -273,6 +290,10 @@ internal class NfcSessionController(
     }
 
     fun setScanMode(enabled: Boolean) {
+        if (enabled) {
+            mainHandler.removeCallbacks(releaseShieldRunnable)
+            postScanShieldUntil = 0L
+        }
         synchronized(this) {
             lastTagUid = ""
             lastTagAtMs = 0L
@@ -297,6 +318,8 @@ internal class NfcSessionController(
         if (label in setOf("wipe", "format", "lock") && !decoded.contentEquals(NdefCodec.buildEmptyMessage())) {
             return false
         }
+        mainHandler.removeCallbacks(releaseShieldRunnable)
+        postScanShieldUntil = 0L
         synchronized(this) {
             if (!foreground) return false
             lastTagUid = ""
@@ -326,6 +349,8 @@ internal class NfcSessionController(
 
     fun activateHceCard(cardId: String, cardName: String, ndefBase64: String): Boolean {
         if (ndefBase64.isEmpty()) return false
+        mainHandler.removeCallbacks(releaseShieldRunnable)
+        postScanShieldUntil = 0L
         synchronized(this) {
             cancelWrite()
             nfcMode = MODE_IDLE
@@ -399,6 +424,22 @@ internal class NfcSessionController(
                 dispatchEvent("onReaderUnavailable", "{}")
             }
         } else {
+            // Brief post-scan/post-write shield: if transitioning reader -> idle immediately after
+            // reading/writing a tag, keep silent ReaderMode active (onTagDiscovered is a no-op in
+            // MODE_IDLE) until the user lifts the sticker, preventing accidental system app jumps.
+            if (desiredKey == "idle" && currentRoutingKey == "reader") {
+                val remainMs = postScanShieldUntil - SystemClock.elapsedRealtime()
+                if (remainMs > 60L) {
+                    mainHandler.removeCallbacks(releaseShieldRunnable)
+                    mainHandler.postDelayed(releaseShieldRunnable, remainMs)
+                    return
+                }
+            }
+            mainHandler.removeCallbacks(releaseShieldRunnable)
+            postScanShieldUntil = 0L
+
+            // Do NOT intercept NFC tags when idle (matches v1.2.3): physical stickers only get
+            // intercepted during explicit Read / Write / Lab sessions.
             disableReaderModeInternal()
             disableForegroundDispatchInternal()
 
@@ -425,7 +466,6 @@ internal class NfcSessionController(
                 currentRoutingKey = "hce"
             } else {
                 resetDiscoveryTechSafe()
-                enableForegroundDispatchInternal()
                 try {
                     cardEmulation?.unsetPreferredService(activity)
                 } catch (e: Exception) {
@@ -498,5 +538,6 @@ internal class NfcSessionController(
         private const val MODE_WRITE = "write"
         private const val READ_DEBOUNCE_MS = 1800L
         private const val WRITE_DEBOUNCE_MS = 2400L
+        private const val POST_SCAN_SHIELD_MS = 1800L
     }
 }

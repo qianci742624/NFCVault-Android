@@ -2394,8 +2394,8 @@ function updateScanUi() {
   }
   el("radar-title").textContent = on ? "读取中" : "等待读取";
   el("radar-sub").textContent = on
-    ? "长按停止读取，卡片贴近手机背面"
-    : "长按开始读取，卡片贴近手机背面";
+    ? "请将贴纸贴近手机背面，点「停止读取」取消"
+    : "点「开始读取」后将贴纸贴近手机背面";
 }
 
 function updateClearButtonState() {
@@ -3192,6 +3192,7 @@ window.__vaultEvents = {
 
   onIncomingTag(info) {
     if (task.open) { dismissTask(); return; }
+    if (typeof handleLabTagScanned === "function" && handleLabTagScanned(info)) return;
     if (panel.open || compose.open || editSheetOpen || focusCardId || !el("clear-form").disabled) {
       showToast("当前内容已保留，请结束编辑后再读取", true);
       return;
