@@ -248,16 +248,17 @@ html.simulating:not([data-motion="off"]):not([data-layout="stack"]) .pane-primar
 }
 
 .focus-stage.is-open .focus-topbar {
-  transition-delay: 90ms;
+  transition-delay: 35ms;
 }
 
 html[data-layout="stack"] .focus-stage.is-closing::before {
   opacity: 0;
-  transition: none;
+  transition: opacity 160ms ease-out;
 }
 
 html:not([data-layout="stack"]) .focus-stage.is-closing::before {
-  transition: opacity 90ms ease-out;
+  opacity: 0;
+  transition: opacity 180ms ease-out;
 }
 
 .focus-stage.is-closing .focus-meta,

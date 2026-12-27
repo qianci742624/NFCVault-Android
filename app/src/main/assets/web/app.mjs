@@ -35,6 +35,7 @@ let walletFilterMode = "all";
 let walletSearchOpen = false;
 let isPageScrollLocked = false;
 let lockedScrollY = 0;
+let focusSessionToken = 0;
 let editModeType = "url";
 let editInitialAar = "";
 let editInitialBt = null;
@@ -457,6 +458,8 @@ document.addEventListener("contextmenu", (e) => {
 // 1. Native Android Back Stack Sync
 // ---------------------------------------------------------------------------
 function syncPageScrollLock() {
+  // Fullscreen stage (#focus-stage) is full-viewport fixed + touch-action:none + touchmove-guarded,
+  // so NEVER mutate body position:fixed on focus open/close (eliminates Frame-0 full-page reflow & scroll jump!).
   const hasOverlay = Boolean(
     disclaimerOpen ||
     cardMenuOpen ||
@@ -466,8 +469,7 @@ function syncPageScrollLock() {
     compose.open ||
     task.open ||
     editSheetOpen ||
-    (landscapeMedia.matches && settingsSheetOpen) ||
-    focusCardId
+    (landscapeMedia.matches && settingsSheetOpen)
   );
   if (hasOverlay === isPageScrollLocked) return;
   if (hasOverlay) {
@@ -486,6 +488,10 @@ function syncPageScrollLock() {
 }
 
 document.addEventListener("touchmove", (e) => {
+  if (focusCardId) {
+    e.preventDefault();
+    return;
+  }
   if (!isPageScrollLocked) return;
   let node = e.target;
   while (node && node !== document.body && node !== document.documentElement) {
@@ -729,20 +735,29 @@ function syncGlobalPrivacyUi() {
   }
 }
 
-function toggleGlobalPrivacy() {
+function popButtonIcon(btn) {
+  if (!btn) return;
+  btn.classList.remove("is-popping");
+  void btn.offsetWidth;
+  btn.classList.add("is-popping");
+  setTimeout(() => btn.classList.remove("is-popping"), 220);
+}
+
+function toggleGlobalPrivacy(triggerBtn = null) {
   userSettings.globalHideInfo = !Boolean(userSettings.globalHideInfo);
   saveSettings();
   syncGlobalPrivacyUi();
+  popButtonIcon(triggerBtn || el("wallet-privacy-btn"));
+  triggerBtn?.blur?.();
   emitHaptic(false);
-  renderWallet();
+  // Zero DOM rebuild on wallet & fullscreen — pure CSS transitions opacity smoothly at 120fps!
   renderWriteSources();
-  if (focusCardId) renderFocusStage();
 }
 
-el("wallet-privacy-btn")?.addEventListener("click", toggleGlobalPrivacy);
+el("wallet-privacy-btn")?.addEventListener("click", (e) => toggleGlobalPrivacy(e.currentTarget));
 el("focus-privacy-btn")?.addEventListener("click", (e) => {
   e.stopPropagation();
-  toggleGlobalPrivacy();
+  toggleGlobalPrivacy(e.currentTarget);
 });
 
 el("setting-auto-read").addEventListener("change", (e) => {
@@ -1357,13 +1372,8 @@ function cancelFocusAnimations() {
   }
   const fc = el("focus-card");
   if (fc) {
-    for (const a of fc.getAnimations?.() || []) {
-      try { a.cancel(); } catch (err) { logError("app", err); }
-    }
     fc.classList.remove("is-pressing");
     fc.style.transition = "";
-    fc.style.transform = "";
-    fc.style.opacity = "";
   }
 }
 
@@ -1383,12 +1393,10 @@ function startEmulatingCard(card) {
   if (inlineCardId && inlineCardId !== card.id) {
     inlineCardId = "";
   }
+  const token = ++focusSessionToken;
   focusCardId = card.id;
-  emitHaptic(false);
-
   if (card.ndefBase64) {
     hwState.activeHceId = card.id;
-    bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
   }
   focusOpenedAt = Date.now();
   el("focus-tap-badge").classList.remove("is-visible");
@@ -1397,34 +1405,52 @@ function startEmulatingCard(card) {
   el("focus-stage").classList.add("is-open");
   el("focus-stage").setAttribute("aria-hidden", "false");
   motion.focus(focusCardId, true);
-  try { bridge?.setKeepScreenOn?.(Boolean(userSettings.keepAwake)); } catch (err) { logError("app", err); }
-  syncBackInterceptor();
-  syncWalletBadges();
+
+  // Defer synchronous Android WebView IPC bridge calls by 1 frame so GPU animation starts with 0ms stall!
+  requestAnimationFrame(() => {
+    if (token !== focusSessionToken || focusCardId !== card.id) return;
+    emitHaptic(false);
+    if (card.ndefBase64) {
+      try { bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64); } catch (err) { logError("app", err); }
+    }
+    try { bridge?.setKeepScreenOn?.(Boolean(userSettings.keepAwake)); } catch (err) { logError("app", err); }
+    syncBackInterceptor();
+    syncWalletBadges();
+  });
 }
 
 function stopAllEmulationAndCloseFocus(releaseRect = null) {
   if (transition) return showToast(transition.label);
   if (!focusCardId) return;
   cancelFocusAnimations();
+  const token = ++focusSessionToken;
   const closingId = focusCardId;
   const keepInline = Boolean(closingId && closingId === inlineCardId);
   const active = closingId && [hwState.activeRootCardId, hwState.activeHceId].includes(closingId);
   focusCardId = null;
   el("focus-tap-badge").classList.remove("is-visible");
   el("focus-beacon").classList.remove("is-tapped");
-  try { bridge?.setKeepScreenOn?.(false); } catch (err) { logError("app", err); }
-  if (keepInline) {
-    emitHaptic(false);
-    syncWalletBadges();
-  } else if (active) {
-    stopEmulationOnly(true);
-  } else {
-    syncWalletBadges();
-  }
   el("focus-stage").classList.remove("is-open");
   el("focus-stage").setAttribute("aria-hidden", "true");
   motion.focus(closingId, false, releaseRect);
-  syncBackInterceptor();
+
+  // Defer native teardown IPC by 1 frame so close flight launches immediately on the GPU compositor!
+  requestAnimationFrame(() => {
+    if (token !== focusSessionToken) {
+      syncWalletBadges();
+      return;
+    }
+    try { bridge?.setKeepScreenOn?.(false); } catch (err) { logError("app", err); }
+    if (keepInline) {
+      emitHaptic(false);
+      syncWalletBadges();
+    } else if (active) {
+      stopEmulationOnly(true);
+    } else {
+      syncWalletBadges();
+    }
+    syncBackInterceptor();
+  });
 }
 
 function renderFocusStage() {
@@ -1461,14 +1487,13 @@ function renderFocusStage() {
   applyCardBgStyle(focusCardEl, bgImg, focusCardEl.querySelector(".card-bg-scrim"), card.bgStyle, hasCustomBg);
 
   el("focus-card-name").textContent = card.name;
-  const hidden = isGlobalInfoHidden();
   const fullContent = card.payloadText || card.summary || "";
   const isPureUidDup = card.kind === "uid" && card.uid;
   const sumText = isPureUidDup ? "" : fullContent;
   const uidText = card.uid ? `UID ${card.uid}` : "";
   const sizeBytes = base64ByteLength(card.ndefBase64);
   const extraText = sizeBytes > 0 ? `${sizeBytes} B` : (card.sak ? `SAK ${card.sak}` : "");
-  const hasBottom = !hidden && Boolean(sumText || uidText || extraText);
+  const hasBottom = Boolean(sumText || uidText || extraText);
   el("focus-card-bottom").hidden = !hasBottom;
   if (hasBottom) {
     const sumEl = el("focus-card-summary");
@@ -1769,12 +1794,12 @@ function renderWallet() {
       : (card.summary || card.payloadText || (card.uid ? `UID ${card.uid}` : ""));
     const typeEl = document.createElement("span");
     typeEl.className = "layout-kind";
-    typeEl.hidden = hidden || !compactLine;
+    typeEl.hidden = !compactLine;
     typeEl.textContent = compactLine;
     top.append(nameEl, typeEl, right);
     item.append(top);
 
-    if (!hidden) {
+    if (true) {
       const fullContent = card.payloadText || card.summary || "";
       const isPureUidDup = card.kind === "uid" && card.uid;
       const sumText = isPureUidDup ? "" : fullContent;
@@ -4592,20 +4617,24 @@ function syncWalletSearchUi() {
   const bar = el("wallet-filter-bar");
   const btn = el("wallet-search-toggle");
   const hasFilter = Boolean(walletSearchQuery.trim() || walletFilterMode !== "all");
-  if (bar) bar.hidden = !walletSearchOpen;
+  if (bar) {
+    bar.classList.toggle("is-open", walletSearchOpen);
+    bar.setAttribute("aria-hidden", String(!walletSearchOpen));
+  }
   if (btn) {
     btn.setAttribute("aria-expanded", String(walletSearchOpen));
-    btn.classList.toggle("is-active", walletSearchOpen || hasFilter);
+    btn.classList.toggle("is-open", walletSearchOpen);
+    btn.classList.toggle("has-filter", hasFilter);
+    btn.classList.remove("is-active");
   }
 }
 
-el("wallet-search-toggle")?.addEventListener("click", () => {
+el("wallet-search-toggle")?.addEventListener("click", (e) => {
   walletSearchOpen = !walletSearchOpen;
+  e.currentTarget?.blur?.();
+  if (!walletSearchOpen) el("wallet-search")?.blur?.();
   emitHaptic(false);
   syncWalletSearchUi();
-  if (walletSearchOpen) {
-    setTimeout(() => el("wallet-search")?.focus?.(), 60);
-  }
 });
 
 el("edit-open-multi")?.addEventListener("click", () => {

@@ -1,4 +1,4 @@
-// NFCVault X — Wallet layout switcher (stack / list / grid) with FLIP animation
+// NFCVault X — Wallet layout switcher (stack / list / grid) with silky non-distorting transitions
 
 export const VALID_LAYOUTS = Object.freeze(["stack", "list", "grid"]);
 export const LAYOUT_STORAGE_KEY = "wallet-view";
@@ -41,12 +41,13 @@ export function setupLayouts(tick = () => {}) {
   }
 
   const running = new Map();
-  const ease = "cubic-bezier(.2,.8,.15,1)";
+  const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
   const enabled = () => root.dataset.motion !== "off" && typeof bar.animate === "function";
 
   function finish() {
-    for (const animation of running.values()) {
+    for (const [elNode, animation] of running.entries()) {
       try { animation.cancel(); } catch {}
+      elNode.style.willChange = "";
     }
     running.clear();
   }
@@ -55,8 +56,8 @@ export function setupLayouts(tick = () => {}) {
     const mode = normalizeLayoutMode(rawMode);
     if (root.dataset.layout === mode || stack.classList.contains("is-dragging-active")) return;
 
+    const prevMode = normalizeLayoutMode(root.dataset.layout);
     const cards = Array.from(stack.children);
-    const oldRects = animate && enabled() ? cards.map((c) => c.getBoundingClientRect()) : null;
 
     finish();
     root.dataset.layout = mode;
@@ -68,31 +69,30 @@ export function setupLayouts(tick = () => {}) {
     if (!animate) return;
     try { tick(); } catch {}
     try { localStorage.setItem(LAYOUT_STORAGE_KEY, mode); } catch {}
-    if (!oldRects) return;
+    if (!enabled() || !cards.length) return;
 
-    const newRects = cards.map((c) => c.getBoundingClientRect());
+    // Uniform-scale, non-distorting staggered settle (zero squished text, zero overlapping collisions!)
     const vh = window.innerHeight || 900;
+    const enterY = mode === "stack" ? 14 : (prevMode === "stack" ? -10 : 8);
     cards.forEach((c, i) => {
-      const a = oldRects[i];
-      const b = newRects[i];
-      if (!a || !b || !a.width || !b.width || !a.height || !b.height) return;
-      if (Math.min(a.top, b.top) > vh || Math.max(a.bottom, b.bottom) < 0) return;
-      const dx = a.left - b.left + (a.width - b.width) / 2;
-      const dy = a.top - b.top + (a.height - b.height) / 2;
+      const rect = c.getBoundingClientRect();
+      if (!rect.height || rect.top > vh + 80 || rect.bottom < -80) return;
+      c.style.willChange = "transform, opacity";
+      const delay = Math.min(i, 6) * 18;
       const anim = c.animate(
         [
-          { transform: `translate3d(${dx}px,${dy}px,0) scale(${a.width / b.width},${a.height / b.height})` },
-          { transform: "translate3d(0,0,0) scale(1,1)" },
+          { transform: `translate3d(0, ${enterY}px, 0) scale(0.972)`, opacity: 0.28 },
+          { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
         ],
-        { duration: 320 + Math.min(i, 6) * 9, easing: ease }
+        { duration: 225, delay, easing: ease, fill: "backwards" }
       );
       running.set(c, anim);
-      anim.onfinish = () => {
+      const cleanup = () => {
         if (running.get(c) === anim) running.delete(c);
+        c.style.willChange = "";
       };
-      anim.oncancel = () => {
-        if (running.get(c) === anim) running.delete(c);
-      };
+      anim.onfinish = cleanup;
+      anim.oncancel = cleanup;
     });
   }
 
@@ -110,15 +110,6 @@ export function setupLayouts(tick = () => {}) {
     if (document.hidden) finish();
   });
 
-  // Allow pointer to follow a moving card during FLIP so tapping mid-flight captures smoothly.
-  stack.addEventListener("pointerdown", (e) => {
-    const card = e.target.closest(".wallet-card");
-    if (card && running.has(card) && !e.target.closest("button") && card.hasPointerCapture !== undefined && e.isTrusted) {
-      try { card.setPointerCapture(e.pointerId); } catch {}
-    }
-  }, true);
-
-  // Scoped press feedback strictly on #layout-bar buttons (never overrides global menu/card feedback)
   const pressed = new Map();
   const release = (id) => {
     const b = pressed.get(id);

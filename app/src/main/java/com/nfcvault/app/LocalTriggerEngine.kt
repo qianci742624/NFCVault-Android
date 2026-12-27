@@ -17,7 +17,6 @@ import android.provider.Settings
 import android.util.Base64
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.TimeUnit
 
 /**
  * Simulates a local NFC tap on this device using a saved NDEF sticker payload,
@@ -312,51 +311,7 @@ object LocalTriggerEngine {
             return launchPackage(context, PKG_WECHAT)
         }
 
-        if (lower.startsWith("weixin://nfcvault/pay")) {
-            if (tryRootAmStart("$PKG_WECHAT/.plugin.offline.ui.WalletOfflineCoinPurseUI")) {
-                return result(true, "已通过 Root 直达微信付款码")
-            }
-            val opened = launchPackage(context, PKG_WECHAT)
-            return if (opened.optBoolean("ok")) {
-                result(true, "已打开微信（付款码直达需授予 Root）")
-            } else opened
-        }
-
-        if (lower.startsWith("weixin://nfcvault/receive")) {
-            if (tryRootAmStart("$PKG_WECHAT/.plugin.collect.ui.CollectMainUI")) {
-                return result(true, "已通过 Root 直达微信收款码")
-            }
-            val opened = launchPackage(context, PKG_WECHAT)
-            return if (opened.optBoolean("ok")) {
-                result(true, "已打开微信（收款码直达需授予 Root）")
-            } else opened
-        }
-
-        if (lower.startsWith("weixin://nfcvault/bus")) {
-            val opened = launchPackage(context, PKG_WECHAT)
-            return if (opened.optBoolean("ok")) {
-                result(true, "已打开微信（可在模板填入城市乘车码小程序链接直达）")
-            } else opened
-        }
-
         return null
-    }
-
-    private fun tryRootAmStart(component: String): Boolean {
-        return try {
-            val proc = ProcessBuilder("su", "-c", "am start -n $component")
-                .redirectErrorStream(true)
-                .start()
-            val finished = proc.waitFor(3, TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
-                return false
-            }
-            val out = proc.inputStream.bufferedReader().readText()
-            proc.exitValue() == 0 && !out.contains("Error", ignoreCase = true) && !out.contains("Exception", ignoreCase = true)
-        } catch (_: Exception) {
-            false
-        }
     }
 
     private fun extractEmbeddedScheme(uri: Uri): Uri? {

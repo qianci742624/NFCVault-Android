@@ -46,8 +46,8 @@
         <span class="meta-tag" id="card-count" hidden>0 张</span>
         <div class="wallet-head-actions">
           <button type="button" id="wallet-privacy-btn" class="head-icon-btn" aria-label="隐藏所有卡片信息" aria-pressed="false" title="显示/隐藏所有卡片信息">
-            <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
           </button>
           <button type="button" id="wallet-search-toggle" class="head-icon-btn" aria-label="搜索与筛选卡片" aria-expanded="false" title="搜索与筛选">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -70,17 +70,19 @@
           <button id="open-nfc-settings" type="button" class="mini-action">去开启</button>
         </section>
 
-        <div id="wallet-filter-bar" class="wallet-filter-bar" hidden>
-          <div class="wallet-search-wrap">
-            <svg class="wallet-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-            <input id="wallet-search" type="search" placeholder="搜索卡名、链接或卡号…" autocomplete="off">
-            <button id="wallet-search-clear" type="button" class="wallet-search-clear" aria-label="清除搜索" hidden>×</button>
-          </div>
-          <div class="wallet-filter-chips" id="wallet-filter-chips" role="tablist" aria-label="卡片筛选">
-            <button type="button" class="uri-chip is-active" data-wfilter="all" aria-pressed="true">全部</button>
-            <button type="button" class="uri-chip" data-wfilter="pinned" aria-pressed="false">置顶</button>
-            <button type="button" class="uri-chip" data-wfilter="ndef" aria-pressed="false">贴纸</button>
-            <button type="button" class="uri-chip" data-wfilter="uid" aria-pressed="false">门禁/UID</button>
+        <div id="wallet-filter-bar" class="wallet-filter-bar" aria-hidden="true">
+          <div class="wallet-filter-inner">
+            <div class="wallet-search-wrap">
+              <svg class="wallet-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input id="wallet-search" type="search" placeholder="搜索卡名、链接或卡号…" autocomplete="off">
+              <button id="wallet-search-clear" type="button" class="wallet-search-clear" aria-label="清除搜索" hidden>×</button>
+            </div>
+            <div class="wallet-filter-chips" id="wallet-filter-chips" role="tablist" aria-label="卡片筛选">
+              <button type="button" class="uri-chip is-active" data-wfilter="all" aria-pressed="true">全部</button>
+              <button type="button" class="uri-chip" data-wfilter="pinned" aria-pressed="false">置顶</button>
+              <button type="button" class="uri-chip" data-wfilter="ndef" aria-pressed="false">贴纸</button>
+              <button type="button" class="uri-chip" data-wfilter="uid" aria-pressed="false">门禁/UID</button>
+            </div>
           </div>
         </div>
 
@@ -140,8 +142,8 @@
                 <div class="transit-head-row">
                   <strong id="rt-name" class="transit-title">—</strong>
                   <button id="rt-eye-btn" type="button" class="eye-toggle-btn" aria-label="显示完整卡号与隐私信息" aria-pressed="false" title="显示/隐藏隐私信息">
-                    <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-                    <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
+                    <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
                   </button>
                 </div>
                 <button id="rt-no" type="button" class="transit-pan-btn" title="展开明文后轻点复制">—</button>
@@ -356,8 +358,8 @@
       </button>
       <div class="focus-topbar-right">
         <button type="button" id="focus-privacy-btn" class="focus-circle-btn" aria-label="隐藏所有卡片信息" aria-pressed="false" title="显示/隐藏所有卡片信息">
-          <svg class="eye-icon-on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-          <svg class="eye-icon-off" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+          <svg class="eye-icon-on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+          <svg class="eye-icon-off" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
         </button>
         <button type="button" id="focus-info" class="focus-circle-btn" aria-label="卡片详情">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -874,8 +876,8 @@
             <div class="transit-head-row">
               <strong id="transit-name" class="transit-title">—</strong>
               <button id="transit-eye-btn" type="button" class="eye-toggle-btn" aria-label="显示完整卡号与隐私信息" aria-pressed="false" title="显示/隐藏隐私信息">
-                <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-                <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
+                <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
               </button>
             </div>
             <button id="transit-no" type="button" class="transit-pan-btn" title="展开明文后轻点复制">—</button>
@@ -1384,16 +1386,13 @@
       <!-- Template 2: App Launcher & Alipay/WeChat Quick Actions (AAR + Deep Link) -->
       <div class="tool-pane" data-tool-pane="app-launch" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">支付宝 4 项与微信扫一扫免 Root 直达；微信付款/收款码在本机 Root 下可一步直达，乘车码可替换城市小程序链接。</p>
+          <p class="micro-note">内置支付宝 4 项与微信扫一扫（免 Root 一键直达），也可手动填写其他应用深链与 AAR 包名。</p>
           <div class="uri-presets" id="tpl-app-presets">
             <button type="button" class="uri-chip is-active" data-app-preset="alipay_scan">支付宝扫一扫</button>
             <button type="button" class="uri-chip" data-app-preset="alipay_pay">支付宝付款码</button>
             <button type="button" class="uri-chip" data-app-preset="alipay_bus">支付宝乘车码</button>
             <button type="button" class="uri-chip" data-app-preset="alipay_recv">支付宝收款码</button>
             <button type="button" class="uri-chip" data-app-preset="wechat_scan">微信扫一扫</button>
-            <button type="button" class="uri-chip" data-app-preset="wechat_pay">微信付款码</button>
-            <button type="button" class="uri-chip" data-app-preset="wechat_bus">微信乘车码</button>
-            <button type="button" class="uri-chip" data-app-preset="wechat_recv">微信收款码</button>
           </div>
           <div class="lab-fields">
             <label class="field"><span>卡片名称</span><input id="tpl-app-name" type="text" maxlength="32" value="支付宝扫一扫" placeholder="如：支付宝扫一扫"></label>

@@ -329,44 +329,34 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
     };
   }
 
-  // Unified Focus Animation Timeline State
+  // Unified Focus Animation Timeline State (120Hz Pure Compositor Engine)
   let flightSource = null;
   let flightCardId = null;
   let flightPhase = "idle"; // "idle" | "opening" | "open" | "closing"
   let flightLayoutMode = "stack";
-  let activeMorph = null; // tracks exact start/end rects & radii for seamless mid-flight reversal
   let deckAnims = [];
-  let childAnims = [];
   let chromeAnim = null;
+  let pendingCleanupRaf = 0;
+
+  function cancelPendingCleanup() {
+    if (pendingCleanupRaf) {
+      cancelAnimationFrame(pendingCleanupRaf);
+      pendingCleanupRaf = 0;
+    }
+  }
 
   function cancelActiveAnimationsOnly() {
+    cancelPendingCleanup();
     flight?.cancel();
     flight = null;
-    activeMorph = null;
     for (const a of deckAnims) a.cancel();
     deckAnims = [];
-    for (const a of childAnims) a.cancel();
-    childAnims = [];
     chromeAnim?.cancel();
     chromeAnim = null;
   }
 
-  function resetFocusChildStyles() {
-    const targetName = document.getElementById("focus-card-name");
-    const targetWave = document.getElementById("focus-card-wave");
-    if (targetName) {
-      targetName.style.transformOrigin = "";
-      targetName.style.transform = "";
-    }
-    if (targetWave) {
-      targetWave.style.transformOrigin = "";
-      targetWave.style.transform = "";
-    }
-  }
-
   function clearFlight() {
     cancelActiveAnimationsOnly();
-    resetFocusChildStyles();
     flightSource?.classList.remove("is-flight-source");
     flightSource = null;
     flightCardId = null;
@@ -387,23 +377,20 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
   }
 
   /**
-   * Unified focus open/close timeline:
-   * - In stack mode: 320ms open / 300ms close with authentic deck fan-out/in & 0px jump reversal.
-   * - In list/grid mode: 320ms open / 300ms close using 20-step synchronized keyframes for
-   *   `#focus-card` (uniform scale + clip-path with exact real CSS border-radius),
-   *   `#focus-card-name`, and `#focus-card-wave` — zero R-corner bulge/twitch, zero text shrink.
+   * 120Hz GPU-compositor fullscreen open/close timeline:
+   * - Zero clip-path / border-radius rasterization stalls in list/grid modes.
+   * - Pure translate3d + uniform scale + opacity animations (260ms open / 230ms close).
+   * - Seamless mid-flight interruption from live visual rect & zero end-frame flash.
    */
   function focus(id, open, releaseRect = null) {
     root.classList.toggle("simulating", Boolean(open));
     const stage = document.getElementById("focus-stage");
     const target = document.getElementById("focus-card");
-    const targetName = document.getElementById("focus-card-name");
-    const targetWave = document.getElementById("focus-card-wave");
     const masthead = document.querySelector(".masthead");
     const allCards = [...document.querySelectorAll(".wallet-card")];
     const source = allCards.find(c => c.dataset.cardId === id);
 
-    // If a card is tapped mid-layout-switch, capture its live visual rect and stop layout FLIP.
+    // If a card is tapped mid-layout-switch, capture its live visual rect and stop layout settle.
     const takenRect = open ? (walletLayouts?.take?.(id) || null) : null;
 
     if (!source || !target || !enabled()) {
@@ -421,27 +408,16 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
     const wasInFlight = flightPhase === "opening" || flightPhase === "closing";
     const isSameCard = flightCardId === id;
     let liveHeroRect = null;
-    let liveMorphState = null;
+    let liveHeroOpacity = 1;
     const liveSiblingStates = new Map();
     let liveMastheadState = null;
 
     if (wasInFlight && isSameCard) {
       const activeHero = (flightLayoutMode === "stack" && flightPhase === "closing") ? source : target;
       liveHeroRect = activeHero.getBoundingClientRect();
-      if (flightLayoutMode !== "stack" && activeMorph && flight) {
-        const u = flight.effect?.getComputedTiming?.()?.progress;
-        if (Number.isFinite(u)) {
-          const p = evalEmphasizedEase(Math.min(1, Math.max(0, u)));
-          liveMorphState = {
-            rect: lerpRect(activeMorph.startRect, activeMorph.endRect, p),
-            radius: activeMorph.startRadius + (activeMorph.endRadius - activeMorph.startRadius) * p,
-            nameRect: activeMorph.nameSpec ? lerpRect(activeMorph.nameSpec.startRect, activeMorph.nameSpec.endRect, p) : null,
-            nameScale: activeMorph.nameSpec ? activeMorph.nameSpec.startScale + (activeMorph.nameSpec.endScale - activeMorph.nameSpec.startScale) * p : 1,
-            waveRect: activeMorph.waveSpec ? lerpRect(activeMorph.waveSpec.startRect, activeMorph.waveSpec.endRect, p) : null,
-            waveScale: activeMorph.waveSpec ? activeMorph.waveSpec.startScale + (activeMorph.waveSpec.endScale - activeMorph.waveSpec.startScale) * p : 1,
-          };
-        }
-      }
+      const hop = parseFloat(getComputedStyle(activeHero).opacity);
+      liveHeroOpacity = Number.isFinite(hop) ? hop : 1;
+
       for (const c of allCards) {
         if (c === source) continue;
         const cs = getComputedStyle(c);
@@ -453,7 +429,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
           opacity: Number.isFinite(op) ? op : 1,
         });
       }
-      if (masthead) {
+      if (masthead && isStack) {
         const ms = getComputedStyle(masthead);
         const mp = parseMatrixTransform(ms.transform);
         const mop = parseFloat(ms.opacity);
@@ -466,7 +442,6 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
 
     // 2. CANCEL OLD ANIMATIONS & CLEAR PRESSING STATE IN ONE WRITE BATCH
     cancelActiveAnimationsOnly();
-    resetFocusChildStyles();
     stage?.classList.remove("is-closing");
     target.style.opacity = "";
     target.style.transform = "";
@@ -479,29 +454,13 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
     }
     target.classList.remove("is-pressing");
 
-    // 3. SINGLE BATCHED READ OF RESTING GEOMETRY & REAL CSS RADII
+    // 3. SINGLE BATCHED READ OF RESTING GEOMETRY
     const a = source.getBoundingClientRect();
     const b = target.getBoundingClientRect();
     if (!a.width || !b.width) {
       clearFlight();
       return;
     }
-
-    const focusRadius = parseFloat(getComputedStyle(target).borderRadius) || 20;
-    const slotRadius = parseFloat(getComputedStyle(source).borderRadius) || (layoutMode === "grid" ? 18 : focusRadius);
-
-    const sourceName = source.querySelector(".wallet-card-name");
-    const sourceWave = source.querySelector(".quick-emulate-btn, .card-wave-badge");
-    const sNameRect = sourceName ? sourceName.getBoundingClientRect() : null;
-    const tNameRect = targetName ? targetName.getBoundingClientRect() : null;
-    const sWaveRect = sourceWave ? sourceWave.getBoundingClientRect() : null;
-    const tWaveRect = targetWave ? targetWave.getBoundingClientRect() : null;
-    const nameVisualScale = (sourceName && targetName && sNameRect?.width && tNameRect?.width)
-      ? ((parseFloat(getComputedStyle(sourceName).fontSize) || 16) / (parseFloat(getComputedStyle(targetName).fontSize) || 16))
-      : 1;
-    const waveVisualScale = (sWaveRect?.width && tWaveRect?.width)
-      ? (sWaveRect.width / tWaveRect.width)
-      : 1;
 
     const vh = window.innerHeight || 900;
     const visibleSiblings = [];
@@ -515,152 +474,86 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
 
     const fullDelta = computeFlightStart(a, b);
     const fullDist = Math.hypot(fullDelta.dx, fullDelta.dy) || 1;
-    const ease = "cubic-bezier(0.2, 0, 0, 1)";
-    const baseDur = open ? 320 : 300;
+    const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+    const baseDur = open ? 260 : 230;
 
     flightCardId = id;
     flightSource = source;
     flightLayoutMode = layoutMode;
 
     // -----------------------------------------------------------------------
-    // NON-STACK LAYOUTS (list / grid): 20-step synchronized morph
-    // Zero R-corner bulge/twitch, zero border-radius vs clip-path fight,
-    // zero text/icon shrink or pop.
+    // NON-STACK LAYOUTS (list / grid): 100% GPU Compositor Transform + Opacity
+    // Zero clip-path, zero border-radius thrash, zero child counter-scale lag.
     // -----------------------------------------------------------------------
     if (!isStack) {
-      const canAlignName = Boolean(targetName && sNameRect && tNameRect && sNameRect.width > 0 && tNameRect.width > 0);
-      const canAlignWave = Boolean(targetWave && sWaveRect && tWaveRect && sWaveRect.width > 0 && tWaveRect.width > 0);
+      const slotScale = Math.min(0.92, Math.max(0.62, Math.min(a.width / b.width, a.height / b.height)));
 
       if (open) {
         flightPhase = "opening";
         source.classList.add("is-flight-source");
 
-        const startRect = liveMorphState?.rect || takenRect || a;
-        const startRad = liveMorphState ? liveMorphState.radius : slotRadius;
-        const dist = Math.hypot(computeFlightStart(startRect, b).dx, computeFlightStart(startRect, b).dy);
-        const travelRatio = liveMorphState ? Math.min(1, Math.max(0.35, dist / fullDist)) : 1;
+        const startRect = liveHeroRect || takenRect || a;
+        const startDelta = computeFlightStart(startRect, b);
+        const startScale = liveHeroRect
+          ? Math.min(1, Math.max(0.55, startRect.width / b.width))
+          : slotScale;
+        const startOp = liveHeroRect ? liveHeroOpacity : 0.32;
+        const travelRatio = liveHeroRect
+          ? Math.min(1, Math.max(0.45, Math.hypot(startDelta.dx, startDelta.dy) / fullDist))
+          : 1;
         const dur = Math.round(baseDur * travelRatio);
 
-        const nameSpec = canAlignName ? {
-          startRect: liveMorphState?.nameRect || (takenRect
-            ? { left: takenRect.left + (sNameRect.left - a.left), top: takenRect.top + (sNameRect.top - a.top), width: sNameRect.width, height: sNameRect.height }
-            : sNameRect),
-          endRect: tNameRect,
-          targetRect: tNameRect,
-          startScale: liveMorphState ? liveMorphState.nameScale : nameVisualScale,
-          endScale: 1,
-        } : null;
-
-        const waveSpec = canAlignWave ? {
-          startRect: liveMorphState?.waveRect || (takenRect
-            ? { left: takenRect.left + (sWaveRect.left - a.left), top: takenRect.top + (sWaveRect.top - a.top), width: sWaveRect.width, height: sWaveRect.height }
-            : sWaveRect),
-          endRect: tWaveRect,
-          targetRect: tWaveRect,
-          startScale: liveMorphState ? liveMorphState.waveScale : waveVisualScale,
-          endScale: 1,
-        } : null;
-
-        const morphSpec = {
-          startRect,
-          endRect: b,
-          targetRect: b,
-          startRadius: startRad,
-          endRadius: focusRadius,
-          nameSpec,
-          waveSpec,
-        };
-        activeMorph = morphSpec;
-        const { cardFrames, nameFrames, waveFrames } = buildSynchronizedMorphKeyframes(morphSpec);
-
-        // Disable static border-radius while clip-path owns the exact rounded mask
-        target.style.borderRadius = "0px";
-        target.style.willChange = "transform, clip-path";
+        target.style.willChange = "transform, opacity";
 
         for (const { el: c } of visibleSiblings) {
           const live = liveSiblingStates.get(c);
           const sOp = live ? live.opacity : 1;
           deckAnims.push(c.animate(
             [{ opacity: sOp }, { opacity: 0 }],
-            { duration: Math.max(110, Math.round(160 * travelRatio)), easing: "ease-out", fill: "forwards" }
+            { duration: Math.max(100, Math.round(140 * travelRatio)), easing: "ease-out", fill: "forwards" }
           ));
         }
 
-        if (nameFrames) {
-          targetName.style.transformOrigin = "0 0";
-          childAnims.push(targetName.animate(nameFrames, { duration: dur, easing: "linear", fill: "none" }));
-        }
-        if (waveFrames) {
-          targetWave.style.transformOrigin = "center";
-          childAnims.push(targetWave.animate(waveFrames, { duration: dur, easing: "linear", fill: "none" }));
-        }
-
-        const anim = target.animate(cardFrames, { duration: dur, easing: "linear", fill: "none" });
+        const anim = target.animate(
+          [
+            { transform: `translate3d(${startDelta.dx}px,${startDelta.dy}px,0) scale(${startScale.toFixed(4)})`, opacity: startOp },
+            { transform: "translate3d(0,0,0) scale(1)", opacity: 1 },
+          ],
+          { duration: dur, easing: ease, fill: "none" }
+        );
         flight = anim;
         anim.onfinish = () => {
           if (flight === anim) {
             flight = null;
-            activeMorph = null;
             flightPhase = "open";
-            target.style.borderRadius = "";
             target.style.willChange = "";
-            resetFocusChildStyles();
-            childAnims = [];
           }
         };
         anim.oncancel = () => {
-          if (flight === anim) flight = null;
+          if (flight === anim) {
+            flight = null;
+            target.style.willChange = "";
+          }
         };
       } else {
         flightPhase = "closing";
         if (stage) stage.classList.add("is-closing");
         source.classList.add("is-flight-source");
 
-        const startRect = validReleaseRect || liveMorphState?.rect || b;
-        const startRad = validReleaseRect ? focusRadius : (liveMorphState ? liveMorphState.radius : focusRadius);
-        const dist = Math.hypot(computeFlightStart(startRect, a).dx, computeFlightStart(startRect, a).dy);
-        const travelRatio = (validReleaseRect || liveMorphState)
-          ? Math.min(1, Math.max(0.35, dist / fullDist))
+        const startRect = validReleaseRect || liveHeroRect || b;
+        const startDelta = (validReleaseRect || liveHeroRect) ? computeFlightStart(startRect, b) : { dx: 0, dy: 0 };
+        const endDelta = fullDelta;
+        const startScale = validReleaseRect
+          ? 1
+          : (liveHeroRect ? Math.min(1, Math.max(0.55, liveHeroRect.width / b.width)) : 1);
+        const startOp = liveHeroRect ? liveHeroOpacity : 1;
+        const dist = Math.hypot(endDelta.dx - startDelta.dx, endDelta.dy - startDelta.dy);
+        const travelRatio = (validReleaseRect || liveHeroRect)
+          ? Math.min(1, Math.max(0.45, dist / fullDist))
           : 1;
         const dur = Math.round(baseDur * travelRatio);
 
-        const releaseDx = validReleaseRect ? (validReleaseRect.left - b.left) : 0;
-        const releaseDy = validReleaseRect ? (validReleaseRect.top - b.top) : 0;
-
-        const nameSpec = canAlignName ? {
-          startRect: validReleaseRect
-            ? { left: tNameRect.left + releaseDx, top: tNameRect.top + releaseDy, width: tNameRect.width, height: tNameRect.height }
-            : (liveMorphState?.nameRect || tNameRect),
-          endRect: sNameRect,
-          targetRect: tNameRect,
-          startScale: validReleaseRect ? 1 : (liveMorphState ? liveMorphState.nameScale : 1),
-          endScale: nameVisualScale,
-        } : null;
-
-        const waveSpec = canAlignWave ? {
-          startRect: validReleaseRect
-            ? { left: tWaveRect.left + releaseDx, top: tWaveRect.top + releaseDy, width: tWaveRect.width, height: tWaveRect.height }
-            : (liveMorphState?.waveRect || tWaveRect),
-          endRect: sWaveRect,
-          targetRect: tWaveRect,
-          startScale: validReleaseRect ? 1 : (liveMorphState ? liveMorphState.waveScale : 1),
-          endScale: waveVisualScale,
-        } : null;
-
-        const morphSpec = {
-          startRect,
-          endRect: a,
-          targetRect: b,
-          startRadius: startRad,
-          endRadius: slotRadius,
-          nameSpec,
-          waveSpec,
-        };
-        activeMorph = morphSpec;
-        const { cardFrames, nameFrames, waveFrames } = buildSynchronizedMorphKeyframes(morphSpec);
-
-        target.style.borderRadius = "0px";
-        target.style.willChange = "transform, clip-path";
+        target.style.willChange = "transform, opacity";
 
         for (const { el: c } of visibleSiblings) {
           const live = liveSiblingStates.get(c);
@@ -671,39 +564,36 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
           ));
         }
 
-        if (nameFrames) {
-          targetName.style.transformOrigin = "0 0";
-          childAnims.push(targetName.animate(nameFrames, { duration: dur, easing: "linear", fill: "forwards" }));
-        }
-        if (waveFrames) {
-          targetWave.style.transformOrigin = "center";
-          childAnims.push(targetWave.animate(waveFrames, { duration: dur, easing: "linear", fill: "forwards" }));
-        }
-
-        const anim = target.animate(cardFrames, { duration: dur, easing: "linear", fill: "forwards" });
+        const anim = target.animate(
+          [
+            { transform: `translate3d(${startDelta.dx}px,${startDelta.dy}px,0) scale(${startScale.toFixed(4)})`, opacity: startOp },
+            { transform: `translate3d(${endDelta.dx}px,${endDelta.dy}px,0) scale(${slotScale.toFixed(4)})`, opacity: 0.24 },
+          ],
+          { duration: dur, easing: ease, fill: "forwards" }
+        );
         flight = anim;
         const done = () => {
           if (flight !== anim) return;
           flight = null;
-          activeMorph = null;
           flightPhase = "idle";
           flightCardId = null;
           source.classList.remove("is-flight-source");
           flightSource = null;
           stage?.classList.remove("is-closing");
-          target.style.opacity = "";
-          target.style.transform = "";
-          target.style.clipPath = "";
-          target.style.borderRadius = "";
-          target.style.willChange = "";
-          resetFocusChildStyles();
-          anim.cancel();
-          for (const ca of childAnims) ca.cancel();
-          childAnims = [];
-          for (const a2 of deckAnims) a2.cancel();
-          deckAnims = [];
-          chromeAnim?.cancel();
-          chromeAnim = null;
+          // Wait 1 paint after stage becomes hidden before releasing fill:forwards -> zero end-frame flash!
+          cancelPendingCleanup();
+          pendingCleanupRaf = requestAnimationFrame(() => {
+            pendingCleanupRaf = 0;
+            if (flightPhase !== "idle") return;
+            target.style.opacity = "";
+            target.style.transform = "";
+            target.style.willChange = "";
+            try { anim.cancel(); } catch {}
+            for (const a2 of deckAnims) a2.cancel();
+            deckAnims = [];
+            chromeAnim?.cancel();
+            chromeAnim = null;
+          });
         };
         anim.onfinish = anim.oncancel = done;
       }
@@ -711,7 +601,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
     }
 
     // -----------------------------------------------------------------------
-    // STACK LAYOUT: authentic Google Wallet deck fan-out/in with 0px jump
+    // STACK LAYOUT: 120Hz Google Wallet Deck Fan-Out / Fan-In (0px Jump)
     // -----------------------------------------------------------------------
     if (open) {
       flightPhase = "opening";
@@ -720,7 +610,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
       const heroOrigin = takenRect || liveHeroRect;
       const startDelta = heroOrigin ? computeFlightStart(heroOrigin, b) : fullDelta;
       const travelRatio = liveHeroRect
-        ? Math.min(1, Math.max(0.35, Math.hypot(startDelta.dx, startDelta.dy) / fullDist))
+        ? Math.min(1, Math.max(0.4, Math.hypot(startDelta.dx, startDelta.dy) / fullDist))
         : 1;
       const dur = Math.round(baseDur * travelRatio);
 
@@ -730,13 +620,13 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
         chromeAnim = masthead.animate(
           [
             { opacity: mStartOp, transform: `translate3d(0,${mStartY}px,0)` },
-            { opacity: 0, transform: "translate3d(0,-10px,0)" },
+            { opacity: 0, transform: "translate3d(0,-8px,0)" },
           ],
-          { duration: Math.max(55, Math.round(70 * travelRatio)), easing: "ease-out", fill: "forwards" }
+          { duration: Math.max(60, Math.round(90 * travelRatio)), easing: "ease-out", fill: "forwards" }
         );
       }
 
-      const sibDur = Math.max(120, Math.round(220 * travelRatio));
+      const sibDur = Math.max(120, Math.round(200 * travelRatio));
       for (const { el: c, rect: cr } of visibleSiblings) {
         const ody = Math.round(b.top - cr.top + 8);
         const live = liveSiblingStates.get(c);
@@ -755,6 +645,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
         deckAnims.push(sa);
       }
 
+      target.style.willChange = "transform";
       const anim = target.animate(
         [
           { transform: `translate3d(${startDelta.dx}px,${startDelta.dy}px,0)` },
@@ -767,10 +658,14 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
         if (flight === anim) {
           flight = null;
           flightPhase = "open";
+          target.style.willChange = "";
         }
       };
       anim.oncancel = () => {
-        if (flight === anim) flight = null;
+        if (flight === anim) {
+          flight = null;
+          target.style.willChange = "";
+        }
       };
     } else {
       flightPhase = "closing";
@@ -783,7 +678,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
         ? computeFlightStart(closeOrigin, a)
         : { dx: -fullDelta.dx, dy: -fullDelta.dy };
       const travelRatio = closeOrigin
-        ? Math.min(1, Math.max(0.35, Math.hypot(startDelta.dx, startDelta.dy) / fullDist))
+        ? Math.min(1, Math.max(0.4, Math.hypot(startDelta.dx, startDelta.dy) / fullDist))
         : 1;
       const dur = Math.round(baseDur * travelRatio);
 
@@ -795,7 +690,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
             { opacity: mStartOp, transform: `translate3d(0,${mStartY}px,0)` },
             { opacity: 1, transform: "translate3d(0,0,0)" },
           ],
-          { duration: Math.max(110, Math.round(160 * travelRatio)), delay: 60, easing: ease, fill: "backwards" }
+          { duration: Math.max(100, Math.round(150 * travelRatio)), delay: 40, easing: ease, fill: "backwards" }
         );
       }
 
@@ -816,6 +711,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
         deckAnims.push(sa);
       }
 
+      source.style.willChange = "transform";
       const anim = source.animate(
         [
           { transform: `translate3d(${startDelta.dx}px,${startDelta.dy}px,0)` },
@@ -830,12 +726,18 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
         flightPhase = "idle";
         flightCardId = null;
         flightSource = null;
+        source.style.willChange = "";
         stage?.classList.remove("is-closing");
-        target.style.opacity = "";
-        for (const a2 of deckAnims) a2.cancel();
-        deckAnims = [];
-        chromeAnim?.cancel();
-        chromeAnim = null;
+        cancelPendingCleanup();
+        pendingCleanupRaf = requestAnimationFrame(() => {
+          pendingCleanupRaf = 0;
+          if (flightPhase !== "idle") return;
+          target.style.opacity = "";
+          for (const a2 of deckAnims) a2.cancel();
+          deckAnims = [];
+          chromeAnim?.cancel();
+          chromeAnim = null;
+        });
       };
       anim.onfinish = anim.oncancel = done;
     }

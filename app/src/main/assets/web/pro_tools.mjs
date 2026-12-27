@@ -46,9 +46,6 @@ const APP_LAUNCH_PRESETS = {
   alipay_bus:  { name: "支付宝乘车码", uri: "alipays://platformapi/startapp?saId=200011235", pkg: "com.eg.android.AlipayGphone", theme: "alipay" },
   alipay_recv: { name: "支付宝收款码", uri: "alipays://platformapi/startapp?saId=20000123", pkg: "com.eg.android.AlipayGphone", theme: "alipay" },
   wechat_scan: { name: "微信扫一扫",   uri: "weixin://scanqrcode", pkg: "com.tencent.mm", theme: "wechat" },
-  wechat_pay:  { name: "微信付款码",   uri: "weixin://nfcvault/pay", pkg: "com.tencent.mm", theme: "wechat" },
-  wechat_bus:  { name: "微信乘车码",   uri: "weixin://nfcvault/bus", pkg: "com.tencent.mm", theme: "wechat" },
-  wechat_recv: { name: "微信收款码",   uri: "weixin://nfcvault/receive", pkg: "com.tencent.mm", theme: "wechat" },
 };
 
 function simpleHash(str) {
