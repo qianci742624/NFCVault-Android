@@ -99,6 +99,7 @@ export function createProToolsController(ctx) {
   } = ctx;
 
   let activeProTool = "";
+  let serialActive = false;
   let toolSheetOpen = false;
   let currentToolKey = "";
   let editingMultiCardId = "";
@@ -222,7 +223,7 @@ export function createProToolsController(ctx) {
       btName,
       ...(Array.isArray(recs) ? { multiRecords: recs } : {}),
       theme,
-      pattern: rootEl.dataset.defaultCardPattern || "chevron",
+      pattern: rootEl.dataset.defaultCardPattern || "none",
       bgImage: "",
       bgStyle: null,
       hideInfo: false,
@@ -1753,7 +1754,6 @@ export function createProToolsController(ctx) {
   // =========================================================================
   let serialMode = "pattern"; // pattern | list
   let serialKind = "url";     // url | text
-  let serialActive = false;
   let serialQueue = [];
   let serialIndex = 0;
 

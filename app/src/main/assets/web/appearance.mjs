@@ -5,7 +5,7 @@ const colors = ["#4d608c","#ec4946","#087ff1","#c530dd","#f92a60","#fc8e27","#ff
 const styles = {vivid:"鲜明",tinted:"染色",soft:"柔和",mono:"单色"};
 const cardPatterns = {none:"关闭",chevron:"折线",topo:"等高线",wave:"波纹",glyph:"文字"};
 const fonts = {default:["默认",'-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", system-ui, sans-serif'],sans:["无衬线",'Roboto, "Noto Sans CJK SC", sans-serif'],serif:["衬线",'"Noto Serif CJK SC", Georgia, serif'],mono:["等宽",'"SF Mono", ui-monospace, Menlo, Consolas, monospace']};
-const defaults = {black:"normal",color:colors[0],style:"vivid",cardPattern:"chevron",dock:"float",icons:false,font:"default",size:"system",scale:100};
+const defaults = {black:"normal",color:colors[0],style:"vivid",cardPattern:"none",dock:"float",icons:false,font:"default",size:"system",scale:100};
 const clamp = n => Math.min(140,Math.max(80,n));
 const hex = value => /^#[0-9a-f]{6}$/i.test(value);
 const mix = (a,b,t) => "#" + [1,3,5].map(i => Math.round(parseInt(a.slice(i,i+2),16)*(1-t)+parseInt(b.slice(i,i+2),16)*t).toString(16).padStart(2,"0")).join("");
@@ -46,7 +46,7 @@ export function setupAppearance({ onEffectiveChange, onHaptic } = {}) {
   try { Object.assign(state,JSON.parse(localStorage.getItem(storageKey))); } catch {}
   if (!Object.prototype.hasOwnProperty.call(fonts,state.font)) state.font="default";
   if (!Object.prototype.hasOwnProperty.call(styles,state.style)) state.style="vivid";
-  if (!Object.prototype.hasOwnProperty.call(cardPatterns,state.cardPattern)) state.cardPattern="chevron";
+  if (!Object.prototype.hasOwnProperty.call(cardPatterns,state.cardPattern)) state.cardPattern="none";
   state.scale=clamp(Number(state.scale)||100);
   function readSystem() {
     try { system=JSON.parse(window.NFCVault.systemAppearance()); } catch { system={}; }

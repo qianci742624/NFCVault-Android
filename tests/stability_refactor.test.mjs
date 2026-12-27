@@ -309,7 +309,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 310 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 311 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -532,7 +532,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.0.0, versionCode 307
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 310"), true);
+  assert.equal(gradle.includes("versionCode = 311"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -638,4 +638,18 @@ test("23. v3.1.0 checks: 3 UI polish fixes + wallet groups + optional music cove
   for (const kt of ["TagDiagnosticsEngine.kt", "AutomationEngine.kt", "WalletWidgetProvider.kt", "WidgetTriggerActivity.kt"]) {
     assert.equal(fs.existsSync(path.resolve("app/src/main/java/com/nfcvault/app", kt)), true, `Missing ${kt}`);
   }
+});
+
+
+test("24. Module import integrity (lab.mjs imports registerVaultEvents) and default cardPattern is none", () => {
+  const labSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/lab.mjs"), "utf8");
+  assert.equal(labSrc.includes('import { bridge, hwState, registerVaultEvents } from "./nfc.mjs";'), true);
+  assert.equal(labSrc.includes('|| "chevron"'), false);
+
+  const appearSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/appearance.mjs"), "utf8");
+  assert.equal(appearSrc.includes('cardPattern:"none"'), true);
+  assert.equal(appearSrc.includes('state.cardPattern="none"'), true);
+
+  const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
+  assert.equal(proSrc.includes('|| "chevron"'), false);
 });

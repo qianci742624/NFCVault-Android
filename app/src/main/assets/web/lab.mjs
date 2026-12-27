@@ -3,7 +3,7 @@
  * 电子名片 / 访客 Wi-Fi、音乐唱片自动识别与直达开播模板。
  */
 
-import { bridge, hwState } from "./nfc.mjs";
+import { bridge, hwState, registerVaultEvents } from "./nfc.mjs";
 import { logError } from "./storage.mjs";
 
 export function parseSharedLinkText(rawInput) {
@@ -478,7 +478,7 @@ export function createLabController(ctx) {
       kind: "url",
       summary: resolved.finalUri,
       theme: resolved.theme,
-      pattern: rootEl.dataset.defaultCardPattern || "chevron",
+      pattern: rootEl.dataset.defaultCardPattern || "none",
       payloadText: resolved.finalUri,
       aarPkg: resolved.aarPkg || "",
       ndefBase64: b64,
@@ -607,7 +607,7 @@ export function createLabController(ctx) {
       kind: built.kind,
       summary: built.payloadText,
       theme: labHceKind === "vcard" ? "alipay" : "sage",
-      pattern: rootEl.dataset.defaultCardPattern || "chevron",
+      pattern: rootEl.dataset.defaultCardPattern || "none",
       payloadText: built.payloadText,
       wifiPass: built.wifiPass || "",
       vcName: built.vcName || "",
