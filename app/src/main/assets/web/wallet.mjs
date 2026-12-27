@@ -9,7 +9,7 @@ function syncRipplePhase(container) {
   if (!container || typeof container.getAnimations !== "function") return;
   try {
     for (const a of container.getAnimations({ subtree: true })) {
-      if (a.animationName === "quickWave" || a.animationName === "quickDotBreath") {
+      if (a.animationName === "quickWave") {
         a.startTime = 0;
       }
     }
@@ -36,10 +36,7 @@ function updateBadgeRipples(badgeEl, active) {
     const tapRipple = document.createElement("span");
     tapRipple.className = "quick-tap-ripple";
     tapRipple.setAttribute("aria-hidden", "true");
-    const dot = document.createElement("span");
-    dot.className = "wallet-active-dot";
-    dot.setAttribute("aria-hidden", "true");
-    badgeEl.prepend(pulse1, pulse2, tapRipple, dot);
+    badgeEl.prepend(pulse1, pulse2, tapRipple);
   }
   if (!wasActive) syncRipplePhase(badgeEl);
 }
@@ -63,9 +60,9 @@ export function syncWalletEmulationBadges(cards, opts = {}) {
     const card = cardById.get(id);
     const isHce = Boolean(id && id === activeHceId);
     const isRoot = Boolean(id && id === activeRootId);
-    // Avoid flashing inline ripple on a card opened purely in fullscreen mode
+    // Only show inline ripple on stack/list/grid card when not currently open in fullscreen
     const isInlineVisible = Boolean(
-      (isHce && (!focusCardId || id === inlineCardId || id !== focusCardId)) ||
+      (isHce && (id === inlineCardId || id !== focusCardId)) ||
       (isRoot && id !== focusCardId)
     );
 

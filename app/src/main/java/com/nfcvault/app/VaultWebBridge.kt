@@ -260,9 +260,9 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun getAppVersion(): String = try {
         val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
-        info.versionName ?: "2.3.0"
+        info.versionName ?: "2.3.2"
     } catch (_: Exception) {
-        "2.3.0"
+        "2.3.2"
     }
 
     @JavascriptInterface

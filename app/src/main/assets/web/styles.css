@@ -369,14 +369,6 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   opacity: 0.78;
 }
 
-.wallet-active-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #34d399;
-  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.28);
-}
-
 .nfc-wave-icon {
   width: 20px;
   height: 20px;
@@ -386,7 +378,8 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
 
 .wallet-card-bottom {
   position: relative;
-  z-index: 1;
+  z-index: 2;
+  transform: translateZ(0);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -420,8 +413,7 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   min-width: 0;
 }
 
-.wallet-card[data-card-theme="pearl"]:not(.has-custom-bg) .wallet-card-meta-row,
-.focus-card[data-card-theme="pearl"]:not(.has-custom-bg) .focus-card-meta-row {
+:is(.wallet-card, .focus-card):is([data-card-theme="pearl"], [data-card-theme="sand"], [data-card-theme="custom-light"]):not(.has-custom-bg) :is(.wallet-card-meta-row, .focus-card-meta-row) {
   border-top-color: rgba(22, 22, 21, 0.12);
 }
 
@@ -552,7 +544,8 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
 
 .focus-card-top {
   position: relative;
-  z-index: 1;
+  z-index: 2;
+  transform: translateZ(0);
   min-height: 36px;
   display: flex;
   align-items: center;
@@ -581,13 +574,18 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
 
 .focus-card-bottom {
   position: relative;
-  z-index: 1;
+  z-index: 2;
+  transform: translateZ(0);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   gap: 10px;
   min-width: 0;
   flex: 1 1 auto;
+}
+.focus-card-bottom[hidden],
+.wallet-card-bottom[hidden] {
+  display: none !important;
 }
 
 .focus-card-summary {
@@ -1136,6 +1134,7 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
 }
 
 .bg-thumb {
+  position: relative;
   width: 76px;
   aspect-ratio: 1.586 / 1;
   border-radius: 10px;
@@ -1143,6 +1142,18 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
   border: 1px solid var(--hairline-strong);
   flex-shrink: 0;
   background: var(--well);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.bg-thumb-placeholder {
+  font-size: 0.6875rem;
+  color: var(--muted);
+  font-weight: 560;
+  letter-spacing: 0.01em;
+}
+.bg-picker-actions .danger-text {
+  color: var(--danger);
 }
 
 .bg-thumb img {
@@ -1481,20 +1492,23 @@ section.tab-panel.is-active {
   transition: color 0.18s ease, opacity 0.22s ease;
 }
 
-/* Active emulating state: emerald halo + dual concentric water ripples + corner breathing dot */
-.quick-emulate-btn.is-active,
+/* Active emulating state (strictly scoped to stack/list/grid .wallet-card, NEVER fullscreen .focus-card) */
+.wallet-card .quick-emulate-btn.is-active,
 .wallet-card .card-wave-badge.is-active {
   background: rgba(52, 211, 153, 0.20);
 }
 
-:is(.quick-emulate-btn, .card-wave-badge).is-active .nfc-wave-icon {
+.wallet-card :is(.quick-emulate-btn, .card-wave-badge).is-active .nfc-wave-icon {
   opacity: 0.98;
   color: #6ee7b7;
 }
 
-.focus-card .card-wave-badge.is-active .nfc-wave-icon {
-  color: inherit;
-  animation: nfc-wave-breathe 2.2s ease-in-out infinite;
+.focus-card #focus-card-wave {
+  background: transparent !important;
+}
+.focus-card #focus-card-wave .nfc-wave-icon {
+  opacity: 0.65;
+  animation: none !important;
 }
 
 .quick-pulse {
@@ -1521,29 +1535,10 @@ section.tab-panel.is-active {
   pointer-events: none;
 }
 
-.wallet-active-dot {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #34d399;
-  box-shadow: 0 0 0 2.5px rgba(52, 211, 153, 0.28);
-  z-index: 2;
-  pointer-events: none;
-  animation: quickDotBreath 2s ease-in-out infinite;
-}
-
 @keyframes quickWave {
   0%   { transform: scale(0.92); opacity: 0; }
   18%  { opacity: 0.62; }
   100% { transform: scale(1.48); opacity: 0; }
-}
-
-@keyframes quickDotBreath {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(0.8); opacity: 0.7; }
 }
 
 @keyframes quickTapBurst {
@@ -1552,7 +1547,7 @@ section.tab-panel.is-active {
 }
 
 /* Inline Trigger Feedback (mirrors fullscreen emerald beacon feedback) */
-.quick-emulate-btn.is-tapped,
+.wallet-card .quick-emulate-btn.is-tapped,
 .wallet-card .card-wave-badge.is-tapped {
   transform: scale(1.12) !important;
   background: #10b981 !important;
@@ -1560,29 +1555,23 @@ section.tab-panel.is-active {
   box-shadow: 0 4px 16px rgba(16, 185, 129, 0.45);
 }
 
-:is(.quick-emulate-btn, .card-wave-badge).is-tapped .nfc-wave-icon {
+.wallet-card :is(.quick-emulate-btn, .card-wave-badge).is-tapped .nfc-wave-icon {
   color: #ffffff !important;
   opacity: 1 !important;
 }
 
-:is(.quick-emulate-btn, .card-wave-badge).is-tapped .wallet-active-dot {
-  background: #ffffff !important;
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.32) !important;
-  animation: none !important;
-}
-
-:is(.quick-emulate-btn, .card-wave-badge).is-tapped .quick-tap-ripple {
+.wallet-card :is(.quick-emulate-btn, .card-wave-badge).is-tapped .quick-tap-ripple {
   animation: quickTapBurst 0.68s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Light card themes: deeper emerald contrast */
-:is(.wallet-card, .focus-card):is([data-card-theme="pearl"], [data-card-theme="sand"], [data-card-theme="custom-light"]):not(.has-custom-bg) :is(.quick-emulate-btn, .card-wave-badge).is-active {
+/* Light card themes (stack/list/grid .wallet-card ONLY): deeper emerald contrast */
+.wallet-card:is([data-card-theme="pearl"], [data-card-theme="sand"], [data-card-theme="custom-light"]):not(.has-custom-bg) :is(.quick-emulate-btn, .card-wave-badge).is-active {
   background: rgba(26, 110, 97, 0.14);
 }
-:is(.wallet-card, .focus-card):is([data-card-theme="pearl"], [data-card-theme="sand"], [data-card-theme="custom-light"]):not(.has-custom-bg) :is(.quick-emulate-btn, .card-wave-badge).is-active .nfc-wave-icon {
+.wallet-card:is([data-card-theme="pearl"], [data-card-theme="sand"], [data-card-theme="custom-light"]):not(.has-custom-bg) :is(.quick-emulate-btn, .card-wave-badge).is-active .nfc-wave-icon {
   color: #1a6e61;
 }
-:is(.wallet-card, .focus-card):is([data-card-theme="pearl"], [data-card-theme="sand"], [data-card-theme="custom-light"]):not(.has-custom-bg) .quick-pulse {
+.wallet-card:is([data-card-theme="pearl"], [data-card-theme="sand"], [data-card-theme="custom-light"]):not(.has-custom-bg) .quick-pulse {
   border-color: rgba(26, 110, 97, 0.62);
 }
 
@@ -1913,24 +1902,35 @@ body { background-image:none; }
   box-shadow: none;
 }
 .focus-stage .focus-beacon {
-  width: 96px;
-  height: 96px;
-  margin-bottom: 72px;
-  background: color-mix(in srgb, var(--stage-tint, var(--accent)) 18%, var(--surface));
-  color: color-mix(in srgb, var(--stage-tint, var(--accent)) 84%, var(--text));
+  position: relative;
+  overflow: visible;
+  width: 86px;
+  height: 86px;
+  margin-bottom: 64px;
+  background: rgba(24, 158, 119, 0.14);
+  color: #16936e;
   opacity: 0;
   transform: scale(0.88);
   will-change: opacity, transform;
-  transition: opacity 110ms ease, transform 130ms ease;
+  transition: opacity 110ms ease, transform 130ms ease, background-color 220ms ease, color 220ms ease, box-shadow 220ms ease;
 }
 :root[data-effective="dark"] .focus-stage .focus-beacon {
-  background: color-mix(in srgb, var(--stage-tint, var(--accent)) 28%, #22242b);
-  color: color-mix(in srgb, var(--stage-tint, var(--accent)) 75%, #ffffff);
+  background: rgba(52, 211, 153, 0.16);
+  color: #34d399;
 }
 .focus-stage.is-open .focus-beacon {
   opacity: 1;
   transform: scale(1);
-  transition: opacity 190ms cubic-bezier(0.2, 0, 0, 1) 60ms, transform 240ms cubic-bezier(0.2, 0, 0, 1) 60ms;
+  transition: opacity 190ms cubic-bezier(0.2, 0, 0, 1) 60ms, transform 240ms cubic-bezier(0.2, 0, 0, 1) 60ms, background-color 220ms ease, color 220ms ease, box-shadow 220ms ease;
+}
+.focus-stage.is-open .focus-beacon.is-tapped,
+:root[data-effective="dark"] .focus-stage.is-open .focus-beacon.is-tapped {
+  opacity: 1;
+  transform: scale(1.12);
+  background: #10b981;
+  color: #ffffff;
+  box-shadow: 0 10px 28px rgba(16, 185, 129, 0.38);
+  transition: transform 240ms cubic-bezier(0.34, 1.4, 0.64, 1), background-color 180ms ease, color 180ms ease, box-shadow 220ms ease;
 }
 .focus-stage.is-closing .focus-beacon {
   opacity: 0;
@@ -1938,17 +1938,53 @@ body { background-image:none; }
   transition: opacity 90ms ease, transform 110ms ease;
 }
 .focus-stage .focus-beacon svg {
-  width: 38px;
-  height: 38px;
-  animation: gwWaveBreath 2.2s ease-in-out infinite;
+  width: 36px;
+  height: 36px;
+  position: relative;
+  z-index: 1;
+  animation: gwWaveBreath 2.4s ease-in-out infinite;
+}
+.focus-stage .focus-beacon.is-tapped svg {
+  animation: none;
 }
 @keyframes gwWaveBreath {
-  0%, 100% { opacity: 0.72; transform: scale(0.96); }
-  50% { opacity: 1; transform: scale(1.03); }
+  0%, 100% { opacity: 0.78; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1.04); }
 }
 .focus-stage .beacon-pulse,
 .focus-stage .focus-beacon::after {
-  display: none;
+  content: "";
+  display: block;
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: beaconWave 2.4s cubic-bezier(0.22, 0.68, 0.32, 1) infinite;
+}
+.focus-stage .focus-beacon::after {
+  animation-delay: -1.2s;
+}
+.focus-stage .beacon-tap-burst {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid #10b981;
+  opacity: 0;
+  transform: scale(0.96);
+  pointer-events: none;
+}
+.focus-stage .focus-beacon.is-tapped .beacon-tap-burst {
+  animation: beaconTapBurst 0.72s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes beaconTapBurst {
+  0%   { transform: scale(1); opacity: 0.92; }
+  100% { transform: scale(1.92); opacity: 0; }
+}
+#focus-tap-badge {
+  display: none !important;
 }
 .focus-stage .focus-meta {
   margin-top: 14px;
@@ -2304,6 +2340,9 @@ body { background-image:none; }
 :is(.wallet-card, .focus-card).is-pure-image :is(.wallet-card-name, .focus-card-name) {
   opacity: 0;
   pointer-events: none;
+}
+:is(.wallet-card, .focus-card).is-pure-image :is(.wallet-card-bottom, .focus-card-bottom) {
+  display: none !important;
 }
 
 .bg-thumb.is-tappable {

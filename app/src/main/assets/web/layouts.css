@@ -143,6 +143,9 @@ html:not([data-layout="stack"]) #wallet-stack .wallet-card {
 html:not([data-layout="stack"]) .wallet-card-top {
   gap: 5px;
 }
+html:not([data-layout="stack"]) .wallet-card-bottom {
+  display: none !important;
+}
 
 html:not([data-layout="stack"]) #wallet-stack .wallet-card-name {
   font-size: 1rem;

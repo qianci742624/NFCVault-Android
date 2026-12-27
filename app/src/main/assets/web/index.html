@@ -246,6 +246,7 @@
     <div class="focus-inner">
       <div class="focus-beacon" id="focus-beacon" aria-hidden="true">
         <span class="beacon-pulse"></span>
+        <span class="beacon-tap-burst"></span>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
           <path d="M6.8 9.2a6.4 6.4 0 0 1 0 5.6"></path>
           <path d="M10.4 6.6a10.4 10.4 0 0 1 0 10.8"></path>
@@ -282,7 +283,7 @@
         <div id="focus-dots" class="focus-dots" aria-hidden="true"></div>
         <button type="button" id="start-uid" class="btn-primary" hidden>开始 Root 模拟</button>
         <button type="button" id="stop-focus" class="btn-soft" hidden>停止模拟</button>
-        <span id="focus-tap-badge" class="tap-toast" aria-live="polite">已触发</span>
+        <span id="focus-tap-badge" class="tap-toast" aria-live="polite" hidden></span>
       </div>
     </div>
   </div>
@@ -369,10 +370,25 @@
         </div>
       </div>
 
+      <div class="field-group">
+        <label>自定义卡面背景</label>
+        <div class="bg-picker-bar">
+          <div id="edit-bg-thumb" class="bg-thumb" role="button" tabindex="0" aria-label="调整自定义卡面">
+            <img id="edit-bg-preview" alt="" draggable="false" hidden>
+            <span id="edit-bg-placeholder" class="bg-thumb-placeholder">无背景图</span>
+          </div>
+          <div class="bg-picker-actions">
+            <button id="edit-bg-pick" type="button" class="btn-soft compact-action">选择图片</button>
+            <button id="edit-bg-adjust" type="button" class="btn-ghost compact-action" hidden>调整构图</button>
+            <button id="edit-bg-clear" type="button" class="btn-ghost compact-action danger-text" hidden>移除</button>
+          </div>
+        </div>
+      </div>
+
       <label class="switch-row compact-switch">
         <div>
-          <span>隐藏敏感信息</span>
-          <p class="micro-note">在写入列表与卡片详情中隐藏 UID 与内容</p>
+          <span>隐藏卡片信息</span>
+          <p class="micro-note">在卡面、全屏视图、详情与写入列表中隐藏内容与卡号</p>
         </div>
         <input id="edit-hide-info" type="checkbox">
       </label>
@@ -502,7 +518,7 @@
   </button>
   <div class="about-row about-row-static">
     <span class="about-ver-label">当前版本</span>
-    <span class="about-ver-value" id="about-version">v2.3.0</span>
+    <span class="about-ver-value" id="about-version">v2.3.2</span>
   </div>
 </div></div>
     <section class="detail" id="detail-4" hidden>
@@ -856,7 +872,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
       <span>编辑卡片</span>
     </button>
-    <button type="button" class="card-menu-item" id="cmenu-bg" role="menuitem">
+    <button type="button" class="card-menu-item" id="cmenu-bg" role="menuitem" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
       <span>自定义背景</span>
     </button>

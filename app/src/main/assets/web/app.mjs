@@ -636,11 +636,35 @@ const walletLayouts = setupLayouts(() => {
 const motion = createMotion(dock, names, () => currentTab, chooseDockTab, walletLayouts);
 const secondaryPanels = [...document.querySelectorAll(".secondary-grid > .tab-panel")];
 
+function getFirstWritableSourceId() {
+  if (draft?.ndefBase64) return draft.id;
+  if (scannedData?.hasNdef && scannedData.ndefBase64) return "__scanned__";
+  const firstCard = cards.find((c) => Boolean(c.ndefBase64));
+  return firstCard ? firstCard.id : "";
+}
+
+function ensureWriteSourceSelected() {
+  if (selectedWriteSourceId && resolveWritePayload(selectedWriteSourceId)) {
+    return selectedWriteSourceId;
+  }
+  const fallback = getFirstWritableSourceId();
+  selectedWriteSourceId = fallback;
+  return fallback;
+}
+
 function maybeAutoArmWrite(forceArm = false) {
   if (!forceArm && !userSettings.autoWrite) return;
-  if (hwState.writeMode || !hwState.nfcEnabled || hwState.activeHceId) return;
+  if (!hwState.nfcEnabled) return;
+  if (!forceArm && hwState.activeHceId) return;
+  ensureWriteSourceSelected();
   const data = resolveWritePayload(selectedWriteSourceId);
-  if (data?.ndefBase64) beginWrite("batch", data.ndefBase64);
+  if (!data?.ndefBase64) return;
+  if (hwState.writeMode) {
+    // Already writing -> hot-swap payload seamlessly if entering via direct write
+    if (forceArm) beginWrite("batch", data.ndefBase64, true);
+    return;
+  }
+  beginWrite("batch", data.ndefBase64);
 }
 
 function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
@@ -1262,7 +1286,23 @@ function renderFocusStage() {
   applyCardBgStyle(focusCardEl, bgImg, focusCardEl.querySelector(".card-bg-scrim"), card.bgStyle, hasCustomBg);
 
   el("focus-card-name").textContent = card.name;
-  el("focus-card-bottom").hidden = true;
+  const hidden = Boolean(card.hideInfo);
+  const fullContent = card.payloadText || card.summary || "";
+  const isPureUidDup = card.kind === "uid" && card.uid;
+  const sumText = isPureUidDup ? "" : fullContent;
+  const uidText = card.uid ? `UID ${card.uid}` : "";
+  const sizeBytes = base64ByteLength(card.ndefBase64);
+  const extraText = sizeBytes > 0 ? `${sizeBytes} B` : (card.sak ? `SAK ${card.sak}` : "");
+  const hasBottom = !hidden && Boolean(sumText || uidText || extraText);
+  el("focus-card-bottom").hidden = !hasBottom;
+  if (hasBottom) {
+    const sumEl = el("focus-card-summary");
+    sumEl.textContent = sumText;
+    sumEl.hidden = !sumText;
+    el("focus-card-uid").textContent = uidText;
+    el("focus-card-extra").textContent = extraText;
+    el("focus-card-meta-row").hidden = !uidText && !extraText;
+  }
   el("focus-caption").textContent = card.name;
   const dotsEl = el("focus-dots");
   if (dotsEl) {
@@ -1275,7 +1315,8 @@ function renderFocusStage() {
 
   const isHce = card.id === hwState.activeHceId;
   const isRoot = card.id === hwState.activeRootCardId;
-  el("focus-card-wave")?.classList.toggle("is-active", isHce || isRoot);
+  // Never light up top-right green halo inside fullscreen card (top beacon already owns active feedback)
+  el("focus-card-wave")?.classList.remove("is-active");
   const preview = !isHce && !isRoot && !!card.uid && !card.ndefBase64;
   el("start-uid").hidden = !preview || !!transition;
   el("start-uid").disabled = !hwState.nfcEnabled;
@@ -1288,12 +1329,6 @@ function renderFocusStage() {
     el("focus-status").textContent = "系统 NFC 未开启";
   } else if (preview) {
     el("focus-status").textContent = "开始模拟以接管 NFC";
-  } else if (hwState.lastApduStatus) {
-    el("focus-status").textContent = hwState.lastApduStatus;
-  } else if (isHce && isRoot) {
-    el("focus-status").textContent = "HCE + Root UID 模拟中";
-  } else if (isRoot) {
-    el("focus-status").textContent = "Root 静态 UID 已生效";
   } else {
     el("focus-status").textContent = "";
   }
@@ -1553,7 +1588,37 @@ function renderWallet() {
     top.append(nameEl, typeEl, right);
     item.append(top);
 
-
+    if (!hidden) {
+      const fullContent = card.payloadText || card.summary || "";
+      const isPureUidDup = card.kind === "uid" && card.uid;
+      const sumText = isPureUidDup ? "" : fullContent;
+      const uidText = card.uid ? `UID ${card.uid}` : "";
+      const sizeBytes = base64ByteLength(card.ndefBase64);
+      const extraText = sizeBytes > 0 ? `${sizeBytes} B` : (card.sak ? `SAK ${card.sak}` : "");
+      if (sumText || uidText || extraText) {
+        const bottom = document.createElement("div");
+        bottom.className = "wallet-card-bottom";
+        if (sumText) {
+          const sum = document.createElement("div");
+          sum.className = "wallet-card-summary";
+          sum.textContent = sumText;
+          bottom.append(sum);
+        }
+        if (uidText || extraText) {
+          const metaRow = document.createElement("div");
+          metaRow.className = "wallet-card-meta-row";
+          const uidEl = document.createElement("span");
+          uidEl.className = "wallet-card-uid";
+          uidEl.textContent = uidText;
+          const extraEl = document.createElement("span");
+          extraEl.className = "wallet-card-extra";
+          extraEl.textContent = extraText;
+          metaRow.append(uidEl, extraEl);
+          bottom.append(metaRow);
+        }
+        item.append(bottom);
+      }
+    }
 
     bindStackCardGestures(item, idx, card);
     stack.append(item);
@@ -1756,33 +1821,42 @@ function updateWriteUi() {
   const armed = hwState.writeMode;
   const resolved = resolveWritePayload(selectedWriteSourceId);
   const op = hwState.writeLabel;
+  const isToolWrite = armed && (op === "format" || op === "wipe" || op === "lock");
   const title = el("write-radar-title"), note = el("write-radar-sub");
   const button = el("write-toggle");
   button.disabled = !armed && (!resolved || !hwState.nfcEnabled);
   const available = Boolean(resolved) || cards.some((c) => Boolean(c.ndefBase64)) || Boolean(scannedData?.hasNdef);
-  button.textContent = armed ? "取消" : resolved ? "开始写入" : available ? "等待选择" : "等待新建";
+  button.textContent = armed ? "停止写入" : resolved ? "开始写入" : available ? "等待选择" : "等待新建";
   el("write-radar").classList.toggle("is-scanning", armed);
-  el("write-source-list").inert = armed;
+  // Keep source list interactive during card writing so user can hot-swap cards without stopping!
+  el("write-source-list").inert = isToolWrite;
   el("new-source").disabled = armed;
   el("write-format-btn").disabled = el("write-wipe-btn").disabled = armed || !hwState.nfcEnabled;
   if (!hwState.nfcEnabled) {
     title.textContent = "系统 NFC 未开启";
     note.textContent = "轻点顶部状态打开系统设置";
   } else if (armed) {
-    title.textContent = op === "format" ? "请贴近空白贴纸" : op === "wipe" ? "请贴近要清空的贴纸" : "请贴近目标贴纸";
-    note.textContent = op === "batch" ? "贴纸贴近手机背面，长按取消" : "保持贴合，完成后自动停止";
+    title.textContent = op === "format"
+      ? "请贴近空白贴纸"
+      : op === "wipe"
+        ? "请贴近要清空的贴纸"
+        : (resolved ? `正在写入 · ${resolved.label}` : "请贴近目标贴纸");
+    note.textContent = op === "batch"
+      ? "贴纸贴近手机背面，下方可直接切换卡片"
+      : "保持贴合，完成后自动停止";
   } else {
     title.textContent = resolved ? resolved.label : available ? "选择要写入的内容" : "暂无可写内容";
-    note.textContent = resolved ? "长按开始写入，贴纸贴近手机背面" : available ? "从下方选择或新建内容" : "点「＋ 新建」添加网址、文本或 Wi-Fi";
+    note.textContent = resolved ? "点「开始写入」，贴纸贴近手机背面" : available ? "从下方选择或新建内容" : "点「＋ 新建」添加网址、文本或 Wi-Fi";
   }
 }
 
-function beginWrite(type, bytes) {
-  if (!bytes || !hwState.nfcEnabled || hwState.writeMode) return;
+function beginWrite(type, bytes, allowSwitch = false) {
+  if (!bytes || !hwState.nfcEnabled) return;
+  if (hwState.writeMode && !allowSwitch) return;
   writeSessionCount = 0;
   el("write-result-bar").hidden = true;
   el("write-count-badge").hidden = true;
-  el("write-radar").scrollIntoView({block:"center"});
+  if (!allowSwitch) el("write-radar").scrollIntoView({block:"center"});
   if (!bridge?.startWriteMode(bytes, type)) showToast("无法开始，请检查系统 NFC", true);
 }
 
@@ -1822,8 +1896,12 @@ function renderWriteSources() {
     selectedWriteSourceId = "";
   }
 
-
   const writableItems = items.filter((it) => it.writable);
+
+  // Auto-select the first writable card so Write tab & autoWrite are immediately ready
+  if (!selectedWriteSourceId && writableItems.length > 0) {
+    selectedWriteSourceId = writableItems[0].id;
+  }
   const unwritableItems = items.filter((it) => !it.writable);
 
   const selectedWritableIdx = writableItems.findIndex((it) => it.id === selectedWriteSourceId);
@@ -1871,11 +1949,24 @@ function renderWriteSources() {
     let suppressDraftClick = false;
     btn.addEventListener("click", () => {
       if (suppressDraftClick) { suppressDraftClick = false; return; }
-      if (hwState.writeMode) return;
+      const op = hwState.writeLabel;
+      if (hwState.writeMode && (op === "format" || op === "wipe" || op === "lock")) return;
+      const changed = selectedWriteSourceId !== it.id;
       selectedWriteSourceId = it.id;
-      renderWriteSources();
       el("write-result-bar").hidden = true;
-      el("write-radar").scrollIntoView({block:"center"});
+      if (hwState.writeMode) {
+        if (changed) {
+          const data = resolveWritePayload(selectedWriteSourceId);
+          if (data?.ndefBase64) {
+            emitHaptic(false);
+            beginWrite("batch", data.ndefBase64, true);
+          }
+        }
+        renderWriteSources();
+      } else {
+        renderWriteSources();
+        el("write-radar").scrollIntoView({block:"center"});
+      }
     });
 
     if (it.id === "__draft__") {
@@ -1984,6 +2075,7 @@ function renderWriteSources() {
 
 el("write-toggle").onclick = () => {
   if (hwState.writeMode) return bridge?.stopWriteMode();
+  ensureWriteSourceSelected();
   const data = resolveWritePayload(selectedWriteSourceId);
   if (data) beginWrite("batch", data.ndefBase64);
 };
@@ -2021,7 +2113,52 @@ function previewThumbStyle(imgEl, rawStyle) {
 
 function renderCreateBgPreview() { updateClearButtonState(); }
 
-function renderEditBgPreview() {}
+function renderEditBgPreview() {
+  const img = el("edit-bg-preview");
+  const placeholder = el("edit-bg-placeholder");
+  const pickBtn = el("edit-bg-pick");
+  const adjustBtn = el("edit-bg-adjust");
+  const clearBtn = el("edit-bg-clear");
+  const thumb = el("edit-bg-thumb");
+  if (!img || !pickBtn) return;
+  const hasBg = Boolean(editBgFile);
+  if (hasBg) {
+    img.src = bgUrlFor(editBgFile);
+    img.hidden = false;
+    previewThumbStyle(img, editBgStyle);
+  } else {
+    img.removeAttribute("src");
+    img.hidden = true;
+    img.style.opacity = "";
+    img.style.objectPosition = "";
+    img.style.transform = "";
+    img.style.filter = "";
+  }
+  if (placeholder) placeholder.hidden = hasBg;
+  if (thumb) thumb.dataset.hasBg = String(hasBg);
+  pickBtn.textContent = hasBg ? "更换图片" : "选择图片";
+  if (adjustBtn) adjustBtn.hidden = !hasBg;
+  if (clearBtn) clearBtn.hidden = !hasBg;
+}
+
+el("edit-bg-pick")?.addEventListener("click", () => {
+  bridge?.pickCardImage("edit");
+});
+
+el("edit-bg-adjust")?.addEventListener("click", () => {
+  if (editBgFile) openBgEditor("edit");
+});
+
+el("edit-bg-thumb")?.addEventListener("click", () => {
+  if (editBgFile) openBgEditor("edit");
+  else bridge?.pickCardImage("edit");
+});
+
+el("edit-bg-clear")?.addEventListener("click", () => {
+  editBgFile = "";
+  editBgStyle = { ...DEFAULT_BG_STYLE };
+  renderEditBgPreview();
+});
 
 function setSliderProgress(inputEl, value) {
   if (!inputEl) return;
@@ -3015,6 +3152,12 @@ window.__vaultEvents = {
       editTempBgFiles.push(info.fileName);
       editBgFile = info.fileName;
       renderEditBgPreview();
+      if (bgEditorOpen && bgEditorTarget === "edit") {
+        el("bg-editor-img").src = bgUrlFor(editBgFile);
+        syncBgEditorUi();
+      } else if (editSheetOpen) {
+        openBgEditor("edit");
+      }
     } else {
       if (createBgFile) bridge?.deleteCardImage(createBgFile);
       createBgFile = info.fileName;
@@ -3107,19 +3250,20 @@ window.__vaultEvents = {
   },
 
   onEmulationTapped() {
-    const badge = el("focus-tap-badge");
     const beacon = el("focus-beacon");
-    badge.classList.add("is-visible");
-    beacon.classList.add("is-tapped");
+    if (beacon) {
+      beacon.classList.remove("is-tapped");
+      void beacon.offsetWidth;
+      beacon.classList.add("is-tapped");
+    }
     const activeInline = hwState.activeHceId || inlineCardId || hwState.activeRootCardId;
     if (activeInline && !focusCardId) {
       triggerInlineTapFeedback(activeInline);
     }
     clearTimeout(window.__tapTimer);
     window.__tapTimer = setTimeout(() => {
-      badge.classList.remove("is-visible");
-      beacon.classList.remove("is-tapped");
-    }, 2200);
+      beacon?.classList.remove("is-tapped");
+    }, 1450);
   },
 
   onRootProbe(info) {
