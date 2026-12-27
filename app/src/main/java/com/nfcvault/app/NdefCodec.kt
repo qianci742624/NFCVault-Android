@@ -398,6 +398,7 @@ object NdefCodec {
             }
         }
 
+        val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()
         var transitInfo: JSONObject? = null
         if (!hasNdef && "IsoDep" in techs) {
             transitInfo = try {
