@@ -72,6 +72,65 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var isPickingExternal: Boolean = false
     private var archivePass: CharArray? = null
     @Volatile private var pendingMfdExportBytes: ByteArray? = null
+
+    private val m1DictImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            isPickingExternal = false
+            if (uri == null) return@registerForActivityResult
+            bgExecutor.execute {
+                val payload = try {
+                    val raw = contentResolver.openInputStream(uri)?.use { stream ->
+                        val buf = ByteArray(512 * 1024)
+                        val n = stream.read(buf)
+                        if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8)
+                    } ?: ""
+                    val imported = mutableListOf<String>()
+                    for (line in raw.lineSequence()) {
+                        val stripped = line.substringBefore("#").substringBefore("//").trim()
+                        if (stripped.isEmpty()) continue
+                        for (tok in stripped.split(Regex("""[\s,;]+"""))) {
+                            val clean = tok.replace(Regex("[^0-9a-fA-F]"), "").uppercase()
+                            if (clean.length == 12) imported.add(clean)
+                        }
+                    }
+                    if (imported.isEmpty()) {
+                        JSONObject().put("ok", false).put("message", "文件中未找到有效的 12 位十六进制 M1 密钥")
+                    } else {
+                        val merged = (store.getM1CustomKeysList() + imported).distinct()
+                        store.setM1CustomKeys(merged, store.isM1UseDefaultKeys())
+                        JSONObject()
+                            .put("ok", true)
+                            .put("added", imported.distinct().size)
+                            .put("total", merged.size)
+                            .put("keys", JSONArray(merged))
+                            .put("message", "已导入 ${imported.distinct().size} 条密钥（当前自定义库共 ${merged.size} 条）")
+                    }
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("message", "读取密钥字典失败：${e.message ?: "格式异常"}")
+                }
+                dispatchEvent("onM1KeyDictFile", payload.toString())
+            }
+        }
+
+    private val m1DictExportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            isPickingExternal = false
+            if (uri == null) return@registerForActivityResult
+            bgExecutor.execute {
+                val payload = try {
+                    val keys = store.getM1CustomKeysList()
+                    val text = buildString {
+                        append("# NFCVault X MIFARE Classic Custom Key Dictionary\n")
+                        for (k in keys) append(k).append("\n")
+                    }
+                    contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    JSONObject().put("ok", true).put("exported", true).put("message", "已导出 ${keys.size} 条自定义密钥")
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("message", "导出密钥字典失败：${e.message ?: "写入异常"}")
+                }
+                dispatchEvent("onM1KeyDictFile", payload.toString())
+            }
+        }
     @Volatile private var pendingShortcutPayload: String? = null
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
@@ -319,7 +378,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
-        Handler(Looper.getMainLooper()).postDelayed({ revealWebViewIfNeeded() }, 800L)
+        Handler(Looper.getMainLooper()).postDelayed({ revealWebViewIfNeeded(forceImmediate = true) }, 800L)
 
         setupWindowInsets(rootContainer)
         configureWebView()
@@ -463,11 +522,33 @@ class MainActivity : AppCompatActivity() {
             Configuration.UI_MODE_NIGHT_YES
     }
 
-    internal fun revealWebViewIfNeeded() {
+    private var visualRevealRequested = false
+
+    private fun commitWebViewVisible() {
         if (uiFirstFrameReady) return
         uiFirstFrameReady = true
         if (::webView.isInitialized) {
-            webView.animate().alpha(1f).setDuration(140L).start()
+            webView.animate().cancel()
+            webView.alpha = 1f
+        }
+    }
+
+    internal fun revealWebViewIfNeeded(forceImmediate: Boolean = false) {
+        if (uiFirstFrameReady) return
+        if (forceImmediate || !::webView.isInitialized) {
+            commitWebViewVisible()
+            return
+        }
+        if (visualRevealRequested) return
+        visualRevealRequested = true
+        try {
+            webView.postVisualStateCallback(1L, object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    commitWebViewVisible()
+                }
+            })
+        } catch (_: Exception) {
+            commitWebViewVisible()
         }
     }
 
@@ -480,11 +561,13 @@ class MainActivity : AppCompatActivity() {
             }
             .apply()
         runOnUiThread {
-            applySystemBars(isDark)
-            if (bgHex.startsWith("#")) {
+            val hasExplicitBg = bgHex.startsWith("#")
+            applySystemBars(isDark, keepWebBg = hasExplicitBg)
+            if (hasExplicitBg) {
                 try {
                     val c = Color.parseColor(bgHex)
                     window.decorView.setBackgroundColor(c)
+                    if (::rootContainer.isInitialized) rootContainer.setBackgroundColor(c)
                     if (::webView.isInitialized) webView.setBackgroundColor(c)
                     if (::lockVeil.isInitialized) lockVeil.setBackgroundColor(c)
                 } catch (_: Exception) {
@@ -550,6 +633,30 @@ class MainActivity : AppCompatActivity() {
                     "onCardImagePicked",
                     JSONObject().put("target", pendingImageTarget).put("ok", false).toString()
                 )
+            }
+        }
+    }
+
+    internal fun launchM1DictImport() {
+        isPickingExternal = true
+        runOnUiThread {
+            try {
+                m1DictImportLauncher.launch(arrayOf("*/*"))
+            } catch (_: Exception) {
+                isPickingExternal = false
+                dispatchEvent("onM1KeyDictFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString())
+            }
+        }
+    }
+
+    internal fun launchM1DictExport() {
+        isPickingExternal = true
+        runOnUiThread {
+            try {
+                m1DictExportLauncher.launch("nfcvault-m1-keys.dic")
+            } catch (_: Exception) {
+                isPickingExternal = false
+                dispatchEvent("onM1KeyDictFile", JSONObject().put("ok", false).put("message", "无法打开文件保存器").toString())
             }
         }
     }
@@ -647,6 +754,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleShortcutIntent(intent: Intent?) {
+        val dataUri = intent?.data
+        if (dataUri != null && dataUri.scheme.equals("nfcvault", ignoreCase = true) && dataUri.host.equals("auto", ignoreCase = true)) {
+            val autoCardId = dataUri.lastPathSegment?.trim().orEmpty()
+            if (autoCardId.isNotEmpty()) {
+                val triggered = AutomationEngine.executeByCardId(this, store, autoCardId, bgExecutor) { res ->
+                    if (res.optBoolean("ok")) hapticTickAsync(false)
+                    dispatchEvent("onAutomationResult", res.toString())
+                }
+                if (!triggered) {
+                    dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("message", "未找到对应的组合任务卡片").toString())
+                }
+                return
+            }
+        }
         if (intent?.action != ACTION_CARD_SHORTCUT) return
         val cardId = intent.getStringExtra("shortcut_card_id")?.trim().orEmpty()
         val mode = intent.getStringExtra("shortcut_mode")?.trim().orEmpty().ifEmpty { "trigger" }
@@ -790,14 +911,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applySystemBars(dark: Boolean) {
+    private fun applySystemBars(dark: Boolean, keepWebBg: Boolean = false) {
         val style = if (dark) {
             SystemBarStyle.dark(Color.TRANSPARENT)
         } else {
             SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         }
         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
-        if (::webView.isInitialized) {
+        if (!keepWebBg && ::webView.isInitialized) {
             webView.setBackgroundColor(if (dark) Color.parseColor("#111113") else Color.parseColor("#F1F2F6"))
         }
     }

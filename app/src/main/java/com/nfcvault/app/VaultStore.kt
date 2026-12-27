@@ -7,6 +7,8 @@ import java.io.File
 
 class VaultStore(context: Context) {
 
+    private val appContext = context.applicationContext
+
     private val prefs = context.getSharedPreferences("nfc_vault_prefs", Context.MODE_PRIVATE)
     private val cardsFile = File(context.filesDir, "cards_v1.json")
 
@@ -36,6 +38,7 @@ class VaultStore(context: Context) {
             val temp = File(cardsFile.parentFile, "cards_v1.tmp")
             temp.outputStream().use { it.write(arr.toString().toByteArray()); it.fd.sync() }
             android.system.Os.rename(temp.path, cardsFile.path)
+            WalletWidgetProvider.requestUpdate(appContext)
             true
         } catch (_: Exception) {
             false
@@ -146,6 +149,32 @@ class VaultStore(context: Context) {
         prefs.edit().putString(KEY_CUSTOM_HCE_AIDS, json).apply()
     }
 
+    fun getM1CustomKeysJson(): String = prefs.getString(KEY_M1_CUSTOM_KEYS, "[]") ?: "[]"
+
+    fun getM1CustomKeysList(): List<String> {
+        val arr = try { JSONArray(getM1CustomKeysJson()) } catch (_: Exception) { return emptyList() }
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val k = arr.optString(i, "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
+            if (k.length == 12) out.add(k)
+        }
+        return out.distinct()
+    }
+
+    fun setM1CustomKeys(keys: List<String>, useDefaults: Boolean): Boolean {
+        val clean = keys.map { it.replace(Regex("[^0-9a-fA-F]"), "").uppercase() }
+            .filter { it.length == 12 }
+            .distinct()
+            .take(512)
+        prefs.edit()
+            .putString(KEY_M1_CUSTOM_KEYS, JSONArray(clean).toString())
+            .putBoolean(KEY_M1_USE_DEFAULTS, useDefaults)
+            .apply()
+        return true
+    }
+
+    fun isM1UseDefaultKeys(): Boolean = prefs.getBoolean(KEY_M1_USE_DEFAULTS, true)
+
     companion object {
         private const val KEY_ACTIVE_HCE_ID = "active_hce_id"
         private const val KEY_ACTIVE_HCE_NDEF = "active_hce_ndef"
@@ -163,5 +192,7 @@ class VaultStore(context: Context) {
         private const val KEY_CUSTOM_APDU_ENABLED = "custom_apdu_enabled"
         private const val KEY_CUSTOM_APDU_RULES = "custom_apdu_rules_json"
         private const val KEY_CUSTOM_HCE_AIDS = "custom_hce_aids_json"
+        private const val KEY_M1_CUSTOM_KEYS = "m1_custom_keys_json"
+        private const val KEY_M1_USE_DEFAULTS = "m1_use_default_keys"
     }
 }

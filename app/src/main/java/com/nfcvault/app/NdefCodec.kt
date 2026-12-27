@@ -457,7 +457,25 @@ object NdefCodec {
             }
         }
 
+        val health = try {
+            TagDiagnosticsEngine.inspectHealth(
+                tag = tag,
+                ndefSize = rawNdefBytes?.size ?: 0,
+                maxSize = maxSize,
+                writable = writable,
+                sakHex = sakHex,
+                atqaHex = atqaHex,
+                atsHex = atsHex,
+                techs = techs,
+                chipModel = chipModel,
+                ntagCounter = ntagCounter
+            )
+        } catch (_: Exception) {
+            null
+        }
+
         return JSONObject().apply {
+            if (health != null) put("health", health)
             put("uid", uidHex)
             put("chipModel", chipModel)
             put("ndefType", ndefType)
@@ -531,7 +549,12 @@ object NdefCodec {
             }
             NdefRecord.TNF_EXTERNAL_TYPE -> {
                 val ext = String(rec.type, StandardCharsets.UTF_8)
-                Triple("raw", "外部记录 · $ext", ext)
+                if (ext.equals("android.com:pkg", ignoreCase = true)) {
+                    val pkg = String(rec.payload, StandardCharsets.UTF_8).trim()
+                    Triple("url", if (pkg.isNotEmpty()) "启动应用 · $pkg" else "启动应用", "")
+                } else {
+                    Triple("raw", "外部记录 · $ext", ext)
+                }
             }
             else -> Triple("raw", "原始 NDEF (${message.toByteArray().size} B)", "")
         }

@@ -11,6 +11,7 @@ import android.util.Base64
 import android.util.Log
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
 
@@ -546,6 +547,66 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun setCustomHceAids(aidsJson: String): String {
         return nfcController.applyCustomHceAids(aidsJson).toString()
+    }
+
+    @JavascriptInterface
+    fun fetchCoverImageAsync(url: String) {
+        bgExecutor.execute {
+            val (fileName, err) = imageStore.fetchCoverFromUrl(url)
+            val payload = JSONObject().apply {
+                put("ok", fileName != null)
+                put("fileName", fileName ?: "")
+                put("error", err)
+            }
+            activity.dispatchEvent("onCoverFetched", payload.toString())
+        }
+    }
+
+    @JavascriptInterface
+    fun getM1KeyDictJson(): String {
+        return JSONObject().apply {
+            put("useDefaults", store.isM1UseDefaultKeys())
+            put("defaultCount", MifareClassicEngine.defaultKeyCount)
+            put("customKeys", JSONArray(store.getM1CustomKeysList()))
+        }.toString()
+    }
+
+    @JavascriptInterface
+    fun saveM1KeyDict(keysJson: String, useDefaults: Boolean): Boolean {
+        val list = mutableListOf<String>()
+        try {
+            val arr = JSONArray(keysJson)
+            for (i in 0 until arr.length()) {
+                val k = arr.optString(i, "").trim()
+                if (k.isNotEmpty()) list.add(k)
+            }
+        } catch (_: Exception) {
+            return false
+        }
+        return store.setM1CustomKeys(list, useDefaults)
+    }
+
+    @JavascriptInterface
+    fun importM1KeyDictFile() {
+        activity.launchM1DictImport()
+    }
+
+    @JavascriptInterface
+    fun exportM1KeyDictFile() {
+        activity.launchM1DictExport()
+    }
+
+    @JavascriptInterface
+    fun runAutomationStepsAsync(stepsJson: String, title: String) {
+        AutomationEngine.executeStepsAsync(activity, stepsJson, title.ifBlank { "组合任务" }, bgExecutor) { res ->
+            if (res.optBoolean("ok")) activity.hapticTickAsync(false)
+            activity.dispatchEvent("onAutomationResult", res.toString())
+        }
+    }
+
+    @JavascriptInterface
+    fun requestWidgetUpdate() {
+        WalletWidgetProvider.requestUpdate(activity.applicationContext)
     }
 
     companion object {

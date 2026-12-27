@@ -1,0 +1,237 @@
+package com.nfcvault.app
+
+import android.nfc.Tag
+import android.nfc.tech.MifareClassic
+import android.nfc.tech.NfcA
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Non-destructive sticker health check & magic card identification engine.
+ * Probes NTAG lock bytes / CC / AUTH0 / counter and MIFARE Classic Gen1A backdoor / BCC.
+ */
+object TagDiagnosticsEngine {
+
+    fun inspectHealth(
+        tag: Tag,
+        ndefSize: Int,
+        maxSize: Int,
+        writable: Boolean,
+        sakHex: String,
+        atqaHex: String,
+        atsHex: String,
+        techs: List<String>,
+        chipModel: String,
+        ntagCounter: Int
+    ): JSONObject {
+        val warnings = JSONArray()
+        var chipFamily = chipModel.ifBlank { "未知 NFC 标签" }
+        var magicType = "标准非魔术卡"
+        var lockStatus = if (maxSize > 0) (if (writable) "可写" else "已锁定只读") else "未知"
+        var passwordProtected = false
+        var auth0Page = -1
+        var staticLocked = false
+        var bccValid: Boolean? = null
+        var versionInfo = ""
+
+        val isM1 = "MifareClassic" in techs || sakHex in setOf("08", "18", "28", "88")
+        val isNtag = sakHex == "00" && "NfcA" in techs
+
+        // 1. NTAG / Ultralight non-destructive probe (GET_VERSION + Static Lock + CC + CFG0)
+        if (isNtag) {
+            chipFamily = if (chipModel.contains("NTAG", ignoreCase = true)) chipModel else "NTAG / Ultralight"
+            magicType = "普通 NTAG / Type 2 贴纸"
+            try {
+                val nfcA = NfcA.get(tag)
+                if (nfcA != null) {
+                    nfcA.connect()
+                    nfcA.timeout = 450
+                    try {
+                        val ver = try { nfcA.transceive(byteArrayOf(0x60)) } catch (_: Exception) { null }
+                        if (ver != null && ver.size == 8) {
+                            val storageCode = ver[6].toInt() and 0xFF
+                            val exact = when (storageCode) {
+                                0x0F -> "NXP NTAG213 (144 B)"
+                                0x11 -> "NXP NTAG215 (504 B)"
+                                0x13 -> "NXP NTAG216 (888 B)"
+                                else -> "NXP Type 2 (0x${String.format("%02X", storageCode)})"
+                            }
+                            chipFamily = exact
+                            versionInfo = NdefCodec.bytesToHex(ver, " ")
+
+                            val cfgPage = when (storageCode) {
+                                0x0F -> 41
+                                0x11 -> 131
+                                0x13 -> 227
+                                else -> -1
+                            }
+                            if (cfgPage > 0) {
+                                val cfg = try { nfcA.transceive(byteArrayOf(0x30, cfgPage.toByte())) } catch (_: Exception) { null }
+                                if (cfg != null && cfg.size >= 4) {
+                                    val a0 = cfg[3].toInt() and 0xFF
+                                    auth0Page = a0
+                                    if (a0 < cfgPage) {
+                                        passwordProtected = true
+                                        warnings.put("已启用 NTAG 密码保护（起始页 $a0）")
+                                    }
+                                }
+                            }
+                        }
+
+                        val p0 = try { nfcA.transceive(byteArrayOf(0x30, 0x00)) } catch (_: Exception) { null }
+                        if (p0 != null && p0.size >= 16) {
+                            val lock0 = p0[10].toInt() and 0xFF
+                            val lock1 = p0[11].toInt() and 0xFF
+                            if (lock0 != 0 || lock1 != 0) {
+                                staticLocked = true
+                                warnings.put(
+                                    "静态锁定位非零（0x${String.format("%02X", lock0)} 0x${String.format("%02X", lock1)}），部分页已永久锁死"
+                                )
+                            }
+                            val ccWriteAccess = p0[15].toInt() and 0x0F
+                            if (ccWriteAccess == 0x0F) {
+                                lockStatus = "CC 已标记只读（不可改写）"
+                                warnings.put("Capability Container 写权限已关闭")
+                            }
+                        }
+                    } finally {
+                        try { nfcA.close() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            if (staticLocked) {
+                lockStatus = "硬件锁定位已触发"
+            } else if (passwordProtected) {
+                lockStatus = "已设 NTAG 密码保护（可逆）"
+            } else if (!writable && maxSize > 0) {
+                lockStatus = "已锁定只读"
+            }
+        }
+
+        // 2. MIFARE Classic / Magic Card non-destructive probe
+        if (isM1) {
+            chipFamily = when (sakHex) {
+                "18" -> "MIFARE Classic 4K"
+                "08" -> "MIFARE Classic 1K"
+                "28" -> "MIFARE Classic 1K (仿卡/复合)"
+                "88" -> "Infineon MIFARE 1K"
+                else -> "MIFARE Classic"
+            }
+            lockStatus = "扇区密钥访问控制"
+
+            var gen1aDetected = false
+            try {
+                val nfcA = NfcA.get(tag)
+                if (nfcA != null) {
+                    nfcA.connect()
+                    nfcA.timeout = 300
+                    try {
+                        try { nfcA.transceive(byteArrayOf(0x50, 0x00)) } catch (_: Exception) {}
+                        val r40 = try { nfcA.transceive(byteArrayOf(0x40)) } catch (_: Exception) { null }
+                        if (r40 != null && r40.size == 1 && (r40[0].toInt() and 0x0F) == 0x0A) {
+                            gen1aDetected = true
+                        }
+                    } finally {
+                        try { nfcA.close() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            try {
+                val mc = MifareClassic.get(tag)
+                if (mc != null) {
+                    mc.connect()
+                    mc.timeout = 400
+                    try {
+                        val authed = mc.authenticateSectorWithKeyA(0, MifareClassic.KEY_DEFAULT) ||
+                            mc.authenticateSectorWithKeyB(0, MifareClassic.KEY_DEFAULT)
+                        if (authed) {
+                            val b0 = mc.readBlock(0)
+                            if (b0 != null && b0.size == 16) {
+                                val calcBcc = (b0[0].toInt() xor b0[1].toInt() xor b0[2].toInt() xor b0[3].toInt()) and 0xFF
+                                val storedBcc = b0[4].toInt() and 0xFF
+                                bccValid = calcBcc == storedBcc
+                                if (bccValid == false) {
+                                    warnings.put("0 块 BCC 校验异常（可能是改号失败的魔术卡）")
+                                }
+                            }
+                        }
+                    } finally {
+                        try { mc.close() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            magicType = when {
+                gen1aDetected -> "Gen1A (UID 后门魔术卡)"
+                sakHex == "28" -> "疑似复合 / 模拟 M1 卡"
+                bccValid == false -> "疑似 CUID / 魔术卡（0 块 BCC 异常）"
+                else -> "标准 M1 或 CUID / FUID（需写 0 块验证）"
+            }
+        }
+
+        if (!isM1 && !isNtag && "IsoDep" in techs) {
+            chipFamily = if (chipModel.isNotBlank()) chipModel else "ISO-DEP 智能卡 / CPU 卡"
+            magicType = "CPU / 银行 / 交通卡（不支持 NDEF 写入）"
+            if (maxSize == 0) lockStatus = "非标准 NDEF 贴纸"
+        }
+
+        val capacityPct = if (maxSize > 0) ((ndefSize * 100) / maxSize).coerceIn(0, 100) else 0
+        if (maxSize > 0 && capacityPct >= 85) {
+            warnings.put("容量已用 $capacityPct%，继续追加记录可能超限")
+        }
+
+        val score = when {
+            warnings.length() > 0 && (staticLocked || bccValid == false) -> "注意"
+            passwordProtected -> "受保护"
+            !writable && maxSize > 0 -> "只读"
+            else -> "良好"
+        }
+
+        val summaryParts = mutableListOf(chipFamily, magicType)
+        if (maxSize > 0) summaryParts.add("$ndefSize/$maxSize B ($capacityPct%)")
+        if (ntagCounter >= 0) summaryParts.add("计数 $ntagCounter")
+
+        return JSONObject().apply {
+            put("chipFamily", chipFamily)
+            put("magicType", magicType)
+            put("capacityUsed", ndefSize)
+            put("capacityMax", maxSize)
+            put("capacityPct", capacityPct)
+            put("lockStatus", lockStatus)
+            put("staticLocked", staticLocked)
+            put("passwordProtected", passwordProtected)
+            put("auth0Page", auth0Page)
+            put("counter", ntagCounter)
+            if (bccValid != null) put("bccValid", bccValid)
+            if (versionInfo.isNotEmpty()) put("versionHex", versionInfo)
+            put("score", score)
+            put("warnings", warnings)
+            put("summary", summaryParts.joinToString(" · "))
+        }
+    }
+
+    fun runCheckup(tag: Tag): JSONObject {
+        val inspected = NdefCodec.inspectTag(tag)
+        val health = inspected.optJSONObject("health") ?: JSONObject()
+        return JSONObject().apply {
+            put("ok", true)
+            put("uid", inspected.optString("uid", ""))
+            put("sak", inspected.optString("sak", ""))
+            put("atqa", inspected.optString("atqa", ""))
+            put("ats", inspected.optString("ats", ""))
+            put("techs", inspected.optString("techs", ""))
+            put("chipModel", inspected.optString("chipModel", ""))
+            put("hasNdef", inspected.optBoolean("hasNdef", false))
+            put("ndefSize", inspected.optInt("ndefSize", 0))
+            put("maxSize", inspected.optInt("maxSize", 0))
+            put("writable", inspected.optBoolean("writable", false))
+            put("health", health)
+            put("message", "体检完成 · ${health.optString("chipFamily", inspected.optString("chipModel", "NFC 标签"))}")
+        }
+    }
+}

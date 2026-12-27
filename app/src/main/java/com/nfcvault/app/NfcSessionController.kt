@@ -291,17 +291,27 @@ internal class NfcSessionController(
                     tag,
                     params.optString("password", "")
                 )
-                "m1_read" -> MifareClassicEngine.readDump(tag, params.optString("keys", ""))
+                "tag_checkup" -> TagDiagnosticsEngine.runCheckup(tag)
+                "m1_read" -> MifareClassicEngine.readDump(
+                    tag,
+                    params.optString("keys", ""),
+                    store.getM1CustomKeysList(),
+                    store.isM1UseDefaultKeys()
+                )
                 "m1_write_cuid" -> MifareClassicEngine.writeCuidBlock0(
                     tag,
                     params.optString("uid", ""),
-                    params.optString("keys", "")
+                    params.optString("keys", ""),
+                    store.getM1CustomKeysList(),
+                    store.isM1UseDefaultKeys()
                 )
                 "m1_write_dump" -> MifareClassicEngine.writeDump(
                     tag,
                     params.optString("dumpBase64", ""),
                     params.optBoolean("writeBlock0", false),
-                    params.optString("keys", "")
+                    params.optString("keys", ""),
+                    store.getM1CustomKeysList(),
+                    store.isM1UseDefaultKeys()
                 )
                 "transit_read" -> TransitCardReader.readCard(tag)
                 "raw_apdu" -> RawApduEngine.executeScript(
@@ -567,6 +577,7 @@ internal class NfcSessionController(
         }
         store.setActiveHceCard(cardId, ndefBase64, cardName)
         requestQuickTileUpdate()
+        WalletWidgetProvider.requestUpdate(activity.applicationContext)
         nfcExecutor.execute {
             HceKeepAliveService.sync(activity.applicationContext, store)
             syncNfcRoutingInternal()
@@ -578,6 +589,7 @@ internal class NfcSessionController(
     fun stopHceEmulation() {
         store.clearActiveHce()
         requestQuickTileUpdate()
+        WalletWidgetProvider.requestUpdate(activity.applicationContext)
         nfcExecutor.execute {
             HceKeepAliveService.stop(activity.applicationContext)
             syncNfcRoutingInternal()

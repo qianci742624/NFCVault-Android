@@ -309,7 +309,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 308 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 310 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -532,8 +532,8 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.0.0, versionCode 307
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 308"), true);
-  assert.equal(gradle.includes('versionName = "3.0.0"'), true);
+  assert.equal(gradle.includes("versionCode = 310"), true);
+  assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
 
@@ -580,7 +580,7 @@ test("21. Beta9 static checks: NdefCodec raw regex, QrScanActivity + CAMERA, #de
   assert.equal(html.includes('value="支付宝扫一扫"'), false);
   assert.equal(html.includes('value="临时停靠'), false);
   assert.equal(html.includes('value="您好，麻烦挪一下车'), false);
-  assert.equal(html.includes('class="is-privacy-hidden"'), true);
+  assert.equal(html.includes('is-privacy-hidden'), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("function bindDialogBackdropClose("), true);
@@ -591,4 +591,51 @@ test("21. Beta9 static checks: NdefCodec raw regex, QrScanActivity + CAMERA, #de
   const syncSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/sync.mjs"), "utf8");
   assert.equal(syncSrc.includes("webdavRestoring"), true);
   assert.equal(syncSrc.includes("finishRestoreOnce"), true);
+});
+
+
+test("22. Anti-white-flash cold start (boot.js + is-booting + postVisualStateCallback) and pure-AAR android.com:pkg protection", () => {
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('class="is-privacy-hidden is-booting"'), true);
+  assert.equal(html.includes('<script src="./boot.js"></script>'), true);
+  assert.equal(fs.existsSync(path.resolve("app/src/main/assets/web/boot.js")), true);
+
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes("html.is-booting"), true);
+  assert.equal(css.includes("@media (prefers-color-scheme: dark)"), true);
+
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes("postVisualStateCallback"), true);
+
+  const ndefKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NdefCodec.kt"), "utf8");
+  assert.equal(ndefKt.includes('ext.equals("android.com:pkg", ignoreCase = true)'), true);
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes('rootEl.classList.remove("is-booting")'), true);
+  assert.equal(appSrc.includes('=== "android.com:pkg"'), true);
+});
+
+
+test("23. v3.1.0 checks: 3 UI polish fixes + wallet groups + optional music cover + desktop widget + sticker checkup + batch serial + M1 key dict + local automation", () => {
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes("<span>更多工具</span>"), true);
+  assert.equal(html.includes('class="qr-divider"'), true);
+  assert.ok(html.indexOf('data-detail="2"') < html.indexOf('data-detail="4"'), "NFC 与交互 must appear before 备份与恢复");
+  assert.equal(html.includes('id="edit-group"'), true);
+  assert.equal(html.includes('id="wallet-active-filter"'), true);
+  assert.equal(html.includes('id="lab-tpl-fetch-cover"'), true);
+  assert.equal(html.includes('id="scan-health-box"'), true);
+  assert.equal(html.includes('data-tool-pane="checkup"'), true);
+  assert.equal(html.includes('data-tool-pane="batch-serial"'), true);
+  assert.equal(html.includes('data-tool-pane="auto-task"'), true);
+  assert.equal(html.includes('id="m1-dict-fold"'), true);
+
+  const manifest = fs.readFileSync(path.resolve("app/src/main/AndroidManifest.xml"), "utf8");
+  assert.equal(manifest.includes('android:name=".WalletWidgetProvider"'), true);
+  assert.equal(manifest.includes('android:name=".WidgetTriggerActivity"'), true);
+  assert.equal(manifest.includes('android:scheme="nfcvault" android:host="auto"'), true);
+
+  for (const kt of ["TagDiagnosticsEngine.kt", "AutomationEngine.kt", "WalletWidgetProvider.kt", "WidgetTriggerActivity.kt"]) {
+    assert.equal(fs.existsSync(path.resolve("app/src/main/java/com/nfcvault/app", kt)), true, `Missing ${kt}`);
+  }
 });

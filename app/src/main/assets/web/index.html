@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="auto" data-page="cards" class="is-privacy-hidden">
+<html lang="zh-CN" data-theme="auto" data-page="cards" class="is-privacy-hidden is-booting">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./appearance.css">
   <link rel="stylesheet" href="./layouts.css">
+  <script src="./boot.js"></script>
   <script type="module" src="./app.mjs"></script>
 </head>
 <body>
@@ -84,6 +85,11 @@
               <button type="button" class="uri-chip" data-wfilter="uid" aria-pressed="false">门禁/UID</button>
             </div>
           </div>
+        </div>
+
+        <div id="wallet-active-filter" class="wallet-active-filter" hidden>
+          <span id="wallet-active-filter-text"></span>
+          <button id="wallet-active-filter-clear" type="button" class="mini-action" aria-label="清除筛选">清除 ×</button>
         </div>
 
         <div id="wallet-stack" class="wallet-stack" aria-label="已保存卡片"></div>
@@ -180,6 +186,17 @@
                 <span id="scan-content">—</span>
               </div>
               <div id="scan-diag" class="scan-diag" hidden></div>
+              <div id="scan-health-box" class="scan-health-box" hidden>
+                <div class="health-head">
+                  <strong id="scan-health-chip">—</strong>
+                  <span id="scan-health-score" class="lab-badge">良好</span>
+                </div>
+                <div class="health-bar-track" id="scan-health-cap-wrap" hidden>
+                  <div class="health-bar-fill" id="scan-health-cap-fill"></div>
+                </div>
+                <p class="micro-note" id="scan-health-meta"></p>
+                <p class="micro-note health-warn" id="scan-health-warn" hidden></p>
+              </div>
               <div id="scan-asset-bar" class="scan-asset-bar" hidden>
                 <span id="scan-asset-text"></span>
                 <button id="scan-asset-sync" type="button" class="mini-action accent-action" hidden>一键同步</button>
@@ -202,7 +219,7 @@
             <div class="scene-tpl-section" aria-label="高频场景建卡模板">
               <div class="scene-tpl-head">
                 <span class="create-tpl-label">常用场景建卡</span>
-                <button id="scene-tpl-toggle" type="button" class="scene-tpl-toggle" aria-expanded="false">展开全部 (8) ▾</button>
+                <button id="scene-tpl-toggle" type="button" class="scene-tpl-toggle" aria-expanded="false">展开全部 (9) ▾</button>
               </div>
               <div id="scene-tpl-grid" class="scene-tpl-grid is-collapsed">
                 <button type="button" class="scene-tile" data-open-tool="music-tpl">
@@ -244,6 +261,11 @@
                   <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg></span>
                   <strong>多记录复合</strong>
                   <small>组合 NDEF + AAR</small>
+                </button>
+                <button type="button" class="scene-tile" data-open-tool="auto-task">
+                  <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg></span>
+                  <strong>组合任务</strong>
+                  <small>一碰多步自动化</small>
                 </button>
               </div>
             </div>
@@ -338,7 +360,7 @@
               <button class="tool" type="button" id="write-wipe-btn"><strong>清空贴纸内容</strong><small>清除已有 NDEF 记录，保留贴纸 UID</small></button>
             </div>
             <button type="button" class="vault-link write-more-link" id="write-more-tools">
-              <span>更多工具（克隆 / NTAG 密码 / M1 / 贴纸资产）</span>
+              <span>更多工具</span>
               <span>进阶玩法 ›</span>
             </button>
           </section>
@@ -485,6 +507,12 @@
       <div class="field-group">
         <label for="edit-uid">卡号 UID</label>
         <input id="edit-uid" placeholder="留空或输入 8/14 位十六进制" spellcheck="false" autocomplete="off" autocapitalize="characters">
+      </div>
+
+      <div class="field-group">
+        <label for="edit-group">分组标签（可选，融入搜索栏快捷筛选）</label>
+        <input id="edit-group" maxlength="12" placeholder="如：门禁、音乐、车载（留空不分组）" autocomplete="off">
+        <div id="edit-group-chips" class="edit-group-chips" hidden></div>
       </div>
 
       <details id="edit-appearance-fold" class="adv-fold edit-app-fold">
@@ -659,9 +687,9 @@
 
 <div id="settings-home"><div class="menu-card"><button type="button" class="menu-row" data-detail="0"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16l10-10 4 4-10 10H4v-4M15 5l2-2 4 4-2 2"/></svg><span>主题</span><b>›</b></button>
 <button type="button" class="menu-row" data-detail="1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 10h18M15 15h2"/></svg><span>卡包与隐私</span><b>›</b></button>
-<button type="button" class="menu-row" data-detail="4"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M12 16V3m-5 5 5-5 5 5"/></svg><span>备份与恢复</span><b>›</b></button>
-<button type="button" class="menu-row" data-detail="6"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM16 16h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z"/></svg><span>导入分享卡片</span><b>›</b></button>
 <button type="button" class="menu-row" data-detail="2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9q3 3 0 6M10 6q5 6 0 12M15 3q8 9 0 18"/></svg><span>NFC 与交互</span><b>›</b></button>
+<button type="button" class="menu-row" data-detail="6"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM16 16h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z"/></svg><span>导入分享卡片</span><b>›</b></button>
+<button type="button" class="menu-row" data-detail="4"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M12 16V3m-5 5 5-5 5 5"/></svg><span>备份与恢复</span><b>›</b></button>
 </div><p class="group-caption">专业与扩展</p><div class="menu-card"><button type="button" class="menu-row" data-detail="3"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 4.6L19 9.8l-3.6 3.5.9 5L12 16l-4.3 2.3.9-5L5 9.8l4.8-2.2z"/></svg><span>进阶玩法</span><em class="menu-hint" id="root-menu-hint"></em><b>›</b></button>
 </div>
 <p class="group-caption">关于与开源</p>
@@ -862,11 +890,8 @@
               <button type="button" id="qr-scan-camera" class="btn-primary">摄像头扫一扫</button>
               <button type="button" id="qr-pick-image" class="btn-soft">从相册选择二维码</button>
             </div>
-          </div>
-        </div>
-        <div class="settings-card qr-detail-card">
-          <div class="qr-import-box">
-            <label for="qr-share-input" class="qr-meta-note">或直接粘贴对方发来的 nfcvault:// 分享码：</label>
+            <hr class="qr-divider">
+            <label for="qr-share-input" class="qr-meta-note qr-meta-left">或直接粘贴对方发来的 nfcvault:// 分享码：</label>
             <textarea id="qr-share-input" placeholder="nfcvault://c2/... 或 nfcvault://c1/..." autocapitalize="none" spellcheck="false"></textarea>
             <button type="button" id="qr-share-import" class="btn-soft">解析并导入</button>
           </div>
@@ -969,6 +994,16 @@
             <span class="ws-icon ws-icon-danger" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg></span>
             <strong>永久只读锁定</strong>
             <small>物理不可逆防改写</small>
+          </button>
+          <button type="button" class="workshop-tile" data-open-tool="checkup">
+            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span>
+            <strong>贴纸体检 / 魔术卡</strong>
+            <small>容量、锁定位与 UID 探测</small>
+          </button>
+          <button type="button" class="workshop-tile" data-open-tool="batch-serial">
+            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/><path d="m17 16 2 2 4-4"/></svg></span>
+            <strong>批量序列化写卡</strong>
+            <small>递增编号 / 清单连续写</small>
           </button>
         </div>
       </div>
@@ -1390,6 +1425,13 @@
             <label class="field"><span>分享链接或整段分享口令</span><input id="lab-tpl-url" type="text" placeholder="直接粘贴整段分享文案或链接" spellcheck="false" autocomplete="off"></label>
           </div>
           <p class="micro-note">自动识别平台并提取《歌名》：支持网易云、QQ 音乐、Spotify、Apple Music、B 站及通用链接（自动精简跟踪参数）。</p>
+          <label class="switch-row compact-switch">
+            <div>
+              <span>自动抓取封面设为卡背（可选）</span>
+              <p class="micro-note">勾选后联网提取歌曲/视频封面并裁切存入本地，离线自动跳过</p>
+            </div>
+            <input id="lab-tpl-fetch-cover" type="checkbox">
+          </label>
           <div id="lab-tpl-preview-row" class="tpl-preview-row" hidden>
             <p class="micro-note lab-status" id="lab-tpl-preview"></p>
             <button type="button" class="mini-action" id="lab-tpl-copy-scheme" hidden>复制直达协议</button>
@@ -1621,6 +1663,34 @@
           </div>
           <div class="lab-fields">
             <label class="field"><span>补充自定义密钥（可选，每行 12 位十六进制）</span><textarea id="m1-extra-keys" rows="2" placeholder="默认已内置 FFFFFFFFFFFF / A0A1A2A3A4A5 / D3F7D3F7D3F7 等 24 组" spellcheck="false"></textarea></label>
+            <details class="adv-fold m1-dict-fold" id="m1-dict-fold">
+              <summary class="adv-fold-sum">
+                <div>
+                  <strong>自定义密钥字典管理</strong>
+                  <small class="micro-note" id="m1-dict-summary">内置 24 组 · 自定义 0 条</small>
+                </div>
+                <span class="micro-note">管理 ▾</span>
+              </summary>
+              <div class="m1-dict-body">
+                <label class="switch-row compact-switch">
+                  <div>
+                    <span>启用内置 24 组常见默认密钥</span>
+                    <p class="micro-note">关闭后仅遍历自定义密钥库以加快定向读卡</p>
+                  </div>
+                  <input id="m1-use-defaults" type="checkbox" checked>
+                </label>
+                <div class="inline-field-btn">
+                  <input id="m1-dict-add-input" type="text" maxlength="17" placeholder="新增 12 位密钥（如 A0A1A2A3A4A5）" spellcheck="false" autocomplete="off">
+                  <button type="button" class="btn-soft compact-action" id="m1-dict-add-btn">添加</button>
+                </div>
+                <div id="m1-dict-list" class="m1-dict-chips"></div>
+                <div class="lab-btn-row-3">
+                  <button type="button" class="btn-ghost compact-action" id="m1-dict-import">导入 .dic</button>
+                  <button type="button" class="btn-ghost compact-action" id="m1-dict-export">导出 .dic</button>
+                  <button type="button" class="btn-ghost compact-action" id="m1-dict-clear">清空自定义</button>
+                </div>
+              </div>
+            </details>
             <div class="inline-field-btn">
               <input id="m1-cuid-input" type="text" placeholder="CUID 新卡号（4字节如 A1:B2:C3:D4）" spellcheck="false">
               <button type="button" class="btn-soft compact-action" id="m1-cuid-btn">写入 CUID 0块</button>
@@ -1674,6 +1744,92 @@
           </div>
           <p class="micro-note lab-status" id="uid-auto-status" hidden></p>
           <div id="uid-auto-list" class="asset-list"></div>
+        </div>
+      </div>
+
+      <!-- Tool: Sticker Health Check & Magic Card Probe -->
+      <div class="tool-pane" data-tool-pane="checkup" hidden>
+        <div class="lab-card-plain">
+          <div class="lab-head">
+            <div>
+              <strong>无损贴纸体检 &amp; 魔术卡探测</strong>
+              <p class="micro-note">检测 NTAG 容量/锁定位/AUTH0 密码/计数器，以及 M1 Gen1A 后门与 0 块 BCC 校验</p>
+            </div>
+            <button type="button" class="mini-action accent-action" id="checkup-run-btn">贴卡体检</button>
+          </div>
+          <p class="micro-note lab-status" id="checkup-status" hidden></p>
+          <div id="checkup-result" class="checkup-card" hidden>
+            <div class="health-head">
+              <strong id="checkup-chip">—</strong>
+              <span id="checkup-score" class="lab-badge">良好</span>
+            </div>
+            <div class="health-bar-track" id="checkup-cap-wrap" hidden>
+              <div class="health-bar-fill" id="checkup-cap-fill"></div>
+            </div>
+            <div class="inspect-grid checkup-grid">
+              <div><span>UID</span><code id="checkup-uid">—</code></div>
+              <div><span>魔术卡探测</span><span id="checkup-magic">—</span></div>
+              <div><span>锁定状态</span><span id="checkup-lock">—</span></div>
+              <div><span>容量 / 计数</span><span id="checkup-cap-txt">—</span></div>
+              <div><span>SAK / ATQA</span><code id="checkup-rf">—</code></div>
+              <div><span>协议栈</span><span id="checkup-techs">—</span></div>
+            </div>
+            <div id="checkup-warnings" class="checkup-warnings" hidden></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tool: Batch Serialized Writer -->
+      <div class="tool-pane" data-tool-pane="batch-serial" hidden>
+        <div class="lab-card-plain">
+          <p class="micro-note">按序列号或清单连续写入多张贴纸：每成功写入一张自动切到下一条并记录 UID。</p>
+          <div class="seg-control" id="serial-mode-seg" role="tablist">
+            <button type="button" class="seg-choice is-active" data-serial-mode="pattern" aria-pressed="true">自增模板</button>
+            <button type="button" class="seg-choice" data-serial-mode="list" aria-pressed="false">多行清单</button>
+          </div>
+          <div class="seg-control" id="serial-kind-seg" role="tablist">
+            <button type="button" class="seg-choice is-active" data-serial-kind="url" aria-pressed="true">网址 / 深链</button>
+            <button type="button" class="seg-choice" data-serial-kind="text" aria-pressed="false">纯文本</button>
+          </div>
+          <div id="serial-pattern-wrap" class="lab-fields">
+            <label class="field"><span>内容模板（用 {n} 代表自增编号）</span><input id="serial-template" type="text" placeholder="如：https://example.com/tag/{n}" spellcheck="false" autocomplete="off"></label>
+            <div class="serial-num-row">
+              <label class="field"><span>起始号</span><input id="serial-start" type="number" min="0" max="999999" value="1"></label>
+              <label class="field"><span>补零位</span><input id="serial-pad" type="number" min="1" max="8" value="3"></label>
+              <label class="field"><span>总张数</span><input id="serial-count" type="number" min="1" max="200" value="10"></label>
+            </div>
+          </div>
+          <div id="serial-list-wrap" class="lab-fields" hidden>
+            <label class="field"><span>写入清单（每行一条网址或文本）</span><textarea id="serial-lines" rows="4" placeholder="https://example.com/item-1&#10;https://example.com/item-2&#10;https://example.com/item-3" spellcheck="false"></textarea></label>
+          </div>
+          <div class="lab-btn-row">
+            <button type="button" class="btn-primary" id="serial-start-btn">开始连续写入</button>
+            <button type="button" class="btn-soft" id="serial-skip-btn" hidden>跳过当前条</button>
+          </div>
+          <p class="micro-note lab-status" id="serial-status" hidden></p>
+          <div id="serial-log" class="asset-list"></div>
+        </div>
+      </div>
+
+      <!-- Tool: Multi-step Local Automation Card -->
+      <div class="tool-pane" data-tool-pane="auto-task" hidden>
+        <div class="lab-card-plain">
+          <p class="micro-note">将多步本机动作打包为一张组合任务卡（写入紧凑 nfcvault://auto/ 贴纸），一碰或点桌面微件即可按序执行。</p>
+          <div class="uri-presets" id="auto-presets">
+            <button type="button" class="uri-chip" data-auto-preset="bedtime">睡前模式</button>
+            <button type="button" class="uri-chip" data-auto-preset="car">车载模式</button>
+            <button type="button" class="uri-chip" data-auto-preset="work">静音办公</button>
+          </div>
+          <div class="lab-fields">
+            <label class="field"><span>任务名称</span><input id="auto-card-name" type="text" maxlength="32" placeholder="如：床头睡前 / 上车模式"></label>
+          </div>
+          <div id="auto-steps-list" class="multi-rec-list"></div>
+          <button type="button" class="btn-ghost compact-action" id="auto-add-step">＋ 添加一步动作</button>
+          <div class="lab-btn-row-3">
+            <button type="button" class="btn-ghost compact-action" id="auto-test-btn">试运行</button>
+            <button type="button" class="btn-soft compact-action" id="auto-save-btn">存入卡包</button>
+            <button type="button" class="btn-primary compact-action" id="auto-write-btn">去写入贴纸</button>
+          </div>
         </div>
       </div>
     </div>

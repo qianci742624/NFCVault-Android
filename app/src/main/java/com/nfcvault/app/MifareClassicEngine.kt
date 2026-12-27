@@ -43,7 +43,14 @@ object MifareClassicEngine {
         "FC00018778F7"
     )
 
-    private fun parseKeys(extraKeysText: String): List<ByteArray> {
+    val defaultKeyCount: Int
+        get() = DEFAULT_KEY_HEXES.size
+
+    private fun parseKeys(
+        extraKeysText: String,
+        savedDictKeys: List<String> = emptyList(),
+        useDefaults: Boolean = true
+    ): List<ByteArray> {
         val list = mutableListOf<ByteArray>()
         val seen = HashSet<String>()
         fun addHex(raw: String) {
@@ -52,11 +59,14 @@ object MifareClassicEngine {
                 list.add(ByteArray(6) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() })
             }
         }
-        // User-supplied custom keys first for fastest hit
-        for (line in extraKeysText.split(Regex("[\\s,;]+"))) {
+        // 1. Ad-hoc user keys first, 2. Saved custom dictionary, 3. Built-in defaults
+        for (line in extraKeysText.split(Regex("""[\s,;]+"""))) {
             if (line.isNotBlank()) addHex(line)
         }
-        for (k in DEFAULT_KEY_HEXES) addHex(k)
+        for (k in savedDictKeys) addHex(k)
+        if (useDefaults || list.isEmpty()) {
+            for (k in DEFAULT_KEY_HEXES) addHex(k)
+        }
         return list
     }
 
@@ -86,7 +96,7 @@ object MifareClassicEngine {
         return Triple(foundA.isNotEmpty() || foundB.isNotEmpty(), foundA, foundB)
     }
 
-    fun readDump(tag: Tag, extraKeysText: String = ""): JSONObject {
+    fun readDump(tag: Tag, extraKeysText: String = "", savedDictKeys: List<String> = emptyList(), useDefaults: Boolean = true): JSONObject {
         val mc = MifareClassic.get(tag)
             ?: return fail("该卡片不是 MIFARE Classic (M1) 或当前手机 NFC 芯片不支持 M1 接口")
         val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
@@ -99,7 +109,7 @@ object MifareClassicEngine {
                 atqaHex = NdefCodec.bytesToHex(nfcA.atqa, "")
             }
         } catch (_: Exception) {}
-        val keys = parseKeys(extraKeysText)
+        val keys = parseKeys(extraKeysText, savedDictKeys, useDefaults)
 
         return try {
             mc.connect()
@@ -186,7 +196,7 @@ object MifareClassicEngine {
         }
     }
 
-    fun writeCuidBlock0(tag: Tag, newUidHex: String, extraKeysText: String = ""): JSONObject {
+    fun writeCuidBlock0(tag: Tag, newUidHex: String, extraKeysText: String = "", savedDictKeys: List<String> = emptyList(), useDefaults: Boolean = true): JSONObject {
         val uidBytes = NdefCodec.parseHexUid(newUidHex)
             ?: return fail("请输入 4 字节（8 位）十六进制 UID，例如 A1:B2:C3:D4")
         if (uidBytes.size != 4) {
@@ -194,7 +204,7 @@ object MifareClassicEngine {
         }
         val mc = MifareClassic.get(tag)
             ?: return fail("目标卡不是 MIFARE Classic / CUID 卡")
-        val keys = parseKeys(extraKeysText)
+        val keys = parseKeys(extraKeysText, savedDictKeys, useDefaults)
 
         return try {
             mc.connect()
@@ -245,7 +255,7 @@ object MifareClassicEngine {
         }
     }
 
-    fun writeDump(tag: Tag, dumpBase64: String, writeBlock0: Boolean, extraKeysText: String = ""): JSONObject {
+    fun writeDump(tag: Tag, dumpBase64: String, writeBlock0: Boolean, extraKeysText: String = "", savedDictKeys: List<String> = emptyList(), useDefaults: Boolean = true): JSONObject {
         val dump = try {
             Base64.decode(dumpBase64, Base64.DEFAULT)
         } catch (_: Exception) {
@@ -256,7 +266,7 @@ object MifareClassicEngine {
         }
         val mc = MifareClassic.get(tag)
             ?: return fail("目标卡不是 MIFARE Classic 卡")
-        val keys = parseKeys(extraKeysText)
+        val keys = parseKeys(extraKeysText, savedDictKeys, useDefaults)
 
         return try {
             mc.connect()

@@ -323,15 +323,25 @@ function describeCardNdef(card) {
 
 function repairCardPayloadFromNdef(card) {
   if (!card || !card.ndefBase64 || card.kind === "uid") return false;
+  let changed = false;
+  // Clean up legacy bug where pure-AAR cards had payloadText overwritten with "android.com:pkg"
+  if (card.aarPkg && String(card.payloadText || "").trim().toLowerCase() === "android.com:pkg") {
+    card.payloadText = "";
+    changed = true;
+  }
   const uid = (card.uid || "").trim();
-  const badPayload = !card.payloadText || (uid && card.payloadText.trim() === uid);
+  const isPureAar = Boolean(card.aarPkg && !card.payloadText);
+  const badPayload = !isPureAar && (!card.payloadText || (uid && card.payloadText.trim() === uid));
   const badSummary = !card.summary || (uid && card.summary.trim() === uid);
   const missingWifiPass = card.kind === "wifi" && !card.wifiPass;
-  if (!badPayload && !badSummary && !missingWifiPass) return false;
+  if (!badPayload && !badSummary && !missingWifiPass) return changed;
   const info = describeCardNdef(card);
-  if (!info) return false;
-  let changed = false;
-  if (badPayload && info.payloadText) { card.payloadText = info.payloadText; changed = true; }
+  if (!info) return changed;
+  const infoPayload = String(info.payloadText || "").trim();
+  if (badPayload && infoPayload && infoPayload.toLowerCase() !== "android.com:pkg") {
+    card.payloadText = infoPayload;
+    changed = true;
+  }
   if (badSummary && info.summary) { card.summary = info.summary; changed = true; }
   if (missingWifiPass && info.wifiPass) { card.wifiPass = info.wifiPass; changed = true; }
   return changed;
@@ -597,8 +607,6 @@ function applyTheme(mode, persist = true) {
   if (persist) {
     try { localStorage.setItem(THEME_KEY, valid); } catch (err) { logError("app", err); }
   }
-  const isDark = rootEl.dataset.effective === "dark";
-  try { bridge?.onThemeChanged?.(valid, isDark); } catch (err) { logError("app", err); }
 }
 
 let initTheme = "auto";
@@ -667,8 +675,12 @@ function getDisplayCards() {
     if (f === "pinned" && !c.pinned) return false;
     if (f === "ndef" && !c.ndefBase64) return false;
     if (f === "uid" && !c.uid) return false;
+    if (f.startsWith("group:")) {
+      const targetGrp = f.slice(6);
+      if (String(c.group || "").trim() !== targetGrp) return false;
+    }
     if (q) {
-      const hay = `${c.name || ""} ${c.summary || ""} ${c.payloadText || ""} ${c.uid || ""}`.toLowerCase();
+      const hay = `${c.name || ""} ${c.group || ""} ${c.summary || ""} ${c.payloadText || ""} ${c.uid || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1144,6 +1156,7 @@ function kindLabel(kind) {
     case "bluetooth": return "蓝牙";
     case "vcard": return "名片";
     case "multi": return "复合";
+    case "auto": return "任务";
     case "raw": return "NDEF";
     default: return "UID";
   }
@@ -1856,6 +1869,8 @@ function renderWallet() {
   const stack = el("wallet-stack");
   stack.replaceChildren();
 
+  renderWalletFilterChips();
+  syncWalletSearchUi();
   const displayCards = getDisplayCards();
   displayCards.forEach((card, idx) => {
     const isHce = card.id === hwState.activeHceId;
@@ -3228,6 +3243,24 @@ function openEditSheet(cardId) {
   el("edit-kind-badge").textContent = (model.mode === "url" && !model.url && model.aarPkg) ? "APP" : kindLabel(model.mode);
   el("edit-name").value = card.name || "";
   el("edit-uid").value = card.uid || "";
+  if (el("edit-group")) el("edit-group").value = card.group || "";
+  const grpChips = el("edit-group-chips");
+  if (grpChips) {
+    grpChips.replaceChildren();
+    const existingGroups = getDistinctCardGroups();
+    grpChips.hidden = existingGroups.length === 0;
+    for (const g of existingGroups) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "uri-chip" + (card.group === g ? " is-active" : "");
+      b.textContent = `#${g}`;
+      b.addEventListener("click", () => {
+        if (el("edit-group")) el("edit-group").value = g;
+        for (const x of grpChips.querySelectorAll("button")) x.classList.toggle("is-active", x === b);
+      });
+      grpChips.append(b);
+    }
+  }
   setEditSwatch(card.theme || "copper");
   setEditPattern(card.pattern || "none");
   el("edit-pattern-text").value = card.patternText || "";
@@ -3464,6 +3497,7 @@ el("edit-form").addEventListener("submit", (e) => {
       target.kind = newKind;
       target.name = newName;
       target.uid = uidRes.uid;
+      target.group = (el("edit-group")?.value || "").trim().slice(0, 12);
       target.theme = editSwatch;
       target.pattern = editPattern;
       target.patternText = patternTextVal;
@@ -3497,6 +3531,15 @@ el("edit-form").addEventListener("submit", (e) => {
 
 function triggerCardLocal(card) {
   if (!card) return;
+  if (card.kind === "auto" && Array.isArray(card.autoSteps) && card.autoSteps.length > 0) {
+    if (typeof bridge?.runAutomationStepsAsync === "function") {
+      recordCardUsage(card.id);
+      bridge.runAutomationStepsAsync(JSON.stringify(card.autoSteps), card.name || "组合任务");
+      return;
+    }
+    showToast("当前环境不支持本机组合任务", true);
+    return;
+  }
   try {
     const rawRes = bridge?.triggerLocalCard?.(
       card.ndefBase64 || "",
@@ -3950,6 +3993,7 @@ window.__vaultEvents = {
   },
 
   onTagWritten(res) {
+    if (typeof proToolsCtrl?.handleBatchSerialTagWritten === "function" && proToolsCtrl.handleBatchSerialTagWritten(res)) return;
     if (typeof handleLabTagWritten === "function" && handleLabTagWritten(res)) return;
 
     const resolvedCb = writeSessionCtrl.resolveCallback(res);
@@ -4384,6 +4428,38 @@ function applyScannedInfoToForm(info, fromHistory = false) {
     const joined = parts.join(" · ");
     diagEl.textContent = joined;
     diagEl.hidden = !joined;
+  }
+  const hb = el("scan-health-box");
+  if (hb) {
+    const h = info?.health;
+    if (h && typeof h === "object") {
+      hb.hidden = false;
+      if (el("scan-health-chip")) el("scan-health-chip").textContent = h.chipFamily || info.chipModel || "NFC 标签";
+      if (el("scan-health-score")) {
+        const sc = h.score || "良好";
+        el("scan-health-score").textContent = sc;
+        el("scan-health-score").classList.toggle("is-warn", sc !== "良好");
+      }
+      const maxC = Number(h.capacityMax ?? info.maxSize) || 0;
+      const pct = Number(h.capacityPct) || 0;
+      if (el("scan-health-cap-wrap")) el("scan-health-cap-wrap").hidden = maxC <= 0;
+      if (el("scan-health-cap-fill")) {
+        el("scan-health-cap-fill").style.width = `${pct}%`;
+        el("scan-health-cap-fill").classList.toggle("is-warn", pct >= 75 && pct < 92);
+        el("scan-health-cap-fill").classList.toggle("is-danger", pct >= 92);
+      }
+      if (el("scan-health-meta")) {
+        el("scan-health-meta").textContent = [h.magicType, h.lockStatus, maxC > 0 ? `已用 ${h.capacityUsed || 0}/${maxC} B (${pct}%)` : "", typeof h.counter === "number" && h.counter >= 0 ? `计数 ${h.counter}` : ""].filter(Boolean).join(" · ");
+      }
+      const hw = el("scan-health-warn");
+      const warns = Array.isArray(h.warnings) ? h.warnings : [];
+      if (hw) {
+        hw.hidden = warns.length === 0;
+        hw.textContent = warns.join("；");
+      }
+    } else {
+      hb.hidden = true;
+    }
   }
 
   el("input-uid").value = info.uid || "";
@@ -4923,6 +4999,44 @@ proToolsCtrl = createProToolsController({
   syncPageScrollLock,
 });
 
+function getDistinctCardGroups() {
+  const seen = new Set();
+  const out = [];
+  for (const c of cards) {
+    const g = String(c?.group || "").trim();
+    if (g && !seen.has(g)) {
+      seen.add(g);
+      out.push(g);
+    }
+  }
+  return out;
+}
+
+function renderWalletFilterChips() {
+  const container = el("wallet-filter-chips");
+  if (!container) return;
+  const groups = getDistinctCardGroups();
+  for (const old of container.querySelectorAll("button[data-wfilter^='group:']")) {
+    old.remove();
+  }
+  if (walletFilterMode.startsWith("group:") && !groups.includes(walletFilterMode.slice(6))) {
+    walletFilterMode = "all";
+  }
+  for (const g of groups) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "uri-chip";
+    chip.dataset.wfilter = `group:${g}`;
+    chip.textContent = `#${g}`;
+    container.append(chip);
+  }
+  for (const b of container.querySelectorAll("button[data-wfilter]")) {
+    const on = b.dataset.wfilter === walletFilterMode;
+    b.classList.toggle("is-active", on);
+    b.setAttribute("aria-pressed", String(on));
+  }
+}
+
 function syncWalletSearchUi() {
   const bar = el("wallet-filter-bar");
   const btn = el("wallet-search-toggle");
@@ -4937,7 +5051,32 @@ function syncWalletSearchUi() {
     btn.classList.toggle("has-filter", hasFilter);
     btn.classList.remove("is-active");
   }
+  const pill = el("wallet-active-filter");
+  const pillTxt = el("wallet-active-filter-text");
+  if (pill && pillTxt) {
+    const showPill = hasFilter && !walletSearchOpen;
+    pill.hidden = !showPill;
+    if (showPill) {
+      const parts = [];
+      if (walletFilterMode.startsWith("group:")) parts.push(`分组 #${walletFilterMode.slice(6)}`);
+      else if (walletFilterMode === "pinned") parts.push("置顶");
+      else if (walletFilterMode === "ndef") parts.push("贴纸");
+      else if (walletFilterMode === "uid") parts.push("门禁/UID");
+      if (walletSearchQuery.trim()) parts.push(`关键词「${walletSearchQuery.trim()}」`);
+      pillTxt.textContent = `当前筛选：${parts.join(" · ")}`;
+    }
+  }
 }
+
+el("wallet-active-filter-clear")?.addEventListener("click", () => {
+  walletSearchQuery = "";
+  walletFilterMode = "all";
+  if (el("wallet-search")) el("wallet-search").value = "";
+  if (el("wallet-search-clear")) el("wallet-search-clear").hidden = true;
+  renderWalletFilterChips();
+  syncWalletSearchUi();
+  renderWallet();
+});
 
 el("wallet-search-toggle")?.addEventListener("click", (e) => {
   walletSearchOpen = !walletSearchOpen;
@@ -5165,9 +5304,6 @@ function checkFirstLaunchDisclaimer() {
   });
 
   el("disclaimer-close")?.addEventListener("click", closeDisclaimerModal);
-el("disclaimer-backdrop")?.addEventListener("click", () => {
-  if (!disclaimerMandatory) closeDisclaimerModal();
-});
   el("disclaimer-backdrop")?.addEventListener("click", () => {
     if (!disclaimerMandatory) closeDisclaimerModal();
   });
@@ -5190,5 +5326,8 @@ requestAnimationFrame(() =>
     } catch (err) {
       logError("onAppReady", err);
     }
+    requestAnimationFrame(() => {
+      rootEl.classList.remove("is-booting");
+    });
   })
 );

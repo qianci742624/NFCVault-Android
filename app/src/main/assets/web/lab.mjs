@@ -234,6 +234,7 @@ export function createLabController(ctx) {
     if (key === "music-tpl") {
       if (el("lab-tpl-name")) el("lab-tpl-name").value = "";
       if (el("lab-tpl-url")) el("lab-tpl-url").value = "";
+      if (el("lab-tpl-fetch-cover")) el("lab-tpl-fetch-cover").checked = false;
       lastMusicDirectScheme = "";
       if (el("lab-tpl-preview-row")) el("lab-tpl-preview-row").hidden = true;
       if (el("lab-tpl-copy-scheme")) el("lab-tpl-copy-scheme").hidden = true;
@@ -646,6 +647,50 @@ export function createLabController(ctx) {
     showToast("已复制直达播放协议（可用于 iOS 快捷指令 NFC 自动化）", false);
   });
 
+  let pendingCoverCardId = "";
+  let pendingCoverUrl = "";
+
+  function maybeFetchMusicCover(card) {
+    const want = Boolean(el("lab-tpl-fetch-cover")?.checked);
+    const url = card?.payloadText || card?.summary || "";
+    if (!want || !url || typeof bridge?.fetchCoverImageAsync !== "function") return;
+    pendingCoverCardId = card.id;
+    pendingCoverUrl = url;
+    try {
+      bridge.fetchCoverImageAsync(url);
+      showToast("正在后台抓取音乐封面…", false);
+    } catch (err) {
+      pendingCoverCardId = "";
+      logError("lab.fetchCover", err);
+    }
+  }
+
+  registerVaultEvents({
+    onCoverFetched(res) {
+      const targetId = pendingCoverCardId;
+      pendingCoverCardId = "";
+      pendingCoverUrl = "";
+      if (!targetId) return;
+      if (res?.ok && res?.fileName) {
+        const ok = commitCards((draft) => {
+          const c = draft.find((x) => x.id === targetId);
+          if (c) {
+            c.bgImage = res.fileName;
+            c.bgStyle = { opacity: 100, scale: 100, scrim: 35, blur: 0, posX: 50, posY: 50 };
+          }
+          return draft;
+        }, { silent: true });
+        if (ok) {
+          renderWallet();
+          renderWriteSources();
+          showToast("已自动应用专辑/视频封面为卡背", false);
+        }
+      } else if (res?.error) {
+        showToast(`未获取到封面（${res.error}），已保持纯色卡面`, false);
+      }
+    },
+  });
+
   el("lab-tpl-save")?.addEventListener("click", () => {
     const card = buildLabTemplateCard();
     if (!card) return;
@@ -656,6 +701,7 @@ export function createLabController(ctx) {
     if (!saved) return;
     renderWallet();
     renderWriteSources();
+    maybeFetchMusicCover(card);
     if (!shouldRememberTemplateDraft?.()) clearTemplateForm("music-tpl");
     closeToolSheet?.();
     showToast(`已将「${card.name}」存入卡包`, false);
@@ -670,6 +716,7 @@ export function createLabController(ctx) {
     });
     if (!saved) return;
     renderWallet();
+    maybeFetchMusicCover(card);
     if (!shouldRememberTemplateDraft?.()) clearTemplateForm("music-tpl");
     closeToolSheet?.();
     openDetail(null);

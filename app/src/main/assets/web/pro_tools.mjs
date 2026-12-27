@@ -24,6 +24,9 @@ const TOOL_TITLES = {
   assets: "已写贴纸资产",
   m1: "M1 & CUID 写卡",
   "uid-auto": "废卡 UID 自动化",
+  checkup: "贴纸体检 & 魔术卡探测",
+  "batch-serial": "批量序列化写卡",
+  "auto-task": "组合自动化任务",
 };
 
 const CLEARABLE_TOOLS = new Set([
@@ -38,6 +41,8 @@ const CLEARABLE_TOOLS = new Set([
   "ntag-pwd",
   "m1",
   "uid-auto",
+  "batch-serial",
+  "auto-task",
 ]);
 
 const APP_LAUNCH_PRESETS = {
@@ -145,6 +150,7 @@ export function createProToolsController(ctx) {
   }
 
   function stopProTools(silent = false) {
+    if (serialActive) stopBatchSerial(true);
     const prev = activeProTool;
     activeProTool = "";
     if (prev) {
@@ -186,6 +192,7 @@ export function createProToolsController(ctx) {
       ["m1-write-dump-btn", "m1_write_dump", "回写整卡", "取消写入"],
       ["transit-read-btn", "transit_read", "贴卡查询", "取消查询"],
       ["apdu-run-btn", "raw_apdu", "贴卡执行脚本", "取消执行"],
+      ["checkup-run-btn", "tag_checkup", "贴卡体检", "取消体检"],
       ["uid-auto-listen-btn", "uid_auto", "开启 UID 自动化监听", "停止 UID 监听"],
     ];
     for (const [id, mode, idleText, activeText] of map) {
@@ -295,6 +302,20 @@ export function createProToolsController(ctx) {
       setStatus("m1-status", "");
       return;
     }
+    if (toolKey === "batch-serial") {
+      stopBatchSerial(true);
+      if (el("serial-template")) el("serial-template").value = "";
+      if (el("serial-lines")) el("serial-lines").value = "";
+      if (el("serial-log")) el("serial-log").replaceChildren();
+      setStatus("serial-status", "");
+      return;
+    }
+    if (toolKey === "auto-task") {
+      if (el("auto-card-name")) el("auto-card-name").value = "";
+      autoSteps = [{ type: "volume_media", value1: "50", value2: "" }];
+      renderAutoSteps();
+      return;
+    }
     if (toolKey === "uid-auto") {
       if (el("uid-auto-uid")) el("uid-auto-uid").value = "";
       if (el("uid-auto-label")) el("uid-auto-label").value = "";
@@ -335,7 +356,7 @@ export function createProToolsController(ctx) {
     if (!grid || !btn) return;
     grid.classList.toggle("is-collapsed", !expanded);
     btn.setAttribute("aria-expanded", String(expanded));
-    btn.textContent = expanded ? "收起 ▴" : "展开全部 (8) ▾";
+    btn.textContent = expanded ? "收起 ▴" : "展开全部 (9) ▾";
     if (persist) {
       try { localStorage.setItem(SCENE_EXPANDED_KEY, expanded ? "1" : "0"); } catch {}
     }
@@ -1628,11 +1649,30 @@ export function createProToolsController(ctx) {
       } else if (tool === "raw_apdu") {
         setStatus("apdu-status", msg, ok ? "ok" : "error");
         if (ok) renderRawApduResult(res);
+      } else if (tool === "tag_checkup") {
+        setStatus("checkup-status", msg, ok ? "ok" : "error");
+        if (ok) renderCheckupResult(res);
       }
       if (!ok) showToast(msg, true);
     },
 
     onUidAutoTag(info) { handleUidAutoTag(info); },
+    onM1KeyDictFile(res) {
+      if (!res) return;
+      if (!res.ok) {
+        showToast(res.message || "密钥字典操作失败", true);
+        return;
+      }
+      if (Array.isArray(res.keys)) {
+        m1DictKeys = res.keys;
+        renderM1Dict();
+      }
+      showToast(res.message || "密钥字典已更新", false);
+    },
+    onAutomationResult(res) {
+      if (!res) return;
+      showToast(res.message || (res.ok ? "组合任务已执行" : "组合任务执行受限"), !res.ok);
+    },
 
     onMfdFile(res) {
       if (!res || res.cancel) return;
@@ -1663,9 +1703,454 @@ export function createProToolsController(ctx) {
   renderStickerAssets();
   renderUidAutoRules();
 
+
+  // =========================================================================
+  // v3.1.0 A. Sticker Health Checkup & Magic Card Probe
+  // =========================================================================
+  function renderCheckupResult(res) {
+    const box = el("checkup-result");
+    if (!box) return;
+    const h = res?.health || {};
+    box.hidden = false;
+    if (el("checkup-chip")) el("checkup-chip").textContent = h.chipFamily || res.chipModel || "NFC 标签";
+    if (el("checkup-score")) {
+      const sc = h.score || "良好";
+      el("checkup-score").textContent = sc;
+      el("checkup-score").classList.toggle("is-warn", sc !== "良好");
+    }
+    const maxCap = Number(h.capacityMax ?? res.maxSize) || 0;
+    const usedCap = Number(h.capacityUsed ?? res.ndefSize) || 0;
+    const pct = Number(h.capacityPct) || (maxCap > 0 ? Math.min(100, Math.round((usedCap * 100) / maxCap)) : 0);
+    if (el("checkup-cap-wrap")) el("checkup-cap-wrap").hidden = maxCap <= 0;
+    if (el("checkup-cap-fill")) {
+      el("checkup-cap-fill").style.width = `${pct}%`;
+      el("checkup-cap-fill").classList.toggle("is-warn", pct >= 75 && pct < 92);
+      el("checkup-cap-fill").classList.toggle("is-danger", pct >= 92);
+    }
+    if (el("checkup-uid")) el("checkup-uid").textContent = res.uid || "—";
+    if (el("checkup-magic")) el("checkup-magic").textContent = h.magicType || "—";
+    if (el("checkup-lock")) el("checkup-lock").textContent = h.lockStatus || (res.writable ? "可写" : "只读");
+    const capParts = [];
+    if (maxCap > 0) capParts.push(`${usedCap} / ${maxCap} B (${pct}%)`);
+    if (typeof h.counter === "number" && h.counter >= 0) capParts.push(`计数 ${h.counter}`);
+    if (el("checkup-cap-txt")) el("checkup-cap-txt").textContent = capParts.join(" · ") || "—";
+    if (el("checkup-rf")) el("checkup-rf").textContent = [res.sak ? `SAK ${res.sak}` : "", res.atqa ? `ATQA ${res.atqa}` : ""].filter(Boolean).join(" · ") || "—";
+    if (el("checkup-techs")) el("checkup-techs").textContent = res.techs || "—";
+    const warnEl = el("checkup-warnings");
+    const warns = Array.isArray(h.warnings) ? h.warnings : [];
+    if (warnEl) {
+      warnEl.hidden = warns.length === 0;
+      warnEl.textContent = warns.length ? `注意事项：${warns.join("；")}` : "";
+    }
+  }
+
+  el("checkup-run-btn")?.addEventListener("click", () => {
+    armProTool("tag_checkup", {}, "checkup-status", "请将实体贴纸或门禁卡贴近手机背面，执行无损体检与魔术卡探测…");
+  });
+
+  // =========================================================================
+  // v3.1.0 B. Batch Serialized NFC Writer
+  // =========================================================================
+  let serialMode = "pattern"; // pattern | list
+  let serialKind = "url";     // url | text
+  let serialActive = false;
+  let serialQueue = [];
+  let serialIndex = 0;
+
+  function buildSerialQueue() {
+    if (serialMode === "list") {
+      return (el("serial-lines")?.value || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 200);
+    }
+    const tpl = (el("serial-template")?.value || "").trim();
+    if (!tpl) return [];
+    const start = Math.max(0, parseInt(el("serial-start")?.value || "1", 10) || 0);
+    const pad = Math.min(8, Math.max(1, parseInt(el("serial-pad")?.value || "3", 10) || 1));
+    const count = Math.min(200, Math.max(1, parseInt(el("serial-count")?.value || "10", 10) || 1));
+    const items = [];
+    for (let i = 0; i < count; i++) {
+      const num = String(start + i).padStart(pad, "0");
+      items.push(tpl.includes("{n}") ? tpl.replaceAll("{n}", num) : `${tpl}${num}`);
+    }
+    return items;
+  }
+
+  function syncSerialUi() {
+    const startBtn = el("serial-start-btn");
+    const skipBtn = el("serial-skip-btn");
+    if (startBtn) startBtn.textContent = serialActive ? "停止连续写入" : "开始连续写入";
+    if (skipBtn) skipBtn.hidden = !serialActive;
+  }
+
+  function stopBatchSerial(silent = false) {
+    if (!serialActive) return;
+    serialActive = false;
+    try { bridge?.stopWriteMode?.(); } catch {}
+    syncSerialUi();
+    if (!silent) setStatus("serial-status", `已停止批量写入（已完成 ${serialIndex} / ${serialQueue.length} 张）`);
+  }
+
+  function armCurrentSerialItem() {
+    if (!serialActive) return;
+    if (serialIndex >= serialQueue.length) {
+      serialActive = false;
+      try { bridge?.stopWriteMode?.(); } catch {}
+      syncSerialUi();
+      setStatus("serial-status", `全部 ${serialQueue.length} 张序列化贴纸写入完成！`, "ok");
+      showToast(`批量序列化写入完成（共 ${serialQueue.length} 张）`, false);
+      return;
+    }
+    const val = serialQueue[serialIndex];
+    const b64 = bridge?.encodeNdef?.(serialKind, val, "") || "";
+    if (!b64) {
+      setStatus("serial-status", `第 ${serialIndex + 1} 条编码失败（${val}），请修正或点击跳过`, "error");
+      return;
+    }
+    const started = typeof bridge?.startWriteModeWithGuard === "function"
+      ? bridge.startWriteModeWithGuard(b64, "write", `serial_${serialIndex + 1}_${Date.now()}`, "")
+      : bridge?.startWriteMode?.(b64, "write");
+    if (!started) {
+      serialActive = false;
+      syncSerialUi();
+      setStatus("serial-status", "无法开启写入模式，请检查系统 NFC 是否开启", "error");
+      return;
+    }
+    setStatus("serial-status", `待写入 [${serialIndex + 1}/${serialQueue.length}]：${val}（贴近下一张贴纸）`);
+    syncSerialUi();
+  }
+
+  function handleBatchSerialTagWritten(res) {
+    if (!serialActive) return false;
+    const val = serialQueue[serialIndex] || "";
+    if (res?.ok) {
+      const logEl = el("serial-log");
+      if (logEl) {
+        const row = document.createElement("div");
+        row.className = "asset-row";
+        row.innerHTML = `<div class="asset-meta"><strong>#${serialIndex + 1} · ${val.replace(/</g, "&lt;")}</strong><span class="micro-note">UID ${res.uid || "—"} · 已验证</span></div><span class="lab-badge">成功</span>`;
+        logEl.prepend(row);
+      }
+      serialIndex += 1;
+      setTimeout(() => armCurrentSerialItem(), 260);
+    } else {
+      setStatus("serial-status", `第 ${serialIndex + 1} 张写入失败（${res?.message || "请重试"}），重新贴卡可继续`, "error");
+      setTimeout(() => armCurrentSerialItem(), 450);
+    }
+    return true;
+  }
+
+  el("serial-mode-seg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-serial-mode]");
+    if (!btn || serialActive) return;
+    serialMode = btn.dataset.serialMode;
+    for (const b of el("serial-mode-seg").querySelectorAll("button[data-serial-mode]")) {
+      const on = b.dataset.serialMode === serialMode;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+    if (el("serial-pattern-wrap")) el("serial-pattern-wrap").hidden = serialMode !== "pattern";
+    if (el("serial-list-wrap")) el("serial-list-wrap").hidden = serialMode !== "list";
+    emitHaptic?.(false);
+  });
+
+  el("serial-kind-seg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-serial-kind]");
+    if (!btn || serialActive) return;
+    serialKind = btn.dataset.serialKind;
+    for (const b of el("serial-kind-seg").querySelectorAll("button[data-serial-kind]")) {
+      const on = b.dataset.serialKind === serialKind;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+    emitHaptic?.(false);
+  });
+
+  el("serial-start-btn")?.addEventListener("click", () => {
+    if (serialActive) return stopBatchSerial(false);
+    if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+    const q = buildSerialQueue();
+    if (!q.length) return showToast("请先填写自增模板或多行写入清单", true);
+    serialQueue = q;
+    serialIndex = 0;
+    serialActive = true;
+    if (el("serial-log")) el("serial-log").replaceChildren();
+    armCurrentSerialItem();
+  });
+
+  el("serial-skip-btn")?.addEventListener("click", () => {
+    if (!serialActive) return;
+    serialIndex += 1;
+    armCurrentSerialItem();
+  });
+
+  // =========================================================================
+  // v3.1.0 C. M1 Custom Key Dictionary Manager
+  // =========================================================================
+  let m1DictKeys = [];
+  let m1UseDefaults = true;
+  let m1DefaultCount = 24;
+
+  function loadM1Dict() {
+    try {
+      const raw = bridge?.getM1KeyDictJson?.();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        m1UseDefaults = parsed.useDefaults !== false;
+        m1DefaultCount = Number(parsed.defaultCount) || 24;
+        m1DictKeys = Array.isArray(parsed.customKeys) ? parsed.customKeys : [];
+      }
+    } catch (err) {
+      logError("pro.loadM1Dict", err);
+    }
+    renderM1Dict();
+  }
+
+  function persistM1Dict() {
+    try {
+      bridge?.saveM1KeyDict?.(JSON.stringify(m1DictKeys), Boolean(m1UseDefaults));
+    } catch (err) {
+      logError("pro.saveM1Dict", err);
+    }
+    renderM1Dict();
+  }
+
+  function renderM1Dict() {
+    if (el("m1-use-defaults")) el("m1-use-defaults").checked = m1UseDefaults;
+    if (el("m1-dict-summary")) {
+      el("m1-dict-summary").textContent = `${m1UseDefaults ? `内置 ${m1DefaultCount} 组` : "仅自定义"} · 自定义 ${m1DictKeys.length} 条`;
+    }
+    const list = el("m1-dict-list");
+    if (!list) return;
+    list.replaceChildren();
+    if (!m1DictKeys.length) {
+      const span = document.createElement("span");
+      span.className = "micro-note";
+      span.textContent = "暂无已保存的自定义密钥，可手动添加或导入 .dic 文件";
+      list.append(span);
+      return;
+    }
+    for (const key of m1DictKeys) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "m1-key-chip";
+      chip.title = "点击删除该密钥";
+      chip.innerHTML = `<span>${key}</span><b>×</b>`;
+      chip.addEventListener("click", () => {
+        m1DictKeys = m1DictKeys.filter((k) => k !== key);
+        persistM1Dict();
+      });
+      list.append(chip);
+    }
+  }
+
+  el("m1-use-defaults")?.addEventListener("change", (e) => {
+    m1UseDefaults = Boolean(e.target.checked);
+    persistM1Dict();
+  });
+
+  el("m1-dict-add-btn")?.addEventListener("click", () => {
+    const inp = el("m1-dict-add-input");
+    const clean = (inp?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+    if (clean.length !== 12) return showToast("请输入 12 位十六进制 M1 密钥（6 字节）", true);
+    if (!m1DictKeys.includes(clean)) {
+      m1DictKeys = [clean, ...m1DictKeys];
+      persistM1Dict();
+      showToast(`已保存密钥 ${clean}`, false);
+    } else {
+      showToast("该密钥已在自定义字典中", false);
+    }
+    if (inp) inp.value = "";
+  });
+
+  el("m1-dict-import")?.addEventListener("click", () => bridge?.importM1KeyDictFile?.());
+  el("m1-dict-export")?.addEventListener("click", () => {
+    if (!m1DictKeys.length) return showToast("当前没有可导出的自定义密钥", true);
+    bridge?.exportM1KeyDictFile?.();
+  });
+  el("m1-dict-clear")?.addEventListener("click", () => {
+    if (!m1DictKeys.length) return;
+    m1DictKeys = [];
+    persistM1Dict();
+    showToast("已清空自定义密钥字典", false);
+  });
+  loadM1Dict();
+
+  // =========================================================================
+  // v3.1.0 D. Multi-Step Local Automation Card Builder
+  // =========================================================================
+  const AUTO_STEP_TYPES = [
+    { value: "volume_media", label: "媒体音量 (%)", ph: "0 - 100，如 30" },
+    { value: "ringer_mode", label: "铃声模式", ph: "normal / vibrate / silent" },
+    { value: "open_app", label: "启动应用 (包名)", ph: "如 com.netease.cloudmusic" },
+    { value: "open_url", label: "打开链接 / 深链", ph: "https:// 或应用 Scheme" },
+    { value: "copy_text", label: "复制文本", ph: "要复制到剪贴板的文本" },
+    { value: "toast", label: "弹出提示", ph: "提示文案，如：已开启睡前模式" },
+    { value: "delay", label: "延时等待 (秒)", ph: "0.2 - 10，如 1.5" },
+    { value: "broadcast", label: "发送广播 Action", ph: "Tasker/MacroDroid 广播 Action" },
+  ];
+  const AUTO_PRESETS = {
+    bedtime: {
+      name: "睡前模式",
+      steps: [
+        { type: "volume_media", value1: "15", value2: "" },
+        { type: "ringer_mode", value1: "vibrate", value2: "" },
+        { type: "toast", value1: "已切换睡前震动与低音量", value2: "" },
+      ],
+    },
+    car: {
+      name: "车载模式",
+      steps: [
+        { type: "volume_media", value1: "80", value2: "" },
+        { type: "ringer_mode", value1: "normal", value2: "" },
+        { type: "open_app", value1: "com.autonavi.minimap", value2: "" },
+      ],
+    },
+    work: {
+      name: "静音办公",
+      steps: [
+        { type: "ringer_mode", value1: "vibrate", value2: "" },
+        { type: "volume_media", value1: "0", value2: "" },
+        { type: "toast", value1: "已开启办公静音", value2: "" },
+      ],
+    },
+  };
+  let autoSteps = [{ type: "volume_media", value1: "50", value2: "" }];
+
+  function renderAutoSteps() {
+    const list = el("auto-steps-list");
+    if (!list) return;
+    list.replaceChildren();
+    autoSteps.forEach((step, idx) => {
+      const card = document.createElement("div");
+      card.className = "multi-rec-item";
+
+      const head = document.createElement("div");
+      head.className = "multi-rec-head";
+      const sel = document.createElement("select");
+      for (const opt of AUTO_STEP_TYPES) {
+        const o = document.createElement("option");
+        o.value = opt.value;
+        o.textContent = `步骤 ${idx + 1} · ${opt.label}`;
+        if (opt.value === step.type) o.selected = true;
+        sel.append(o);
+      }
+      sel.addEventListener("change", () => {
+        step.type = sel.value;
+        if (step.type === "ringer_mode" && !["normal", "vibrate", "silent"].includes(step.value1)) {
+          step.value1 = "vibrate";
+        }
+        renderAutoSteps();
+      });
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "mini-action";
+      del.textContent = "删除";
+      del.disabled = autoSteps.length <= 1;
+      del.addEventListener("click", () => {
+        autoSteps.splice(idx, 1);
+        renderAutoSteps();
+      });
+      head.append(sel, del);
+
+      const meta = AUTO_STEP_TYPES.find((t) => t.value === step.type) || AUTO_STEP_TYPES[0];
+      let valControl;
+      if (step.type === "ringer_mode") {
+        valControl = document.createElement("select");
+        for (const [v, l] of [["normal", "正常响铃"], ["vibrate", "震动模式"], ["silent", "完全静音（需勿扰权限）"]]) {
+          const o = document.createElement("option");
+          o.value = v;
+          o.textContent = l;
+          if ((step.value1 || "vibrate") === v) o.selected = true;
+          valControl.append(o);
+        }
+        step.value1 = valControl.value;
+        valControl.addEventListener("change", () => { step.value1 = valControl.value; });
+      } else {
+        valControl = document.createElement("input");
+        valControl.type = step.type === "volume_media" || step.type === "delay" ? "number" : "text";
+        valControl.placeholder = meta.ph;
+        valControl.value = step.value1 || "";
+        valControl.addEventListener("input", () => { step.value1 = valControl.value; });
+      }
+
+      card.append(head, valControl);
+      list.append(card);
+    });
+  }
+
+  el("auto-presets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-auto-preset]");
+    if (!btn) return;
+    const p = AUTO_PRESETS[btn.dataset.autoPreset];
+    if (!p) return;
+    if (el("auto-card-name")) el("auto-card-name").value = p.name;
+    autoSteps = p.steps.map((s) => ({ ...s }));
+    renderAutoSteps();
+    emitHaptic?.(false);
+  });
+
+  el("auto-add-step")?.addEventListener("click", () => {
+    if (autoSteps.length >= 10) return showToast("单张任务卡最多添加 10 步动作", true);
+    autoSteps.push({ type: "toast", value1: "", value2: "" });
+    renderAutoSteps();
+  });
+
+  function collectValidAutoSteps() {
+    return autoSteps
+      .map((s) => ({ type: s.type, value1: String(s.value1 || "").trim(), value2: String(s.value2 || "").trim() }))
+      .filter((s) => s.value1.length > 0);
+  }
+
+  el("auto-test-btn")?.addEventListener("click", () => {
+    const valid = collectValidAutoSteps();
+    if (!valid.length) return showToast("请至少填写一步有效动作", true);
+    const title = (el("auto-card-name")?.value || "").trim() || "组合任务测试";
+    bridge?.runAutomationStepsAsync?.(JSON.stringify(valid), title);
+  });
+
+  function buildAutoTaskCard() {
+    const valid = collectValidAutoSteps();
+    if (!valid.length) {
+      showToast("请至少填写一步有效动作", true);
+      return null;
+    }
+    const name = (el("auto-card-name")?.value || "").trim() || `组合任务 (${valid.length}步)`;
+    const id = "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const triggerUri = `nfcvault://auto/${id}`;
+    const b64 = bridge?.encodeNdef?.("url", triggerUri, "") || "";
+    if (!b64) {
+      showToast("组合任务 NDEF 编码失败", true);
+      return null;
+    }
+    const stepLabels = valid.map((s) => {
+      const m = AUTO_STEP_TYPES.find((t) => t.value === s.type);
+      return m ? m.label.split(" ")[0] : s.type;
+    });
+    const shell = makeCardShell({
+      name,
+      kind: "auto",
+      summary: `${valid.length} 步自动化 · ${stepLabels.slice(0, 3).join(" → ")}`,
+      payloadText: triggerUri,
+      ndefBase64: b64,
+      theme: "obsidian",
+    });
+    shell.id = id;
+    shell.autoSteps = valid;
+    return shell;
+  }
+
+  el("auto-save-btn")?.addEventListener("click", () => saveGeneratedCard(buildAutoTaskCard(), false, "auto-task"));
+  el("auto-write-btn")?.addEventListener("click", () => saveGeneratedCard(buildAutoTaskCard(), true, "auto-task"));
+  renderAutoSteps();
+
   return {
     stopProTools,
     openToolSheet,
+    handleBatchSerialTagWritten,
+    stopBatchSerial,
     openMultiEditorForCard,
     closeToolSheet,
     isToolSheetOpen: () => toolSheetOpen,

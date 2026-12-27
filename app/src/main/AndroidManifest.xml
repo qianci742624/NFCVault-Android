@@ -85,6 +85,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nfcvault" android:host="auto" />
+            </intent-filter>
         </activity>
 
         <activity
@@ -92,6 +98,26 @@
             android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.NFCVault" />
+
+        <activity
+            android:name=".WidgetTriggerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <receiver
+            android:name=".WalletWidgetProvider"
+            android:exported="true"
+            android:label="NFC 卡包快捷微件">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.nfcvault.app.WIDGET_STOP_HCE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/wallet_widget_info" />
+        </receiver>
 
         <service
             android:name=".NdefHceService"
