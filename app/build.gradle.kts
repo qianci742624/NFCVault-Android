@@ -44,7 +44,7 @@ android {
         applicationId = "com.nfcvaultx.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 303
+        versionCode = 304
         versionName = "3.0.0"
     }
 

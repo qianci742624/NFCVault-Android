@@ -98,6 +98,7 @@ export function createProToolsController(ctx) {
   let activeProTool = "";
   let toolSheetOpen = false;
   let currentToolKey = "";
+  let editingMultiCardId = "";
   let navAppKey = "amap_web";
   let moveModeKey = "tel";
   let homeModeKey = "shortcut";
@@ -198,7 +199,7 @@ export function createProToolsController(ctx) {
     }
   }
 
-  function makeCardShell({ name, kind = "url", summary, payloadText, ndefBase64 = "", uid = "", sak = "", atqa = "", ats = "", theme = "glacier" }) {
+  function makeCardShell({ name, kind = "url", summary, payloadText, ndefBase64 = "", uid = "", sak = "", atqa = "", ats = "", aarPkg = "", btMac = "", btName = "", multiRecords: recs = null, theme = "glacier" }) {
     return {
       id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       name,
@@ -211,6 +212,10 @@ export function createProToolsController(ctx) {
       sak,
       atqa,
       ats,
+      aarPkg,
+      btMac,
+      btName,
+      ...(Array.isArray(recs) ? { multiRecords: recs } : {}),
       theme,
       pattern: rootEl.dataset.defaultCardPattern || "chevron",
       bgImage: "",
@@ -372,6 +377,9 @@ export function createProToolsController(ctx) {
     if (!toolSheetOpen) return;
     toolSheetOpen = false;
     currentToolKey = "";
+    editingMultiCardId = "";
+    if (el("multi-save-btn")) el("multi-save-btn").textContent = "存入卡包";
+    if (el("multi-write-btn")) el("multi-write-btn").textContent = "创建并写入贴纸";
     stopLabTools?.(true);
     stopProTools(true);
     el("tool-backdrop")?.classList.remove("is-open");
@@ -380,6 +388,20 @@ export function createProToolsController(ctx) {
     el("tool-sheet")?.setAttribute("aria-hidden", "true");
     syncBackInterceptor?.();
     syncPageScrollLock?.();
+  }
+
+  function openMultiEditorForCard(card) {
+    if (!card) return;
+    editingMultiCardId = card.id;
+    multiRecords = Array.isArray(card.multiRecords) && card.multiRecords.length > 0
+      ? card.multiRecords.map((r) => ({ type: r.type || "url", value1: r.value1 || "", value2: r.value2 || "", value3: r.value3 || "", value4: r.value4 || "" }))
+      : [{ type: "url", value1: card.payloadText || "", value2: "", value3: "", value4: "" }];
+    if (el("multi-card-name")) el("multi-card-name").value = card.name || "";
+    if (el("multi-aar-pkg")) el("multi-aar-pkg").value = card.aarPkg || "";
+    openToolSheet("multi-ndef");
+    if (el("tool-sheet-title")) el("tool-sheet-title").textContent = "编辑多记录复合卡";
+    if (el("multi-save-btn")) el("multi-save-btn").textContent = "保存修改";
+    if (el("multi-write-btn")) el("multi-write-btn").textContent = "保存并写入贴纸";
   }
 
   el("tool-backdrop")?.addEventListener("click", closeToolSheet);
@@ -657,9 +679,10 @@ export function createProToolsController(ctx) {
     const presetTheme = APP_LAUNCH_PRESETS[appPresetKey]?.theme || "alipay";
     return makeCardShell({
       name,
-      kind: uri ? "url" : "raw",
+      kind: "url",
       summary: uri ? (pkg ? `${uri} · AAR:${pkg}` : uri) : `启动应用 · ${pkg}`,
-      payloadText: uri || pkg,
+      payloadText: uri,
+      aarPkg: pkg,
       ndefBase64: b64,
       theme: presetTheme,
     });
@@ -733,6 +756,7 @@ export function createProToolsController(ctx) {
       kind: "url",
       summary: `${labelPrefix} · ${dest || coordsRaw}`,
       payloadText: uri,
+      aarPkg: aar,
       ndefBase64: b64,
       theme: "glacier",
     });
@@ -757,9 +781,11 @@ export function createProToolsController(ctx) {
     const name = (el("tpl-bt-name")?.value || "").trim() || (devName ? `蓝牙 · ${devName}` : `蓝牙 ${formattedMac.slice(-5)}`);
     return makeCardShell({
       name,
-      kind: "raw",
+      kind: "bluetooth",
       summary: `蓝牙配对 · ${devName ? `${devName} (${formattedMac})` : formattedMac}`,
       payloadText: formattedMac,
+      btMac: formattedMac,
+      btName: devName,
       ndefBase64: b64,
       theme: "indigo",
     });
@@ -1150,9 +1176,11 @@ export function createProToolsController(ctx) {
     if (aar) summaryParts.push(`AAR:${aar}`);
     const c = makeCardShell({
       name,
-      kind: valid.length === 1 && !aar && valid[0].type === "url" ? "url" : "raw",
+      kind: "multi",
       summary: summaryParts.join(" · "),
       payloadText: valid[0]?.value1?.trim() || aar,
+      aarPkg: aar,
+      multiRecords: valid.map((r) => ({ type: r.type, value1: r.value1 || "", value2: r.value2 || "", value3: r.value3 || "", value4: r.value4 || "" })),
       ndefBase64: b64,
       theme: "indigo",
     });
@@ -1160,8 +1188,46 @@ export function createProToolsController(ctx) {
     return c;
   }
 
-  el("multi-save-btn")?.addEventListener("click", () => saveGeneratedCard(buildCompositeCardObject(), false, "multi-ndef"));
-  el("multi-write-btn")?.addEventListener("click", () => saveGeneratedCard(buildCompositeCardObject(), true, "multi-ndef"));
+  function saveOrUpdateCompositeCard(goWrite) {
+    const built = buildCompositeCardObject();
+    if (!built) return;
+    if (editingMultiCardId) {
+      const targetId = editingMultiCardId;
+      const ok = commitCards((draft) => {
+        const t = draft.find((x) => x.id === targetId);
+        if (!t) return draft;
+        t.name = built.name;
+        t.kind = "multi";
+        t.summary = built.summary;
+        t.payloadText = built.payloadText;
+        t.aarPkg = built.aarPkg;
+        t.multiRecords = built.multiRecords;
+        t.wifiPass = built.wifiPass;
+        t.ndefBase64 = built.ndefBase64;
+        t.updatedAt = Date.now();
+        return draft;
+      });
+      if (!ok) return;
+      if (targetId === hwState.activeHceId && built.ndefBase64) {
+        bridge?.activateHceCard?.(targetId, built.name || "NFC 贴纸", built.ndefBase64);
+      }
+      renderWallet();
+      renderWriteSources();
+      closeToolSheet();
+      if (goWrite) {
+        openDetail?.(null);
+        selectWriteWithCard(targetId);
+        showToast(`已更新「${built.name}」，贴近贴纸即可覆写`, false);
+      } else {
+        showToast(`已更新复合卡「${built.name}」`, false);
+      }
+      return;
+    }
+    saveGeneratedCard(built, goWrite, "multi-ndef");
+  }
+
+  el("multi-save-btn")?.addEventListener("click", () => saveOrUpdateCompositeCard(false));
+  el("multi-write-btn")?.addEventListener("click", () => saveOrUpdateCompositeCard(true));
 
   function renderUidAutoRules() {
     const list = el("uid-auto-list");
@@ -1586,6 +1652,7 @@ export function createProToolsController(ctx) {
   return {
     stopProTools,
     openToolSheet,
+    openMultiEditorForCard,
     closeToolSheet,
     isToolSheetOpen: () => toolSheetOpen,
     switchAdvTab,

@@ -32,6 +32,13 @@ let proToolsCtrl = null;
 let syncCtrl = null;
 let walletSearchQuery = "";
 let walletFilterMode = "all";
+let walletSearchOpen = false;
+let isPageScrollLocked = false;
+let lockedScrollY = 0;
+let editModeType = "url";
+let editInitialAar = "";
+let editInitialBt = null;
+let editInitialVcard = null;
 const CARD_THEMES = ["copper", "glacier", "sage", "sand", "obsidian", "clay", "pearl"];
 const THEME_FAMILY = {
   copper: "warm",
@@ -400,7 +407,7 @@ const SETTINGS_KEY = "nfcvault-settings-v1";
 let userSettings = {
   density: "normal",
   sortMode: "manual",
-  defaultHide: false,
+  globalHideInfo: false,
   autoRead: false,
   autoWrite: false,
   keepAwake: true,
@@ -462,14 +469,41 @@ function syncPageScrollLock() {
     (landscapeMedia.matches && settingsSheetOpen) ||
     focusCardId
   );
-  document.body.classList.toggle("is-scroll-locked", hasOverlay);
+  if (hasOverlay === isPageScrollLocked) return;
+  if (hasOverlay) {
+    lockedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    isPageScrollLocked = true;
+    document.documentElement.classList.add("is-scroll-locked");
+    document.body.classList.add("is-scroll-locked");
+    document.body.style.top = `-${lockedScrollY}px`;
+  } else {
+    isPageScrollLocked = false;
+    document.documentElement.classList.remove("is-scroll-locked");
+    document.body.classList.remove("is-scroll-locked");
+    document.body.style.top = "";
+    window.scrollTo(0, lockedScrollY);
+  }
 }
 
-for (const bd of document.querySelectorAll(".modal-backdrop, .sheet-backdrop")) {
-  bd.addEventListener("touchmove", (e) => {
-    e.preventDefault();
-  }, { passive: false });
-}
+document.addEventListener("touchmove", (e) => {
+  if (!isPageScrollLocked) return;
+  let node = e.target;
+  while (node && node !== document.body && node !== document.documentElement) {
+    if (node instanceof Element) {
+      const style = window.getComputedStyle(node);
+      const oy = style.overflowY;
+      const ox = style.overflowX;
+      if ((oy === "auto" || oy === "scroll") && node.scrollHeight > node.clientHeight + 1) {
+        return;
+      }
+      if ((ox === "auto" || ox === "scroll") && node.scrollWidth > node.clientWidth + 1) {
+        return;
+      }
+    }
+    node = node.parentNode;
+  }
+  e.preventDefault();
+}, { passive: false });
 
 function syncBackInterceptor() {
   syncPageScrollLock();
@@ -643,7 +677,7 @@ function applySettings() {
       if (pref === 0 || pref === 1) userSettings.haptic = pref === 1;
     } catch (err) { logError("app", err); }
   }
-  el("setting-default-hide").checked = Boolean(userSettings.defaultHide);
+  syncGlobalPrivacyUi();
   el("setting-auto-read").checked = Boolean(userSettings.autoRead);
   if (el("setting-auto-write")) el("setting-auto-write").checked = Boolean(userSettings.autoWrite);
   el("setting-keep-awake").checked = Boolean(userSettings.keepAwake);
@@ -675,10 +709,40 @@ for (const btn of sortButtons) {
   });
 }
 
-el("setting-default-hide").addEventListener("change", (e) => {
-  userSettings.defaultHide = e.target.checked;
+function isGlobalInfoHidden() {
+  return Boolean(userSettings.globalHideInfo);
+}
+
+function syncGlobalPrivacyUi() {
+  const hidden = isGlobalInfoHidden();
+  rootEl.classList.toggle("is-privacy-hidden", hidden);
+  for (const btnId of ["wallet-privacy-btn", "focus-privacy-btn"]) {
+    const btn = el(btnId);
+    if (!btn) continue;
+    btn.setAttribute("aria-pressed", String(hidden));
+    btn.setAttribute("aria-label", hidden ? "显示所有卡片信息" : "隐藏所有卡片信息");
+    btn.classList.toggle("is-active", hidden);
+    const onIco = btn.querySelector(".eye-icon-on");
+    const offIco = btn.querySelector(".eye-icon-off");
+    if (onIco) onIco.hidden = hidden;
+    if (offIco) offIco.hidden = !hidden;
+  }
+}
+
+function toggleGlobalPrivacy() {
+  userSettings.globalHideInfo = !Boolean(userSettings.globalHideInfo);
   saveSettings();
-  updateClearButtonState();
+  syncGlobalPrivacyUi();
+  emitHaptic(false);
+  renderWallet();
+  renderWriteSources();
+  if (focusCardId) renderFocusStage();
+}
+
+el("wallet-privacy-btn")?.addEventListener("click", toggleGlobalPrivacy);
+el("focus-privacy-btn")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleGlobalPrivacy();
 });
 
 el("setting-auto-read").addEventListener("change", (e) => {
@@ -916,6 +980,9 @@ function kindLabel(kind) {
     case "url": return "URL";
     case "text": return "TEXT";
     case "wifi": return "WI-FI";
+    case "bluetooth": return "蓝牙";
+    case "vcard": return "名片";
+    case "multi": return "复合";
     case "raw": return "NDEF";
     default: return "UID";
   }
@@ -1394,7 +1461,7 @@ function renderFocusStage() {
   applyCardBgStyle(focusCardEl, bgImg, focusCardEl.querySelector(".card-bg-scrim"), card.bgStyle, hasCustomBg);
 
   el("focus-card-name").textContent = card.name;
-  const hidden = Boolean(card.hideInfo);
+  const hidden = isGlobalInfoHidden();
   const fullContent = card.payloadText || card.summary || "";
   const isPureUidDup = card.kind === "uid" && card.uid;
   const sumText = isPureUidDup ? "" : fullContent;
@@ -1412,10 +1479,11 @@ function renderFocusStage() {
     el("focus-card-meta-row").hidden = !uidText && !extraText;
   }
   el("focus-caption").textContent = card.name;
+  const focusList = getFocusCardList();
   const dotsEl = el("focus-dots");
   if (dotsEl) {
-    if (cards.length > 1) {
-      dotsEl.innerHTML = cards.map(c => `<span class="focus-dot${c.id === card.id ? " is-current" : ""}"></span>`).join("");
+    if (focusList.length > 1) {
+      dotsEl.innerHTML = focusList.map(c => `<span class="focus-dot${c.id === card.id ? " is-current" : ""}"></span>`).join("");
     } else {
       dotsEl.innerHTML = "";
     }
@@ -1442,13 +1510,22 @@ function renderFocusStage() {
   }
 }
 
+function getFocusCardList() {
+  const display = getDisplayCards();
+  if (display.length > 0 && (!focusCardId || display.some((c) => c.id === focusCardId))) {
+    return display;
+  }
+  return cards;
+}
+
 function switchFocusCard(delta) {
-  if (transition || cards.length < 2 || !focusCardId) return false;
-  const curIdx = cards.findIndex(c => c.id === focusCardId);
+  const focusList = getFocusCardList();
+  if (transition || focusList.length < 2 || !focusCardId) return false;
+  const curIdx = focusList.findIndex(c => c.id === focusCardId);
   if (curIdx < 0) return false;
   const nextIdx = curIdx + delta;
-  if (nextIdx < 0 || nextIdx >= cards.length) return false;
-  const nextCard = cards[nextIdx];
+  if (nextIdx < 0 || nextIdx >= focusList.length) return false;
+  const nextCard = focusList[nextIdx];
   if (!nextCard) return false;
 
   emitHaptic(false);
@@ -1510,38 +1587,40 @@ function switchFocusCard(delta) {
 }
 
 (() => {
+  const stage = el("focus-stage");
   const fc = el("focus-card");
-  let pid = null, sx = 0, sy = 0, mode = null, dx = 0, dy = 0, lpTimer = null, longPressed = false;
-  const clearLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+  let pid = null, sx = 0, sy = 0, mode = null, dx = 0, dy = 0, startedOnCard = false;
 
-  fc.addEventListener("pointerdown", (e) => {
+  stage.addEventListener("pointerdown", (e) => {
+    if (!focusCardId) return;
     if (e.button && e.button !== 0) return;
+    if (e.target.closest(".focus-topbar, button")) return;
     if (focusSpringTimer) { clearTimeout(focusSpringTimer); focusSpringTimer = null; }
     fc.style.transition = "";
     pid = e.pointerId;
     sx = e.clientX;
     sy = e.clientY;
-    dx = 0; dy = 0; mode = null; longPressed = false;
-    fc.classList.add("is-pressing");
-    clearLp();
+    dx = 0; dy = 0; mode = null;
+    startedOnCard = Boolean(e.target.closest("#focus-card"));
+    if (startedOnCard) fc.classList.add("is-pressing");
   });
 
-  fc.addEventListener("pointermove", (e) => {
-    if (e.pointerId !== pid || longPressed) return;
+  stage.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== pid) return;
     dx = e.clientX - sx;
     dy = e.clientY - sy;
     if (!mode) {
       if (Math.hypot(dx, dy) < 10) return;
-      clearLp();
       fc.classList.remove("is-pressing");
-      fc.setPointerCapture?.(e.pointerId);
+      stage.setPointerCapture?.(e.pointerId);
       mode = Math.abs(dx) >= Math.abs(dy) ? "x" : "y";
       fc.style.transition = "none";
     }
     if (mode === "x") {
-      const curIdx = cards.findIndex(c => c.id === focusCardId);
-      const atEdge = (dx > 0 && curIdx <= 0) || (dx < 0 && curIdx >= cards.length - 1);
-      const moveX = atEdge ? dx * 0.28 : dx * 0.85;
+      const focusList = getFocusCardList();
+      const curIdx = focusList.findIndex(c => c.id === focusCardId);
+      const atEdge = (dx > 0 && curIdx <= 0) || (dx < 0 && curIdx >= focusList.length - 1);
+      const moveX = atEdge ? dx * 0.26 : dx * 0.86;
       fc.style.transform = `translate3d(${moveX}px,0,0)`;
     } else if (mode === "y") {
       const moveY = dy > 0 ? dy * 0.72 : dy * 0.22;
@@ -1550,30 +1629,30 @@ function switchFocusCard(delta) {
   });
 
   const finish = (cancelled) => {
-    clearLp();
     fc.classList.remove("is-pressing");
     const curMode = mode;
     const curDx = dx, curDy = dy;
-    pid = null; mode = null;
-    if (longPressed) return;
+    const wasCard = startedOnCard;
+    pid = null; mode = null; startedOnCard = false;
     if (!curMode && !cancelled) {
-      fc.style.transition = "";
-      fc.style.transform = "";
-      stopAllEmulationAndCloseFocus();
+      if (wasCard || Date.now() - focusOpenedAt > 260) {
+        fc.style.transition = "";
+        fc.style.transform = "";
+        stopAllEmulationAndCloseFocus();
+      }
       return;
     }
-    if (!cancelled && curMode === "x" && Math.abs(curDx) > 54) {
+    if (!cancelled && curMode === "x" && Math.abs(curDx) > 48) {
       const switched = switchFocusCard(curDx < 0 ? 1 : -1);
       if (switched) { fc.style.transition = ""; return; }
     }
-    if (!cancelled && curMode === "y" && curDy > 76) {
+    if (!cancelled && curMode === "y" && curDy > 72) {
       const releaseRect = fc.getBoundingClientRect();
       fc.style.transition = "";
       fc.style.transform = "";
       stopAllEmulationAndCloseFocus(releaseRect);
       return;
     }
-    // Spring back to center
     fc.style.transition = "transform 220ms cubic-bezier(0.2, 0, 0, 1)";
     fc.style.transform = "translate3d(0,0,0)";
     if (focusSpringTimer) clearTimeout(focusSpringTimer);
@@ -1584,23 +1663,9 @@ function switchFocusCard(delta) {
     }, 230);
   };
 
-  fc.addEventListener("pointerup", (e) => { if (e.pointerId === pid) finish(false); });
-  fc.addEventListener("pointercancel", (e) => { if (e.pointerId === pid) finish(true); });
+  stage.addEventListener("pointerup", (e) => { if (e.pointerId === pid) finish(false); });
+  stage.addEventListener("pointercancel", (e) => { if (e.pointerId === pid) finish(true); });
 })();
-
-let stageBackdropDown = false;
-el("focus-stage").addEventListener("pointerdown", (e) => {
-  stageBackdropDown = (e.target === el("focus-stage"));
-});
-el("focus-stage").addEventListener("pointerup", (e) => {
-  if (stageBackdropDown && e.target === el("focus-stage") && Date.now() - focusOpenedAt > 260) {
-    stopAllEmulationAndCloseFocus();
-  }
-  stageBackdropDown = false;
-});
-el("focus-stage").addEventListener("pointercancel", () => {
-  stageBackdropDown = false;
-});
 
 // ---------------------------------------------------------------------------
 // 7. Render Google Wallet Overlapping Card Stack
@@ -1609,17 +1674,7 @@ function renderWallet() {
   el("card-count").textContent = `${cards.length} 张`;
   el("empty-state").hidden = cards.length > 0;
   el("wallet-tip").hidden = cards.length === 0;
-  const filterBar = el("wallet-filter-bar");
-  if (filterBar) {
-    const showFilter = cards.length >= 6;
-    filterBar.hidden = !showFilter;
-    if (!showFilter && (walletSearchQuery || walletFilterMode !== "all")) {
-      walletSearchQuery = "";
-      walletFilterMode = "all";
-      if (el("wallet-search")) el("wallet-search").value = "";
-      if (el("wallet-search-clear")) el("wallet-search-clear").hidden = true;
-    }
-  }
+  syncWalletSearchUi();
 
   const stack = el("wallet-stack");
   stack.replaceChildren();
@@ -1628,7 +1683,7 @@ function renderWallet() {
   displayCards.forEach((card, idx) => {
     const isHce = card.id === hwState.activeHceId;
     const isRoot = card.id === hwState.activeRootCardId;
-    const hidden = Boolean(card.hideInfo);
+    const hidden = isGlobalInfoHidden();
     const hasCustomBg = Boolean(card.bgImage);
 
     const item = document.createElement("div");
@@ -1709,10 +1764,13 @@ function renderWallet() {
       right.append(badge);
     }
 
+    const compactLine = card.kind === "uid"
+      ? (card.uid ? `UID ${card.uid}` : "")
+      : (card.summary || card.payloadText || (card.uid ? `UID ${card.uid}` : ""));
     const typeEl = document.createElement("span");
     typeEl.className = "layout-kind";
-    typeEl.hidden = card.kind === "uid";
-    typeEl.textContent = hidden ? "••••" : (card.kind === "vcard" ? "名片" : kindLabel(card.kind));
+    typeEl.hidden = hidden || !compactLine;
+    typeEl.textContent = compactLine;
     top.append(nameEl, typeEl, right);
     item.append(top);
 
@@ -2011,7 +2069,7 @@ function renderWriteSources() {
     items.push({
       id: card.id,
       name: card.name,
-      sub: card.ndefBase64 ? (card.hideInfo ? "已隐藏内容" : card.summary || "NDEF 数据") : card.uid ? "仅卡号，无法写入普通贴纸" : "没有可写入的 NDEF 数据",
+      sub: card.ndefBase64 ? (isGlobalInfoHidden() ? "已隐藏内容" : card.summary || "NDEF 数据") : card.uid ? "仅卡号，无法写入普通贴纸" : "没有可写入的 NDEF 数据",
       theme: card.theme || "copper",
       bgImage: card.bgImage || "",
       size: base64ByteLength(card.ndefBase64),
@@ -2722,7 +2780,7 @@ el("card-form").addEventListener("submit", (e) => {
     pattern: getDefaultCardPattern(),
     bgImage: createBgFile,
     bgStyle: createBgFile ? normalizeBgStyle(createBgStyle) : null,
-    hideInfo: Boolean(userSettings.defaultHide),
+    hideInfo: false,
     createdAt: Date.now(),
   };
 
@@ -2801,6 +2859,108 @@ for (const btn of document.querySelectorAll("#edit-pattern-seg .edit-pattern-btn
   btn.addEventListener("click", () => setEditPattern(btn.dataset.pattern));
 }
 
+function extractAarFromNdefBase64(b64) {
+  if (!b64) return "";
+  try {
+    const bin = atob(b64);
+    const marker = "android.com:pkg";
+    const idx = bin.indexOf(marker);
+    if (idx < 0) return "";
+    const after = bin.slice(idx + marker.length);
+    const m = after.match(/^[a-zA-Z0-9._-]+/);
+    return (m && m[0].includes(".")) ? m[0] : "";
+  } catch {
+    return "";
+  }
+}
+
+function extractVcardFromNdefBase64(b64) {
+  if (!b64) return null;
+  try {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    if (!text.includes("BEGIN:VCARD")) return null;
+    const getField = (prefix) => {
+      const m = text.match(new RegExp(`^${prefix}[^:\r\n]*:([^\r\n]+)`, "mi"));
+      return m ? m[1].trim() : "";
+    };
+    return {
+      name: getField("FN") || getField("N").replace(/;/g, "").trim(),
+      phone: getField("TEL"),
+      email: getField("EMAIL"),
+      url: getField("URL"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function resolveEditableCardModel(card) {
+  const sum = String(card.summary || "");
+  const pay = String(card.payloadText || "");
+  const ndefAar = extractAarFromNdefBase64(card.ndefBase64);
+
+  if (card.kind === "multi" || (Array.isArray(card.multiRecords) && card.multiRecords.length > 0)) {
+    return { mode: "multi" };
+  }
+
+  if (card.kind === "bluetooth" || (card.kind === "raw" && sum.startsWith("蓝牙配对"))) {
+    let mac = card.btMac || "";
+    let devName = card.btName || "";
+    if (!mac) {
+      const macM = (pay + " " + sum).match(/([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})/);
+      if (macM) mac = macM[1].toUpperCase();
+    }
+    if (!devName) {
+      const nm = sum.match(/^蓝牙配对\s*·\s*(.+?)\s*\(/);
+      if (nm) devName = nm[1].trim();
+    }
+    return { mode: "bluetooth", btMac: mac, btName: devName };
+  }
+
+  const parsedVc = extractVcardFromNdefBase64(card.ndefBase64);
+  if (card.kind === "vcard" || parsedVc) {
+    return {
+      mode: "vcard",
+      vcName: card.vcName || parsedVc?.name || "",
+      vcPhone: card.vcPhone || parsedVc?.phone || "",
+      vcEmail: card.vcEmail || parsedVc?.email || "",
+      vcUrl: card.vcUrl || parsedVc?.url || "",
+    };
+  }
+
+  const isLegacyAppRaw = card.kind === "raw" && (
+    sum.startsWith("启动应用") ||
+    Boolean(ndefAar) ||
+    /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+){2,}$/.test(pay.trim())
+  );
+  if (card.kind === "url" || isLegacyAppRaw) {
+    let aar = card.aarPkg || ndefAar || "";
+    if (!aar) {
+      const am = sum.match(/AAR:([a-zA-Z0-9._-]+)/);
+      if (am) aar = am[1];
+      else if (sum.startsWith("启动应用")) {
+        const pm = sum.match(/启动应用\s*·\s*([a-zA-Z0-9._-]+)/);
+        if (pm) aar = pm[1];
+      }
+    }
+    let urlVal = "";
+    if (!isLegacyAppRaw) {
+      urlVal = (pay && pay !== card.uid && pay !== aar) ? pay : ((sum && sum !== card.uid && !sum.startsWith("启动应用")) ? sum.replace(/\s*·\s*AAR:\S+$/, "") : "");
+    } else if (pay && (pay.includes("://") || pay.startsWith("tel:") || pay.startsWith("sms:") || pay.startsWith("mailto:"))) {
+      urlVal = pay;
+    }
+    return { mode: "url", url: urlVal, aarPkg: aar };
+  }
+
+  if (card.kind === "wifi") return { mode: "wifi" };
+  if (card.kind === "text") return { mode: "text" };
+  if (card.kind === "uid") return { mode: "uid" };
+  return { mode: "raw" };
+}
+
 function openEditSheet(cardId) {
   const card = cards.find((c) => c.id === cardId);
   if (!card) return;
@@ -2811,36 +2971,44 @@ function openEditSheet(cardId) {
   editBgStyle = normalizeBgStyle(card.bgStyle);
   setEditStatus("", false);
 
-  el("edit-kind-badge").textContent = kindLabel(card.kind);
+  repairCardPayloadFromNdef(card);
+  const model = resolveEditableCardModel(card);
+  editModeType = model.mode;
+
+  el("edit-kind-badge").textContent = (model.mode === "url" && !model.url && model.aarPkg) ? "APP" : kindLabel(model.mode);
   el("edit-name").value = card.name || "";
   el("edit-uid").value = card.uid || "";
-  el("edit-hide-info").checked = Boolean(card.hideInfo);
   setEditSwatch(card.theme || "copper");
   setEditPattern(card.pattern || "none");
   el("edit-pattern-text").value = card.patternText || "";
   renderEditBgPreview();
 
-  el("edit-group-url").hidden = card.kind !== "url";
-  el("edit-group-text").hidden = card.kind !== "text";
-  el("edit-group-wifi").hidden = card.kind !== "wifi";
-  el("edit-group-raw").hidden = card.kind !== "raw";
+  el("edit-group-url").hidden = model.mode !== "url";
+  el("edit-group-text").hidden = model.mode !== "text";
+  el("edit-group-wifi").hidden = model.mode !== "wifi";
+  el("edit-group-bt").hidden = model.mode !== "bluetooth";
+  el("edit-group-vcard").hidden = model.mode !== "vcard";
+  el("edit-group-multi").hidden = model.mode !== "multi";
+  el("edit-group-raw").hidden = model.mode !== "raw";
 
-  repairCardPayloadFromNdef(card);
   editInitialWifi = null;
   editInitialPayload = "";
-  if (card.kind === "url") {
-    const val = (card.payloadText && card.payloadText !== card.uid)
-      ? card.payloadText
-      : ((card.summary && card.summary !== card.uid) ? card.summary : "");
-    editInitialPayload = val;
-    el("edit-url").value = val;
-  } else if (card.kind === "text") {
+  editInitialAar = "";
+  editInitialBt = null;
+  editInitialVcard = null;
+
+  if (model.mode === "url") {
+    editInitialPayload = model.url || "";
+    editInitialAar = model.aarPkg || "";
+    el("edit-url").value = editInitialPayload;
+    if (el("edit-aar")) el("edit-aar").value = editInitialAar;
+  } else if (model.mode === "text") {
     const val = (card.payloadText && card.payloadText !== card.uid)
       ? card.payloadText
       : ((card.summary && card.summary !== card.uid) ? card.summary : "");
     editInitialPayload = val;
     el("edit-text").value = val;
-  } else if (card.kind === "wifi") {
+  } else if (model.mode === "wifi") {
     const initialSsid = card.payloadText || (card.summary || "").replace(/^Wi-Fi\s*·\s*/, "");
     let initialPass = card.wifiPass || "";
     if (!initialPass && card.ndefBase64) {
@@ -2849,8 +3017,22 @@ function openEditSheet(cardId) {
     editInitialWifi = { ssid: initialSsid, pass: initialPass };
     el("edit-ssid").value = initialSsid;
     el("edit-pass").value = initialPass;
-  } else if (card.kind === "raw") {
-    editInitialWifi = null;
+  } else if (model.mode === "bluetooth") {
+    editInitialBt = { mac: model.btMac || "", name: model.btName || "" };
+    if (el("edit-bt-mac")) el("edit-bt-mac").value = editInitialBt.mac;
+    if (el("edit-bt-name")) el("edit-bt-name").value = editInitialBt.name;
+  } else if (model.mode === "vcard") {
+    editInitialVcard = { name: model.vcName || "", phone: model.vcPhone || "", email: model.vcEmail || "", url: model.vcUrl || "" };
+    if (el("edit-vc-name")) el("edit-vc-name").value = editInitialVcard.name;
+    if (el("edit-vc-phone")) el("edit-vc-phone").value = editInitialVcard.phone;
+    if (el("edit-vc-email")) el("edit-vc-email").value = editInitialVcard.email;
+    if (el("edit-vc-url")) el("edit-vc-url").value = editInitialVcard.url;
+  } else if (model.mode === "multi") {
+    const cnt = Array.isArray(card.multiRecords) ? card.multiRecords.length : 0;
+    if (el("edit-multi-summary")) {
+      el("edit-multi-summary").textContent = `${cnt > 0 ? `包含 ${cnt} 条记录` : "复合记录"}${card.aarPkg ? ` · AAR:${card.aarPkg}` : ""}${card.summary ? ` — ${card.summary}` : ""}`;
+    }
+  } else if (model.mode === "raw") {
     el("edit-raw-summary").textContent = card.summary || "已保存的原始 NDEF 字节数据";
   }
 
@@ -2920,20 +3102,35 @@ el("edit-form").addEventListener("submit", (e) => {
   const uidRes = normalizeUidInput(el("edit-uid").value);
   if (!uidRes.ok) { setEditStatus(uidRes.error, true); return; }
 
+  let newKind = card.kind;
   let newNdef = card.ndefBase64 || "";
   let newSummary = card.summary || "";
   let newPayload = card.payloadText || "";
   let newWifiPass = card.wifiPass || "";
+  let newAarPkg = card.aarPkg || "";
+  let newBtMac = card.btMac || "";
+  let newBtName = card.btName || "";
+  let newVc = { name: card.vcName || "", phone: card.vcPhone || "", email: card.vcEmail || "", url: card.vcUrl || "" };
 
-  if (card.kind === "url") {
-    const url = el("edit-url").value.trim();
-    if (!url) { setEditStatus("链接不能为空", true); return; }
-    if (url !== editInitialPayload || !newNdef) {
-      newNdef = bridge?.encodeNdef("url", url, "") || newNdef;
+  if (editModeType === "url") {
+    const rawUrl = el("edit-url").value.trim();
+    const parsedUrl = rawUrl ? (parseSharedLinkText(rawUrl).url || rawUrl) : "";
+    const aar = (el("edit-aar")?.value || "").trim();
+    if (!parsedUrl && !aar) { setEditStatus("请至少填写链接或 Android 应用包名 AAR", true); return; }
+    if (aar && !aar.includes(".")) { setEditStatus("应用包名格式有误（需包含小数点，如 com.tencent.mm）", true); return; }
+    const changed = parsedUrl !== editInitialPayload || aar !== editInitialAar || !newNdef;
+    if (changed) {
+      const encoded = aar
+        ? (bridge?.encodeMultiNdef?.(JSON.stringify(parsedUrl ? [{ type: "url", value1: parsedUrl }] : []), aar) || "")
+        : (bridge?.encodeNdef?.("url", parsedUrl, "") || "");
+      if (!encoded) { setEditStatus("NDEF 重新编码失败，请检查链接或包名", true); return; }
+      newNdef = encoded;
     }
-    newSummary = url;
-    newPayload = url;
-  } else if (card.kind === "text") {
+    newKind = "url";
+    newAarPkg = aar;
+    newPayload = parsedUrl;
+    newSummary = parsedUrl ? (aar ? `${parsedUrl} · AAR:${aar}` : parsedUrl) : `启动应用 · ${aar}`;
+  } else if (editModeType === "text") {
     const text = el("edit-text").value.trim();
     if (!text) { setEditStatus("文本不能为空", true); return; }
     if (text !== editInitialPayload || !newNdef) {
@@ -2941,7 +3138,7 @@ el("edit-form").addEventListener("submit", (e) => {
     }
     newSummary = text;
     newPayload = text;
-  } else if (card.kind === "wifi") {
+  } else if (editModeType === "wifi") {
     const ssid = el("edit-ssid").value.trim();
     const pass = el("edit-pass").value;
     if (!ssid) { setEditStatus("Wi-Fi 名称不能为空", true); return; }
@@ -2952,7 +3149,40 @@ el("edit-form").addEventListener("submit", (e) => {
     newSummary = `Wi-Fi · ${ssid}`;
     newPayload = ssid;
     newWifiPass = pass;
-  } else if (card.kind === "uid") {
+  } else if (editModeType === "bluetooth") {
+    const macRaw = (el("edit-bt-mac")?.value || "").trim();
+    const cleanMac = macRaw.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+    if (cleanMac.length !== 12) { setEditStatus("蓝牙 MAC 地址须为 12 位十六进制（如 AA:BB:CC:DD:EE:FF）", true); return; }
+    const formattedMac = cleanMac.replace(/(..)(?=.)/g, "$1:");
+    const devName = (el("edit-bt-name")?.value || "").trim();
+    const unchanged = editInitialBt && formattedMac === editInitialBt.mac && devName === editInitialBt.name;
+    if (!unchanged || !newNdef) {
+      const encoded = bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "bluetooth", value1: cleanMac, value2: devName }]), "") || "";
+      if (!encoded) { setEditStatus("蓝牙 OOB 编码失败", true); return; }
+      newNdef = encoded;
+    }
+    newKind = "bluetooth";
+    newBtMac = formattedMac;
+    newBtName = devName;
+    newPayload = formattedMac;
+    newSummary = `蓝牙配对 · ${devName ? `${devName} (${formattedMac})` : formattedMac}`;
+  } else if (editModeType === "vcard") {
+    const vcName = (el("edit-vc-name")?.value || "").trim();
+    const vcPhone = (el("edit-vc-phone")?.value || "").trim();
+    const vcEmail = (el("edit-vc-email")?.value || "").trim();
+    const vcUrl = (el("edit-vc-url")?.value || "").trim();
+    if (!vcName && !vcPhone && !vcEmail && !vcUrl) { setEditStatus("请至少填写一项名片信息", true); return; }
+    const unchanged = editInitialVcard && vcName === editInitialVcard.name && vcPhone === editInitialVcard.phone && vcEmail === editInitialVcard.email && vcUrl === editInitialVcard.url;
+    if (!unchanged || !newNdef) {
+      const encoded = bridge?.encodeVcard?.(vcName, vcPhone, vcEmail, vcUrl) || "";
+      if (!encoded) { setEditStatus("电子名片编码失败", true); return; }
+      newNdef = encoded;
+    }
+    newKind = "vcard";
+    newVc = { name: vcName, phone: vcPhone, email: vcEmail, url: vcUrl };
+    newPayload = [vcName, vcPhone, vcEmail, vcUrl].filter(Boolean).join(" / ");
+    newSummary = newPayload;
+  } else if (editModeType === "uid") {
     if (!uidRes.uid) { setEditStatus("纯 UID 卡需要保留卡号", true); return; }
     newSummary = `静态卡号 · ${uidRes.uid}`;
   }
@@ -2965,7 +3195,6 @@ el("edit-form").addEventListener("submit", (e) => {
   ];
   const editedId = card.id;
   const patternTextVal = editPattern === "glyph" ? [...el("edit-pattern-text").value.trim()].slice(0, 2).join("") : "";
-  const hideInfoVal = el("edit-hide-info").checked;
   const normalizedBgStyle = finalBg ? normalizeBgStyle(editBgStyle) : null;
 
   const ok = commitCards(
@@ -2973,6 +3202,7 @@ el("edit-form").addEventListener("submit", (e) => {
       const target = draft.find((c) => c.id === editedId);
       if (!target) return draft;
       target.updatedAt = Date.now();
+      target.kind = newKind;
       target.name = newName;
       target.uid = uidRes.uid;
       target.theme = editSwatch;
@@ -2980,11 +3210,17 @@ el("edit-form").addEventListener("submit", (e) => {
       target.patternText = patternTextVal;
       target.bgImage = finalBg;
       target.bgStyle = normalizedBgStyle;
-      target.hideInfo = hideInfoVal;
       target.ndefBase64 = newNdef;
       target.summary = newSummary;
       target.payloadText = newPayload;
       target.wifiPass = newWifiPass;
+      target.aarPkg = newAarPkg;
+      target.btMac = newBtMac;
+      target.btName = newBtName;
+      target.vcName = newVc.name;
+      target.vcPhone = newVc.phone;
+      target.vcEmail = newVc.email;
+      target.vcUrl = newVc.url;
       return draft;
     },
     { candidateImagesToClean: candidateCleanup, errorMsg: "保存卡片修改失败，已回滚" }
@@ -3638,10 +3874,10 @@ function showFacts(c,back) {
   facts.append(
     row("名称", c.name),
     row("类型", kindLabel(c.kind)),
-    row("卡号", c.hideInfo ? "已隐藏" : (c.uid || "未记录")),
+    row("卡号", isGlobalInfoHidden() ? "已隐藏" : (c.uid || "未记录")),
     ...(c.atqa || c.sak || c.ats ? [row("射频参数", [c.atqa ? `ATQA ${c.atqa}` : "", c.sak ? `SAK ${c.sak}` : "", c.ats ? `ATS ${c.ats}` : ""].filter(Boolean).join(" · "))] : []),
     row("使用统计", `已触发 ${Number(c.useCount) || 0} 次${c.lastUsedAt ? ` · 最近 ${new Date(c.lastUsedAt).toLocaleString("zh-CN", { hour12: false })}` : ""}`),
-    ...(c.kind !== "uid" && c.summary ? [row("内容", c.hideInfo ? "已隐藏" : c.summary)] : []),
+    ...(c.kind !== "uid" && c.summary ? [row("内容", isGlobalInfoHidden() ? "已隐藏" : c.summary)] : []),
     row("技术类型", c.techs || "未记录"),
     row("SAK / ATQA", `${c.sak || "—"} · ${c.atqa || "—"}`),
     row("NDEF 内容", c.ndefBase64 ? `${base64ByteLength(c.ndefBase64)} B · 可写入` : "无")
@@ -4352,15 +4588,44 @@ proToolsCtrl = createProToolsController({
   syncPageScrollLock,
 });
 
+function syncWalletSearchUi() {
+  const bar = el("wallet-filter-bar");
+  const btn = el("wallet-search-toggle");
+  const hasFilter = Boolean(walletSearchQuery.trim() || walletFilterMode !== "all");
+  if (bar) bar.hidden = !walletSearchOpen;
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(walletSearchOpen));
+    btn.classList.toggle("is-active", walletSearchOpen || hasFilter);
+  }
+}
+
+el("wallet-search-toggle")?.addEventListener("click", () => {
+  walletSearchOpen = !walletSearchOpen;
+  emitHaptic(false);
+  syncWalletSearchUi();
+  if (walletSearchOpen) {
+    setTimeout(() => el("wallet-search")?.focus?.(), 60);
+  }
+});
+
+el("edit-open-multi")?.addEventListener("click", () => {
+  const card = cards.find((c) => c.id === editingCardId);
+  if (!card) return;
+  closeEditSheet(false);
+  proToolsCtrl?.openMultiEditorForCard?.(card);
+});
+
 el("wallet-search")?.addEventListener("input", (e) => {
   walletSearchQuery = e.target.value || "";
   if (el("wallet-search-clear")) el("wallet-search-clear").hidden = !walletSearchQuery;
+  syncWalletSearchUi();
   renderWallet();
 });
 el("wallet-search-clear")?.addEventListener("click", () => {
   walletSearchQuery = "";
   if (el("wallet-search")) el("wallet-search").value = "";
   if (el("wallet-search-clear")) el("wallet-search-clear").hidden = true;
+  syncWalletSearchUi();
   renderWallet();
 });
 el("wallet-filter-chips")?.addEventListener("click", (e) => {
@@ -4373,6 +4638,7 @@ el("wallet-filter-chips")?.addEventListener("click", (e) => {
     b.setAttribute("aria-pressed", String(on));
   }
   emitHaptic(false);
+  syncWalletSearchUi();
   renderWallet();
 });
 

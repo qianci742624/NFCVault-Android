@@ -1,19 +1,10 @@
 /**
  * lab.mjs — 贴纸深度体检、一碰克隆 (NDEF)、永久只读锁定、
- * 电子名片 / 访客 Wi-Fi、音乐唱片直达开播模板。
+ * 电子名片 / 访客 Wi-Fi、音乐唱片自动识别与直达开播模板。
  */
 
 import { bridge, hwState } from "./nfc.mjs";
 import { logError } from "./storage.mjs";
-
-const LAB_TEMPLATES = {
-  netease:  { name: "网易云音乐", placeholder: "直接粘贴网易云单曲/歌单分享口令或链接", color: "crimson", pkg: "com.netease.cloudmusic" },
-  qqmusic:  { name: "QQ 音乐",   placeholder: "粘贴 QQ 音乐歌曲/歌单分享口令或链接", color: "wechat",  pkg: "com.tencent.qqmusic" },
-  apple:    { name: "Apple Music", placeholder: "粘贴 Apple Music 专辑/歌单链接", color: "crimson", pkg: "com.apple.android.music" },
-  spotify:  { name: "Spotify",   placeholder: "粘贴 Spotify 单曲/歌单/专辑链接", color: "sage",    pkg: "com.spotify.music" },
-  bilibili: { name: "B 站视频",   placeholder: "粘贴 B 站 BV 号或视频分享口令/链接", color: "crimson", pkg: "tv.danmaku.bili" },
-  home:     { name: "个人主页",   placeholder: "粘贴你的个人主页 / 社交链接", color: "alipay",  pkg: "" },
-};
 
 export function parseSharedLinkText(rawInput) {
   const raw = String(rawInput || "").trim();
@@ -37,91 +28,173 @@ export function parseSharedLinkText(rawInput) {
   return { url: raw, title };
 }
 
-function resolveMusicCardTarget(rawInput, tplKey, mode) {
-  const { url, title } = parseSharedLinkText(rawInput);
-  if (!url) return null;
-  const tpl = LAB_TEMPLATES[tplKey] || LAB_TEMPLATES.home;
+/**
+ * Strips heavy social tracking parameters (e.g. NetEase &fx-wechatnew=..., Spotify ?si=..., Bilibili ?spm_id_from=...)
+ * into clean canonical HTTPS URLs that fit NTAG213 easily and behave better on iOS Safari.
+ */
+function canonicalizeMediaUrl(url) {
   const lower = url.toLowerCase();
-
-  let detectedPkg = tpl.pkg || "";
-  if (lower.includes("music.163.com") || lower.startsWith("orpheus://")) detectedPkg = "com.netease.cloudmusic";
-  else if (lower.includes("open.spotify.com") || lower.startsWith("spotify:")) detectedPkg = "com.spotify.music";
-  else if (lower.includes("y.qq.com") || lower.startsWith("qqmusic://")) detectedPkg = "com.tencent.qqmusic";
-  else if (lower.includes("bilibili.com") || lower.includes("b23.tv") || lower.startsWith("bilibili://")) detectedPkg = "tv.danmaku.bili";
-  else if (lower.includes("music.apple.com")) detectedPkg = "com.apple.android.music";
-
-  if (mode === "universal") {
-    return {
-      finalUri: url,
-      aarPkg: "",
-      extractedTitle: title,
-      note: "双端通用 HTTPS 链接（兼容 iPhone 后台碰一碰）",
-    };
-  }
-
   if (lower.includes("music.163.com")) {
     const idMatch = url.match(/(?:[?&]id=|\/song\/|\/playlist\/|\/album\/|\/djradio\/)(\d+)/i);
     if (idMatch) {
       const id = idMatch[1];
-      let schemeUri = `orpheus://song/${id}/?autoplay=1`;
-      let label = "网易云单曲直达自动播放";
-      if (/playlist/i.test(url)) {
-        schemeUri = `orpheus://playlist/${id}`;
-        label = "网易云歌单直达客户端";
-      } else if (/album/i.test(url)) {
-        schemeUri = `orpheus://album/${id}`;
-        label = "网易云专辑直达客户端";
-      } else if (/djradio|program/i.test(url)) {
-        schemeUri = `orpheus://djradio/${id}`;
-        label = "网易云播客直达客户端";
-      }
-      return { finalUri: schemeUri, aarPkg: "com.netease.cloudmusic", extractedTitle: title, note: `${label}：${schemeUri}` };
+      if (/playlist/i.test(url)) return `https://music.163.com/playlist?id=${id}`;
+      if (/album/i.test(url)) return `https://music.163.com/album?id=${id}`;
+      if (/djradio|program/i.test(url)) return `https://music.163.com/djradio?id=${id}`;
+      return `https://music.163.com/song?id=${id}`;
     }
   }
-
   if (lower.includes("open.spotify.com")) {
     const m = url.match(/\/(track|playlist|album)\/([A-Za-z0-9]+)/i);
-    if (m) {
-      const type = m[1].toLowerCase();
-      const id = m[2];
-      const schemeUri = type === "track" ? `spotify:track:${id}` : `spotify:${type}:${id}:play`;
-      return { finalUri: schemeUri, aarPkg: "com.spotify.music", extractedTitle: title, note: `Spotify 直达开播：${schemeUri}` };
-    }
+    if (m) return `https://open.spotify.com/${m[1].toLowerCase()}/${m[2]}`;
   }
-
   if (lower.includes("bilibili.com")) {
     const bv = url.match(/\/video\/(BV[0-9A-Za-z]+)/i);
-    if (bv) {
-      const schemeUri = `bilibili://video/${bv[1]}`;
-      return { finalUri: schemeUri, aarPkg: "tv.danmaku.bili", extractedTitle: title, note: `B 站客户端直达播放：${schemeUri}` };
-    }
+    if (bv) return `https://www.bilibili.com/video/${bv[1]}`;
     const av = url.match(/\/video\/av(\d+)/i);
-    if (av) {
-      const schemeUri = `bilibili://video/${av[1]}`;
-      return { finalUri: schemeUri, aarPkg: "tv.danmaku.bili", extractedTitle: title, note: `B 站客户端直达播放：${schemeUri}` };
+    if (av) return `https://www.bilibili.com/video/av${av[1]}`;
+  }
+  return url;
+}
+
+function resolveMusicCardTarget(rawInput, mode) {
+  const { url: rawUrl, title } = parseSharedLinkText(rawInput);
+  if (!rawUrl) return null;
+  const cleanUrl = canonicalizeMediaUrl(rawUrl);
+  const lower = cleanUrl.toLowerCase();
+
+  let platform = "web";
+  let defaultName = "音乐 / 快捷链接";
+  let theme = "alipay";
+  let detectedPkg = "";
+  let directScheme = "";
+  let directLabel = "";
+
+  if (lower.includes("music.163.com") || lower.startsWith("orpheus://")) {
+    platform = "netease";
+    defaultName = "网易云音乐";
+    theme = "crimson";
+    detectedPkg = "com.netease.cloudmusic";
+    if (lower.startsWith("orpheus://")) {
+      directScheme = cleanUrl;
+      directLabel = "网易云直达协议";
+    } else {
+      const idMatch = cleanUrl.match(/(?:[?&]id=|\/song\/|\/playlist\/|\/album\/|\/djradio\/)(\d+)/i);
+      if (idMatch) {
+        const id = idMatch[1];
+        if (/playlist/i.test(cleanUrl)) {
+          directScheme = `orpheus://playlist/${id}`;
+          directLabel = "网易云歌单直达客户端";
+        } else if (/album/i.test(cleanUrl)) {
+          directScheme = `orpheus://album/${id}`;
+          directLabel = "网易云专辑直达客户端";
+        } else if (/djradio|program/i.test(cleanUrl)) {
+          directScheme = `orpheus://djradio/${id}`;
+          directLabel = "网易云播客直达客户端";
+        } else {
+          directScheme = `orpheus://song/${id}/?autoplay=1`;
+          directLabel = "网易云单曲直达自动播放";
+        }
+      }
     }
+  } else if (lower.includes("open.spotify.com") || lower.startsWith("spotify:")) {
+    platform = "spotify";
+    defaultName = "Spotify";
+    theme = "sage";
+    detectedPkg = "com.spotify.music";
+    if (lower.startsWith("spotify:")) {
+      directScheme = cleanUrl;
+      directLabel = "Spotify 直达协议";
+    } else {
+      const m = cleanUrl.match(/\/(track|playlist|album)\/([A-Za-z0-9]+)/i);
+      if (m) {
+        const type = m[1].toLowerCase();
+        directScheme = type === "track" ? `spotify:track:${m[2]}` : `spotify:${type}:${m[2]}:play`;
+        directLabel = "Spotify 直达开播";
+      }
+    }
+  } else if (lower.includes("y.qq.com") || lower.startsWith("qqmusic://")) {
+    platform = "qqmusic";
+    defaultName = "QQ 音乐";
+    theme = "wechat";
+    detectedPkg = "com.tencent.qqmusic";
+    if (lower.startsWith("qqmusic://")) {
+      directScheme = cleanUrl;
+      directLabel = "QQ 音乐直达协议";
+    } else {
+      const mid = cleanUrl.match(/songDetail\/([A-Za-z0-9]+)/i)?.[1] || cleanUrl.match(/[?&]songmid=([A-Za-z0-9]+)/i)?.[1];
+      const sid = cleanUrl.match(/[?&]songid=(\d+)/i)?.[1];
+      if (mid) {
+        const p = JSON.stringify({ song: [{ type: "0", songmid: mid }], action: "play" });
+        directScheme = `qqmusic://qq.com/media/playSonglist?p=${encodeURIComponent(p)}`;
+        directLabel = "QQ 音乐直达自动播放";
+      } else if (sid) {
+        const p = JSON.stringify({ song: [{ type: "0", songid: Number(sid) }], action: "play" });
+        directScheme = `qqmusic://qq.com/media/playSonglist?p=${encodeURIComponent(p)}`;
+        directLabel = "QQ 音乐直达自动播放";
+      }
+    }
+  } else if (lower.includes("bilibili.com") || lower.includes("b23.tv") || lower.startsWith("bilibili://")) {
+    platform = "bilibili";
+    defaultName = "B 站视频";
+    theme = "crimson";
+    detectedPkg = "tv.danmaku.bili";
+    if (lower.startsWith("bilibili://")) {
+      directScheme = cleanUrl;
+      directLabel = "B 站客户端直达";
+    } else {
+      const bv = cleanUrl.match(/\/video\/(BV[0-9A-Za-z]+)/i);
+      const av = cleanUrl.match(/\/video\/av(\d+)/i);
+      if (bv) {
+        directScheme = `bilibili://video/${bv[1]}`;
+        directLabel = "B 站客户端直达播放";
+      } else if (av) {
+        directScheme = `bilibili://video/${av[1]}`;
+        directLabel = "B 站客户端直达播放";
+      }
+    }
+  } else if (lower.includes("music.apple.com")) {
+    platform = "apple";
+    defaultName = "Apple Music";
+    theme = "crimson";
+    detectedPkg = "com.apple.android.music";
   }
 
-  if (lower.includes("y.qq.com")) {
-    const mid = url.match(/songDetail\/([A-Za-z0-9]+)/i)?.[1] || url.match(/[?&]songmid=([A-Za-z0-9]+)/i)?.[1];
-    const sid = url.match(/[?&]songid=(\d+)/i)?.[1];
-    if (mid) {
-      const p = JSON.stringify({ song: [{ type: "0", songmid: mid }], action: "play" });
-      const schemeUri = `qqmusic://qq.com/media/playSonglist?p=${encodeURIComponent(p)}`;
-      return { finalUri: schemeUri, aarPkg: "com.tencent.qqmusic", extractedTitle: title, note: "QQ 音乐直达自动播放协议" };
-    }
-    if (sid) {
-      const p = JSON.stringify({ song: [{ type: "0", songid: Number(sid) }], action: "play" });
-      const schemeUri = `qqmusic://qq.com/media/playSonglist?p=${encodeURIComponent(p)}`;
-      return { finalUri: schemeUri, aarPkg: "com.tencent.qqmusic", extractedTitle: title, note: "QQ 音乐直达自动播放协议" };
-    }
+  if (mode === "universal") {
+    const iosNote = (platform === "netease" || platform === "qqmusic")
+      ? `精简双端链：${cleanUrl}（iOS 受限于 App 策略会经 Safari 中转，可用右侧协议配快捷指令直开）`
+      : `双端通用链：${cleanUrl}（支持 iPhone 后台碰一碰）`;
+    return {
+      finalUri: cleanUrl,
+      aarPkg: "",
+      directScheme,
+      theme,
+      defaultName,
+      extractedTitle: title,
+      note: iosNote,
+    };
+  }
+
+  if (directScheme) {
+    return {
+      finalUri: directScheme,
+      aarPkg: detectedPkg,
+      directScheme,
+      theme,
+      defaultName,
+      extractedTitle: title,
+      note: `${directLabel}：${directScheme}`,
+    };
   }
 
   return {
-    finalUri: url,
+    finalUri: cleanUrl,
     aarPkg: detectedPkg,
+    directScheme: "",
+    theme,
+    defaultName,
     extractedTitle: title,
-    note: detectedPkg ? `已提取纯链接并绑定 ${detectedPkg} 直达` : `已提取纯链接：${url.slice(0, 42)}`,
+    note: detectedPkg ? `已识别 ${defaultName}，精简链并强绑定客户端` : `已提取纯链接：${cleanUrl.slice(0, 46)}`,
   };
 }
 
@@ -147,8 +220,8 @@ export function createLabController(ctx) {
   let labCloneCount = 0;
   let labHceKind = "vcard";
   let labHceActive = false;
-  let labTplKey = "netease";
   let labTplMode = "direct";
+  let lastMusicDirectScheme = "";
 
   function setLabStatus(id, text, state = "") {
     const node = el(id);
@@ -177,6 +250,9 @@ export function createLabController(ctx) {
     if (key === "music-tpl") {
       if (el("lab-tpl-name")) el("lab-tpl-name").value = "";
       if (el("lab-tpl-url")) el("lab-tpl-url").value = "";
+      lastMusicDirectScheme = "";
+      if (el("lab-tpl-preview-row")) el("lab-tpl-preview-row").hidden = true;
+      if (el("lab-tpl-copy-scheme")) el("lab-tpl-copy-scheme").hidden = true;
       setLabStatus("lab-tpl-preview", "");
     } else if (key === "vcard-wifi") {
       for (const id of ["lab-vc-name", "lab-vc-phone", "lab-vc-email", "lab-vc-url", "lab-wf-ssid", "lab-wf-pass"]) {
@@ -188,18 +264,29 @@ export function createLabController(ctx) {
 
   function updateMusicPreview() {
     const raw = (el("lab-tpl-url")?.value || "").trim();
+    const rowEl = el("lab-tpl-preview-row");
+    const copyBtn = el("lab-tpl-copy-scheme");
     if (!raw) {
+      lastMusicDirectScheme = "";
+      if (rowEl) rowEl.hidden = true;
+      if (copyBtn) copyBtn.hidden = true;
       setLabStatus("lab-tpl-preview", "");
       return;
     }
-    const resolved = resolveMusicCardTarget(raw, labTplKey, labTplMode);
+    const resolved = resolveMusicCardTarget(raw, labTplMode);
     if (!resolved) {
+      lastMusicDirectScheme = "";
+      if (rowEl) rowEl.hidden = true;
+      if (copyBtn) copyBtn.hidden = true;
       setLabStatus("lab-tpl-preview", "");
       return;
     }
     if (resolved.extractedTitle && el("lab-tpl-name") && !el("lab-tpl-name").value.trim()) {
       el("lab-tpl-name").value = resolved.extractedTitle;
     }
+    lastMusicDirectScheme = resolved.directScheme || "";
+    if (rowEl) rowEl.hidden = false;
+    if (copyBtn) copyBtn.hidden = !lastMusicDirectScheme;
     setLabStatus("lab-tpl-preview", resolved.note, "ok");
   }
 
@@ -351,9 +438,13 @@ export function createLabController(ctx) {
         return null;
       }
       return {
-        kind: "text",
+        kind: "vcard",
         name: name ? `名片 · ${name}` : "电子名片",
         payloadText: [name, phone, email, url].filter(Boolean).join(" / "),
+        vcName: name,
+        vcPhone: phone,
+        vcEmail: email,
+        vcUrl: url,
         ndefBase64: b64,
       };
     }
@@ -378,18 +469,17 @@ export function createLabController(ctx) {
   }
 
   function buildLabTemplateCard() {
-    const tpl = LAB_TEMPLATES[labTplKey] || LAB_TEMPLATES.home;
     const rawInput = el("lab-tpl-url").value.trim();
     if (!rawInput) {
       showToast("请先粘贴分享链接或分享口令", true);
       return null;
     }
-    const resolved = resolveMusicCardTarget(rawInput, labTplKey, labTplMode);
+    const resolved = resolveMusicCardTarget(rawInput, labTplMode);
     if (!resolved || !resolved.finalUri) {
       showToast("未识别到有效链接，请检查输入", true);
       return null;
     }
-    const name = el("lab-tpl-name").value.trim() || resolved.extractedTitle || tpl.name;
+    const name = el("lab-tpl-name").value.trim() || resolved.extractedTitle || resolved.defaultName;
     const b64 = resolved.aarPkg
       ? (bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "url", value1: resolved.finalUri }]), resolved.aarPkg) || "")
       : (bridge?.encodeNdef?.("url", resolved.finalUri, "") || "");
@@ -402,9 +492,10 @@ export function createLabController(ctx) {
       name,
       kind: "url",
       summary: resolved.finalUri,
-      theme: tpl.color,
+      theme: resolved.theme,
       pattern: rootEl.dataset.defaultCardPattern || "chevron",
       payloadText: resolved.finalUri,
+      aarPkg: resolved.aarPkg || "",
       ndefBase64: b64,
       uid: "",
       sak: "",
@@ -534,6 +625,10 @@ export function createLabController(ctx) {
       pattern: rootEl.dataset.defaultCardPattern || "chevron",
       payloadText: built.payloadText,
       wifiPass: built.wifiPass || "",
+      vcName: built.vcName || "",
+      vcPhone: built.vcPhone || "",
+      vcEmail: built.vcEmail || "",
+      vcUrl: built.vcUrl || "",
       ndefBase64: built.ndefBase64,
       uid: "",
       sak: "",
@@ -559,18 +654,6 @@ export function createLabController(ctx) {
     showToast(`已将「${newCard.name}」存入卡包`, false);
   });
 
-  el("lab-tpl-chips")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-tpl]");
-    if (!btn) return;
-    labTplKey = btn.dataset.tpl;
-    for (const b of el("lab-tpl-chips").querySelectorAll("button[data-tpl]")) {
-      b.classList.toggle("is-active", b.dataset.tpl === labTplKey);
-    }
-    const tpl = LAB_TEMPLATES[labTplKey] || LAB_TEMPLATES.home;
-    el("lab-tpl-url").placeholder = tpl.placeholder;
-    updateMusicPreview();
-  });
-
   el("lab-tpl-mode-seg")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-tpl-mode]");
     if (!btn) return;
@@ -584,6 +667,12 @@ export function createLabController(ctx) {
   });
 
   el("lab-tpl-url")?.addEventListener("input", updateMusicPreview);
+
+  el("lab-tpl-copy-scheme")?.addEventListener("click", () => {
+    if (!lastMusicDirectScheme) return;
+    bridge?.copyText?.(lastMusicDirectScheme);
+    showToast("已复制直达播放协议（可用于 iOS 快捷指令 NFC 自动化）", false);
+  });
 
   el("lab-tpl-save")?.addEventListener("click", () => {
     const card = buildLabTemplateCard();

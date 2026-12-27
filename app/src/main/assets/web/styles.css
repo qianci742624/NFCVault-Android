@@ -590,14 +590,15 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
 
 .focus-card-summary {
   font-size: 0.75rem;
-  line-height: 1.48;
+  line-height: 1.45;
   letter-spacing: 0.005em;
   opacity: 0.90;
   overflow-wrap: anywhere;
   word-break: break-word;
-  max-height: 36dvh;
-  overflow-y: auto;
-  scrollbar-width: none;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
 }
 
 .focus-card-summary::-webkit-scrollbar {
@@ -3351,15 +3352,29 @@ html, body { overscroll-behavior: none; }
 /* ==========================================================================
    v3.0.0 Polish — Scroll Lock, Stack Cleanliness, Collapsibles & Wallet Search
    ========================================================================== */
+html.is-scroll-locked,
 body.is-scroll-locked {
   overflow: hidden !important;
   overscroll-behavior: none !important;
 }
-body.is-scroll-locked .shell,
-body.is-scroll-locked .tab-panel,
-body.is-scroll-locked #settings-sheet {
+body.is-scroll-locked {
+  position: fixed !important;
+  left: 0 !important;
+  right: 0 !important;
+  width: 100% !important;
+}
+dialog {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
   touch-action: none;
-  overflow: hidden !important;
+  overscroll-behavior: none;
+}
+.focus-stage,
+.focus-inner,
+.focus-card,
+.focus-card * {
+  touch-action: none;
 }
 .tool-sheet-body {
   overscroll-behavior: contain;
@@ -3539,4 +3554,132 @@ html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-c
   font-size: 0.78125rem;
   font-weight: 600;
   cursor: pointer;
+}
+
+/* ==========================================================================
+   v3.0.0 Unified Visibility, Permanent Topbar Eye/Search & Fullscreen Polish
+   ========================================================================== */
+.wallet-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.head-icon-btn {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--hairline);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
+}
+.head-icon-btn:active {
+  transform: scale(0.92);
+}
+.head-icon-btn svg {
+  width: 18px;
+  height: 18px;
+}
+.head-icon-btn.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.focus-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.focus-circle-btn.is-active {
+  background: color-mix(in srgb, var(--accent) 24%, rgba(255, 255, 255, 0.14));
+  color: var(--accent);
+}
+
+/* Stack-view unified info visibility:
+   - Non-last covered cards show crisp 1-line subtitle right under card name (inside the exposed header strip!)
+   - Last (front-most) card hides the compact 1-line subtitle and shows the full .wallet-card-bottom */
+html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card .wallet-card-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 3px;
+  align-items: center;
+}
+html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card .wallet-card-name {
+  grid-column: 1;
+  grid-row: 1;
+}
+html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card .wallet-card-right {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  align-self: center;
+}
+html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card .layout-kind {
+  display: block;
+  grid-column: 1;
+  grid-row: 2;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  opacity: 0.82;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card .layout-kind[hidden],
+html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card:last-child .layout-kind,
+html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card.is-pure-image .layout-kind {
+  display: none !important;
+}
+
+/* Grid-view unified info visibility: compact 1-line info at bottom when visible */
+html[data-layout="grid"] #wallet-stack .wallet-card .wallet-card-top {
+  grid-template-rows: auto 1fr auto;
+}
+html[data-layout="grid"] #wallet-stack .wallet-card .layout-kind {
+  display: block;
+  grid-column: 1 / 3;
+  grid-row: 3;
+  font-size: 0.6875rem;
+  line-height: 1.25;
+  opacity: 0.82;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 4px;
+}
+html[data-layout="grid"] #wallet-stack .wallet-card .layout-kind[hidden],
+html[data-layout="grid"] #wallet-stack .wallet-card.is-pure-image .layout-kind {
+  display: none !important;
+}
+
+/* List-view unified info visibility: clean 1-line ellipsis for real summary/link/UID */
+html[data-layout="list"] .layout-kind {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+html[data-layout="list"] #wallet-stack .wallet-card.is-pure-image .layout-kind {
+  display: none !important;
+}
+
+.tpl-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tpl-preview-row[hidden] {
+  display: none !important;
+}
+.tpl-preview-row .lab-status {
+  flex: 1 1 auto;
+  min-width: 0;
 }
