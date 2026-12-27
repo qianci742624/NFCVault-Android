@@ -243,7 +243,7 @@ object IdentityCardReader {
         var dnHex = ""
         try {
             nfcB.connect()
-            nfcB.timeout = 800
+            // NfcB has no timeout property (unlike IsoDep/NfcA)
             // Standard China Resident ID physical DN query: 00 36 00 00 08
             val resp = try {
                 nfcB.transceive(byteArrayOf(0x00, 0x36, 0x00, 0x00, 0x08))
