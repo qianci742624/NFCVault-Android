@@ -414,6 +414,25 @@ el("task-ok").onclick = () => {
 let settingsHomeScroll = 0;
 let detailReturnTab = null;
 let detailReturnWasDrawer = false;
+let detailEnterRaf = 0;
+let detailEnterTimer = 0;
+let themeDetailPrewarmed = false;
+
+function prewarmThemeDetailOnce() {
+  if (themeDetailPrewarmed || detail !== null) return;
+  const themePage = el("detail-0");
+  if (!themePage || !themePage.hidden) return;
+  themeDetailPrewarmed = true;
+  themePage.classList.add("is-prewarming");
+  themePage.hidden = false;
+  void themePage.offsetHeight;
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      themePage.classList.remove("is-prewarming");
+      if (detail !== "0") themePage.hidden = true;
+    });
+  });
+}
 
 function openDetail(button, opts = {}) {
   const nextDetail = button?.dataset.detail ?? null;
@@ -430,12 +449,46 @@ function openDetail(button, opts = {}) {
     detailReturnWasDrawer = false;
   }
 
+  if (detailEnterRaf) { cancelAnimationFrame(detailEnterRaf); detailEnterRaf = 0; }
+  if (detailEnterTimer) { clearTimeout(detailEnterTimer); detailEnterTimer = 0; }
+
   detail = nextDetail;
   rootEl.classList.toggle("in-detail", detail !== null);
   el("settings-home").hidden = detail !== null;
   el("detail-back").hidden = detail === null;
   el("detail-title").textContent = button?.querySelector("span")?.textContent || "设置";
-  document.querySelectorAll(".detail").forEach(page => page.hidden = page.id !== "detail-" + detail);
+
+  const targetId = detail !== null ? "detail-" + detail : "";
+  let activePage = null;
+  document.querySelectorAll(".detail").forEach((page) => {
+    page.classList.remove("is-prewarming", "is-entering", "is-animating");
+    if (page.id === targetId) {
+      activePage = page;
+    } else {
+      page.hidden = true;
+    }
+  });
+  if (activePage) {
+    if (activePage.id === "detail-0") themeDetailPrewarmed = true;
+    const motionOff = rootEl.dataset.motion === "off";
+    if (motionOff) {
+      activePage.hidden = false;
+    } else {
+      activePage.classList.add("is-entering");
+      activePage.hidden = false;
+      void activePage.offsetWidth;
+      detailEnterRaf = requestAnimationFrame(() => {
+        detailEnterRaf = 0;
+        if (detail !== nextDetail || activePage.hidden) return;
+        activePage.classList.add("is-animating");
+        activePage.classList.remove("is-entering");
+        detailEnterTimer = setTimeout(() => {
+          detailEnterTimer = 0;
+          activePage.classList.remove("is-animating");
+        }, 230);
+      });
+    }
+  }
   const restoreY = detail === null ? settingsHomeScroll : 0;
   if (landscapeMedia.matches) el("settings-sheet").scrollTop = restoreY;
   else window.scrollTo(0, restoreY);
@@ -1039,6 +1092,9 @@ function selectTab(name, armHardware = true, forceArmWrite = false) {
   }
 
   finish();
+  if (currentTab === "settings") {
+    setTimeout(() => prewarmThemeDetailOnce(), 90);
+  }
   syncBackInterceptor();
   if (!armHardware) return;
   if (currentTab === "read") {
@@ -2243,20 +2299,25 @@ function updateWriteUi() {
       : op === "wipe"
         ? "请贴近要清空的贴纸"
         : (lockedLabel ? `正在写入 · ${lockedLabel}` : "请贴近目标贴纸");
+    const activeIsTemp = activeSession?.sourceId === "__draft__" || activeSession?.sourceId === "__scanned__" ||
+      (!activeSession?.sourceId && (selectedWriteSourceId === "__draft__" || selectedWriteSourceId === "__scanned__"));
     note.textContent = activeSession?.targetSnapshot?.uid
       ? `单次指定同步 · 仅写入贴纸 ${activeSession.targetSnapshot.uid}，完成后自动停止`
       : op === "batch"
         ? "写入中已锁定当前卡片，切换卡片请先停止写入"
-        : "保持贴合，完成后自动停止";
+        : (activeIsTemp && op !== "format" && op !== "wipe")
+          ? "正在写入临时内容（未存入卡包），保持贴合，完成后自动停止"
+          : "保持贴合，完成后自动停止";
   } else {
     const syncUid = pendingStickerSync && pendingStickerSync.cardId === selectedWriteSourceId
       ? pendingStickerSync.expectedTag?.uid
       : "";
+    const selectedIsTemp = selectedWriteSourceId === "__draft__" || selectedWriteSourceId === "__scanned__";
     title.textContent = resolved ? resolved.label : available ? "选择要写入的内容" : "暂无可写内容";
     note.textContent = syncUid
       ? `待单次同步到贴纸 ${syncUid}（点「开始写入」重试，选其他卡可退出指定同步）`
       : resolved
-        ? "点「开始写入」，贴纸贴近手机背面"
+        ? (selectedIsTemp ? "临时内容（未存入卡包） · 点「开始写入」，贴纸贴近手机背面" : "点「开始写入」，贴纸贴近手机背面")
         : available
           ? "从下方选择或新建内容"
           : "点「＋ 新建」添加网址、文本或 Wi-Fi";
@@ -2309,7 +2370,8 @@ function renderWriteSources() {
 
   const items = draft ? [draft] : [];
   const writable = cards.filter(c => c.ndefBase64).length;
-  el("source-count").textContent = "卡包 " + cards.length + " 张 · 可写入 " + writable + " 张";
+  const hasTempSource = Boolean(draft || (scannedData?.hasNdef && scannedData.ndefBase64));
+  el("source-count").textContent = "卡包 " + cards.length + " 张 · 可写入 " + writable + " 张" + (hasTempSource ? " · 含临时内容" : "");
   if (scannedData?.hasNdef && scannedData.ndefBase64) {
     items.push({
       id: "__scanned__",
@@ -2351,9 +2413,12 @@ function renderWriteSources() {
   if (selectedWritableIdx >= 3) writeWritableExpanded = true;
 
   const appendSourceItem = (it) => {
+    const isTempItem = it.id === "__draft__" || it.id === "__scanned__";
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "write-source-item" + (selectedWriteSourceId === it.id ? " is-selected" : "");
+    btn.className = "write-source-item"
+      + (selectedWriteSourceId === it.id ? " is-selected" : "")
+      + (isTempItem ? " is-temp-source" : "");
     btn.disabled = !it.writable;
     btn.setAttribute("role","radio");
     btn.setAttribute("aria-checked",String(selectedWriteSourceId === it.id));
@@ -2374,13 +2439,22 @@ function renderWriteSources() {
 
     const titleRow = document.createElement("div");
     titleRow.className = "source-title-row";
+    const nameWrap = document.createElement("span");
+    nameWrap.className = "source-name-wrap";
     const nameSpan = document.createElement("span");
     nameSpan.className = "source-name";
     nameSpan.textContent = it.name;
+    nameWrap.append(nameSpan);
+    if (isTempItem) {
+      const badge = document.createElement("span");
+      badge.className = "source-temp-badge";
+      badge.textContent = it.id === "__scanned__" ? "刚读 · 临时" : "临时";
+      nameWrap.append(badge);
+    }
     const metaSpan = document.createElement("span");
     metaSpan.className = "source-meta";
     metaSpan.textContent = it.writable ? `${it.size} B` : it.uidOnly ? "仅 UID" : "不可写";
-    titleRow.append(nameSpan, metaSpan);
+    titleRow.append(nameWrap, metaSpan);
 
     const subSpan = document.createElement("span");
     subSpan.className = "source-sub";
@@ -2881,6 +2955,33 @@ function updateScanUi() {
     ? "请将贴纸贴近手机背面，点「停止读取」取消"
     : "点「开始读取」后将贴纸贴近手机背面";
 }
+
+function toggleScanMode() {
+  if (!hwState.nfcEnabled) {
+    showToast("请先开启系统 NFC", true);
+    bridge?.openNfcSettings?.();
+    return;
+  }
+  const next = !hwState.scanMode;
+  if (next) {
+    if (hwState.writeMode || writeSessionCtrl.isLocked()) {
+      writeSessionCtrl.stop();
+      bridge?.stopWriteMode?.();
+    }
+    stopLabTools?.(true);
+    stopProTools?.(true);
+  }
+  hwState.scanMode = next;
+  updateScanUi();
+  try {
+    bridge?.setScanMode?.(next);
+  } catch (err) {
+    logError("app.toggleScanMode", err);
+  }
+  emitHaptic(false);
+}
+
+el("scan-toggle")?.addEventListener("click", () => toggleScanMode());
 
 const BASE_KINDS = new Set(["url", "text", "wifi", "uid"]);
 const INLINE_SCENE_META = {
@@ -4211,6 +4312,9 @@ function setSettingsSheetOpen(open) {
   el("settings-sheet").setAttribute("aria-hidden", String(!settingsSheetOpen));
   el("settings-pill").setAttribute("aria-expanded", String(settingsSheetOpen));
   if (!open && detail !== null) openDetail(null, { skipReturn: true });
+  if (settingsSheetOpen) {
+    setTimeout(() => prewarmThemeDetailOnce(), 90);
+  }
   syncBackInterceptor();
 }
 
@@ -5713,18 +5817,6 @@ requestAnimationFrame(() =>
     }
     requestAnimationFrame(() => {
       rootEl.classList.remove("is-booting");
-      setTimeout(() => {
-        if (detail !== null) return;
-        const themePage = el("detail-0");
-        if (!themePage || !themePage.hidden) return;
-        themePage.classList.add("is-prewarming");
-        themePage.hidden = false;
-        void themePage.offsetHeight;
-        requestAnimationFrame(() => {
-          themePage.classList.remove("is-prewarming");
-          if (detail !== "0") themePage.hidden = true;
-        });
-      }, 480);
     });
   })
 );

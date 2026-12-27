@@ -2107,9 +2107,22 @@ body { background-image:none; }
 #task-copy { line-height:1.7; margin:12px 0 22px; color:var(--text-secondary); }
 #confirm-task>div { display:flex; gap:12px; }
 #confirm-task button { flex:1; border-radius:28px; min-height:44px; }
-.detail { contain: layout style; }
-.detail:not([hidden]) { animation: detailOpen 180ms cubic-bezier(0.22, 1, 0.36, 1); }
-@keyframes detailOpen { from { opacity: 0; transform: translate3d(10px, 0, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
+.detail {
+  contain: layout style;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+.detail.is-entering {
+  opacity: 0;
+  transform: translate3d(12px, 0, 0);
+  transition: none !important;
+}
+.detail.is-animating {
+  transition:
+    opacity 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
 #settings-sheet .settings-card { border-radius:22px; }
 #settings-sheet .sheet-head { margin-bottom:22px; }
 #batch-row { margin:4px 0; }
@@ -4066,8 +4079,10 @@ dialog.modal-sheet-dialog::backdrop {
   left: -9999px !important;
   top: 0 !important;
   width: 100vw !important;
+  opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
+  transition: none !important;
   animation: none !important;
 }
 
@@ -4196,4 +4211,34 @@ dialog.modal-sheet-dialog::backdrop {
 }
 .read-action-stack > button {
   width: 100%;
+}
+
+/* ==========================================================================
+   v3.1.0 (316) Write Tab Temporary Content Badge & Visual Distinction
+   ========================================================================== */
+.source-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.source-temp-badge {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  font-weight: 660;
+  line-height: 1.25;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  letter-spacing: 0.01em;
+}
+.write-source-item.is-temp-source {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--hairline));
+}
+.write-source-item.is-temp-source.is-selected {
+  border-style: solid;
+  border-color: var(--accent);
 }

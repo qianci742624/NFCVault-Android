@@ -309,7 +309,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 315 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 316 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -532,7 +532,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.0.0, versionCode 307
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 315"), true);
+  assert.equal(gradle.includes("versionCode = 316"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -744,4 +744,22 @@ test("28. v3.1.0 (315) Hotfix: zero duplicate top-level declarations (single bin
       .replace(/^\s*export\s*\{[^}]*\};?/gm, "");
     new vm.Script(checkable, { filename: fn });
   }
+});
+
+
+test("29. v3.1.0 (316): restore toggleScanMode/#scan-toggle, unify .detail transition with settings-visible theme prewarm, and annotate temporary write sources", () => {
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("function toggleScanMode()"), true, "toggleScanMode() must exist");
+  assert.equal(appSrc.includes('el("scan-toggle")?.addEventListener("click"'), true, "#scan-toggle click handler must be bound");
+  assert.equal(appSrc.includes("function prewarmThemeDetailOnce()"), true, "Settings-visible theme prewarm must exist");
+  assert.equal(appSrc.includes('activePage.classList.add("is-entering")'), true, "Unified layout-before-transition for detail pages");
+  assert.equal(appSrc.includes("source-temp-badge"), true, "Temporary write source badge must be rendered");
+  assert.equal(appSrc.includes("含临时内容"), true, "Write source count must flag temporary items");
+  assert.equal(appSrc.includes("临时内容（未存入卡包）"), true, "Write radar subtitle must label temporary source");
+
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes(".detail.is-entering"), true);
+  assert.equal(css.includes(".detail.is-animating"), true);
+  assert.equal(css.includes(".source-temp-badge"), true);
+  assert.equal(css.includes(".write-source-item.is-temp-source"), true);
 });
