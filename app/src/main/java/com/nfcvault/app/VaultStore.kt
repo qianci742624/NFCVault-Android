@@ -11,6 +11,9 @@ class VaultStore(context: Context) {
     private val cardsFile = File(context.filesDir, "cards_v1.json")
 
     @Synchronized
+    fun snapshot(): String = if (cardsFile.exists()) cardsFile.readText().also { JSONArray(it) } else "[]"
+
+    @Synchronized
     fun getCardsJson(): String {
         if (!cardsFile.isFile) return "[]"
         return try {
@@ -26,7 +29,9 @@ class VaultStore(context: Context) {
     fun saveCardsJson(json: String): Boolean {
         return try {
             val arr = JSONArray(json)
-            cardsFile.writeText(arr.toString(), Charsets.UTF_8)
+            val temp = File(cardsFile.parentFile, "cards_v1.tmp")
+            temp.outputStream().use { it.write(arr.toString().toByteArray()); it.fd.sync() }
+            android.system.Os.rename(temp.path, cardsFile.path)
             true
         } catch (_: Exception) {
             false
@@ -37,7 +42,7 @@ class VaultStore(context: Context) {
 
     fun getActiveHceCardName(): String = prefs.getString(KEY_ACTIVE_HCE_NAME, "") ?: ""
 
-    fun setActiveHceCard(cardId: String, cardName: String, ndefBase64: String) {
+    fun setActiveHceCard(cardId: String, ndefBase64: String, cardName: String = "") {
         prefs.edit()
             .putString(KEY_ACTIVE_HCE_ID, cardId)
             .putString(KEY_ACTIVE_HCE_NAME, cardName)
@@ -53,6 +58,20 @@ class VaultStore(context: Context) {
             .apply()
     }
 
+    fun isBackgroundEmulationEnabled(): Boolean = prefs.getBoolean(KEY_BG_EMULATION, false)
+    fun setBackgroundEmulationEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BG_EMULATION, enabled).apply()
+    }
+
+    fun isHapticEnabled(): Boolean = prefs.getBoolean(KEY_HAPTIC_ENABLED, true)
+    fun getHapticPreferenceState(): Int {
+        if (!prefs.contains(KEY_HAPTIC_ENABLED)) return -1
+        return if (prefs.getBoolean(KEY_HAPTIC_ENABLED, true)) 1 else 0
+    }
+    fun setHapticEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HAPTIC_ENABLED, enabled).apply()
+    }
+
     fun getActiveHceNdefBytes(): ByteArray? {
         val b64 = prefs.getString(KEY_ACTIVE_HCE_NDEF, "") ?: ""
         if (b64.isEmpty()) return null
@@ -61,29 +80,6 @@ class VaultStore(context: Context) {
         } catch (_: Exception) {
             null
         }
-    }
-
-    fun isBackgroundEmulationEnabled(): Boolean = prefs.getBoolean(KEY_BG_EMULATION, false)
-
-    fun setBackgroundEmulationEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_BG_EMULATION, enabled).apply()
-    }
-
-    fun isHapticEnabled(): Boolean = prefs.getBoolean(KEY_HAPTIC_ENABLED, true)
-
-    fun getHapticPreferenceState(): Int {
-        if (!prefs.contains(KEY_HAPTIC_ENABLED)) return -1
-        return if (prefs.getBoolean(KEY_HAPTIC_ENABLED, true)) 1 else 0
-    }
-
-    fun setHapticEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_HAPTIC_ENABLED, enabled).apply()
-    }
-
-    fun getAcceptedDisclaimerVersion(): String = prefs.getString(KEY_DISCLAIMER_VER, "") ?: ""
-
-    fun setAcceptedDisclaimerVersion(version: String) {
-        prefs.edit().putString(KEY_DISCLAIMER_VER, version.trim()).apply()
     }
 
     fun getActiveRootUid(): String = prefs.getString(KEY_ACTIVE_ROOT_UID, "") ?: ""
@@ -116,17 +112,22 @@ class VaultStore(context: Context) {
         prefs.edit().putBoolean(KEY_SYNC_SAK, enabled).apply()
     }
 
+    fun getAcceptedDisclaimerVersion(): String = prefs.getString(KEY_DISCLAIMER_VERSION, "") ?: ""
+    fun setAcceptedDisclaimerVersion(version: String) {
+        prefs.edit().putString(KEY_DISCLAIMER_VERSION, version.trim()).apply()
+    }
+
     companion object {
         private const val KEY_ACTIVE_HCE_ID = "active_hce_id"
-        private const val KEY_ACTIVE_HCE_NAME = "active_hce_name"
         private const val KEY_ACTIVE_HCE_NDEF = "active_hce_ndef"
-        private const val KEY_BG_EMULATION = "background_emulation_enabled"
-        private const val KEY_HAPTIC_ENABLED = "haptic_enabled"
-        private const val KEY_DISCLAIMER_VER = "accepted_disclaimer_version"
         private const val KEY_ACTIVE_ROOT_CARD_ID = "active_root_card_id"
         private const val KEY_ACTIVE_ROOT_UID = "active_root_uid"
         private const val KEY_ACTIVE_ROOT_PATH = "active_root_path"
         private const val KEY_PREFERRED_CONF = "preferred_conf_path"
         private const val KEY_SYNC_SAK = "sync_sak_enabled"
+        private const val KEY_ACTIVE_HCE_NAME = "active_hce_name"
+        private const val KEY_BG_EMULATION = "bg_emulation_enabled"
+        private const val KEY_HAPTIC_ENABLED = "haptic_enabled"
+        private const val KEY_DISCLAIMER_VERSION = "disclaimer_accepted_version"
     }
 }

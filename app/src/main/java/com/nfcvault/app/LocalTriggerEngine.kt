@@ -140,14 +140,14 @@ object LocalTriggerEngine {
                 nfcExtras(this)
             }
             if (tryStartActivity(context, targeted)) {
-                return result(true, "已按原生 NFC 协议本机触发")
+                return result(true, "本机触发原生NFC协议")
             }
         }
 
         // 2. Try native ACTION_NDEF_DISCOVERED (exact system NFC dispatch behavior)
         val ndefIntent = Intent(NfcAdapter.ACTION_NDEF_DISCOVERED, uri).apply(nfcExtras)
         if (tryStartActivity(context, ndefIntent)) {
-            return result(true, "已按原生 NFC 协议本机触发")
+            return result(true, "本机触发原生NFC协议")
         }
 
         // 3. Smart deep-link extraction (e.g., Alipay 碰一碰 https://render.alipay.com/...&scheme=alipay%3A%2F%2F...)

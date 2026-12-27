@@ -38,7 +38,7 @@ object NdefCodec {
 
     fun buildUriMessage(rawUri: String): ByteArray {
         val trimmed = rawUri.trim()
-        val uri = if (trimmed.contains("://") || trimmed.startsWith("tel:") || trimmed.startsWith("mailto:")) {
+        val uri = if (trimmed.contains("://") || trimmed.startsWith("tel:") || trimmed.startsWith("mailto:") || trimmed.startsWith("sms:")) {
             trimmed
         } else {
             "https://$trimmed"
@@ -91,12 +91,38 @@ object NdefCodec {
         val record = NdefRecord.createMime("application/vnd.wfa.wsc", wrapper.toByteArray())
         return NdefMessage(arrayOf(record)).toByteArray()
     }
+    fun buildVcardMessage(name: String, phone: String, email: String, url: String): ByteArray {
+        val sb = StringBuilder()
+        sb.append("BEGIN:VCARD\r\n")
+        sb.append("VERSION:3.0\r\n")
+        val cleanName = name.trim()
+        if (cleanName.isNotEmpty()) {
+            sb.append("FN:").append(cleanName).append("\r\n")
+            sb.append("N:;").append(cleanName).append(";;;\r\n")
+        }
+        val cleanPhone = phone.trim()
+        if (cleanPhone.isNotEmpty()) {
+            sb.append("TEL;TYPE=CELL:").append(cleanPhone).append("\r\n")
+        }
+        val cleanEmail = email.trim()
+        if (cleanEmail.isNotEmpty()) {
+            sb.append("EMAIL:").append(cleanEmail).append("\r\n")
+        }
+        val cleanUrl = url.trim()
+        if (cleanUrl.isNotEmpty()) {
+            sb.append("URL:").append(cleanUrl).append("\r\n")
+        }
+        sb.append("END:VCARD")
+        val record = NdefRecord.createMime("text/vcard", sb.toString().toByteArray(StandardCharsets.UTF_8))
+        return NdefMessage(arrayOf(record)).toByteArray()
+    }
+
 
     /**
      * Writes an NDEF message onto a physical NFC sticker.
      * Supports both already-formatted Ndef tags and brand-new blank NdefFormatable tags.
      */
-    fun writeNdefToTag(tag: Tag, ndefBytes: ByteArray): JSONObject {
+    fun writeNdefToTag(tag: Tag, ndefBytes: ByteArray, operation: String): JSONObject {
         val uidHex = bytesToHex(tag.id ?: ByteArray(0), ":")
         val message = try {
             NdefMessage(ndefBytes)
@@ -108,10 +134,32 @@ object NdefCodec {
 
         // 1. Standard formatted NDEF tag (NTAG213/215/216, Ultralight, Type 4, etc.)
         val ndef = Ndef.get(tag)
+        if (operation == "format" && ndef != null)
+            return writeResult(false, uidHex, 0, 0, false, "已支持 NDEF，无需格式化。原内容未更改。")
+        if (operation == "lock" && ndef == null)
+            return writeResult(false, uidHex, 0, 0, false, "未检测到 NDEF 标签，无法锁定为只读")
+        if (operation == "wipe" && ndef == null)
+            return writeResult(false, uidHex, 0, 0, false, "未检测到 NDEF，无法清空。请先确认标签类型。")
         if (ndef != null) {
             return try {
                 ndef.connect()
-                if (!ndef.isWritable) {
+                if (operation == "lock") {
+                    if (!ndef.isWritable) {
+                        writeResult(false, uidHex, 0, ndef.maxSize, false, "该贴纸已经是只读状态")
+                    } else if (!ndef.canMakeReadOnly()) {
+                        writeResult(false, uidHex, 0, ndef.maxSize, false, "该芯片不支持硬件永久只读锁定")
+                    } else {
+                        val locked = ndef.makeReadOnly()
+                        writeResult(
+                            locked,
+                            uidHex,
+                            0,
+                            ndef.maxSize,
+                            false,
+                            if (locked) "已永久锁定为只读，后续将无法改写" else "只读锁定失败，请保持贴紧重试"
+                        )
+                    }
+                } else if (!ndef.isWritable) {
                     writeResult(false, uidHex, 0, ndef.maxSize, false, "该贴纸已锁定为只读，无法覆盖写入")
                 } else if (ndef.maxSize in 1 until payloadLen) {
                     writeResult(
@@ -125,7 +173,16 @@ object NdefCodec {
                 } else {
                     ndef.writeNdefMessage(message)
                     val capInfo = if (ndef.maxSize > 0) "$payloadLen / ${ndef.maxSize} B" else "$payloadLen B"
-                    writeResult(true, uidHex, payloadLen, ndef.maxSize, false, "写入成功（$capInfo）")
+                    val readback = try { ndef.ndefMessage } catch (_: Exception) { null }
+                    val same = readback != null && readback.toByteArray().contentEquals(message.toByteArray())
+                    val status = when {
+                        readback == null -> "已写入，未能回读。请在读取页核对"
+                        !same -> "回读内容不一致，请重新读取核对"
+                        operation == "wipe" -> "已清空并回读验证"
+                        else -> "写入并验证成功（$capInfo）"
+                    }
+                    writeResult(same,uidHex,payloadLen,ndef.maxSize,false,status)
+                        .put("verified",same).put("written",true)
                 }
             } catch (_: TagLostException) {
                 writeResult(false, uidHex, 0, 0, false, "写入中断：贴纸移开过快，请贴紧保持 1 秒再试")
@@ -142,15 +199,17 @@ object NdefCodec {
 
         // 2. Brand-new unformatted blank tag
         val formatable = NdefFormatable.get(tag)
+        if (formatable != null && operation != "format")
+            return writeResult(false, uidHex, 0, 0, false, "未检测到 NDEF。请确认是空白贴纸，再单独选择格式化。")
         if (formatable != null) {
             return try {
                 formatable.connect()
                 formatable.format(message)
-                writeResult(true, uidHex, payloadLen, 0, true, "已格式化空白贴纸并写入（$payloadLen B）")
+                writeResult(true, uidHex, payloadLen, 0, true, "已完成 NDEF 格式化，可写入内容")
             } catch (_: TagLostException) {
                 writeResult(false, uidHex, 0, 0, false, "格式化中断：贴纸移开过快，请贴紧保持 1 秒再试")
             } catch (e: IOException) {
-                writeResult(false, uidHex, 0, 0, false, "格式化写入失败：${e.message ?: "请重新贴近空白贴纸"}")
+                writeResult(false, uidHex, 0, 0, false, "格式化失败。请确认是可写空白贴纸。门禁卡或受保护卡可能不支持此操作。")
             } catch (e: Exception) {
                 writeResult(false, uidHex, 0, 0, false, "格式化异常：${e.message ?: "未知错误"}")
             } finally {
@@ -206,12 +265,17 @@ object NdefCodec {
         var payloadText = ""
         var maxSize = 0
         var writable = false
+        var canMakeReadOnly = false
+        var ndefType = ""
+        var recordCount = 0
 
         try {
             val ndef = Ndef.get(tag)
             if (ndef != null) {
                 maxSize = ndef.maxSize
                 writable = ndef.isWritable
+                canMakeReadOnly = try { ndef.canMakeReadOnly() } catch (_: Exception) { false }
+                ndefType = ndef.type ?: ""
                 var msg = ndef.cachedNdefMessage
                 if (msg == null) {
                     try {
@@ -223,6 +287,7 @@ object NdefCodec {
                     }
                 }
                 if (msg != null && msg.records.isNotEmpty()) {
+                    recordCount = msg.records.size
                     val isEmptyRecord = msg.records.size == 1 && msg.records[0].tnf == NdefRecord.TNF_EMPTY
                     if (!isEmptyRecord) {
                         rawNdefBytes = msg.toByteArray()
@@ -236,8 +301,14 @@ object NdefCodec {
         } catch (_: Exception) {
         }
 
+        val chipModel = detectChipModel(tag, sakHex, maxSize, techs)
+
         return JSONObject().apply {
             put("uid", uidHex)
+            put("chipModel", chipModel)
+            put("ndefType", ndefType)
+            put("canMakeReadOnly", canMakeReadOnly)
+            put("recordCount", recordCount)
             put("uidLength", uidBytes.size)
             put("sak", sakHex)
             put("atqa", atqaHex)
@@ -253,7 +324,7 @@ object NdefCodec {
         }
     }
 
-    private fun summarizeNdef(message: NdefMessage): Triple<String, String, String> {
+    fun summarizeNdef(message: NdefMessage): Triple<String, String, String> {
         val rec = message.records.firstOrNull() ?: return Triple("uid", "", "")
         return when (rec.tnf) {
             NdefRecord.TNF_WELL_KNOWN -> {
@@ -284,6 +355,11 @@ object NdefCodec {
                 if (mime.equals("application/vnd.wfa.wsc", ignoreCase = true)) {
                     val ssid = extractWifiSsid(rec.payload)
                     Triple("wifi", if (ssid.isNotEmpty()) "Wi-Fi · $ssid" else "Wi-Fi 配置贴纸", ssid)
+                } else if (mime.equals("text/vcard", ignoreCase = true) || mime.equals("text/x-vcard", ignoreCase = true)) {
+                    val raw = String(rec.payload, StandardCharsets.UTF_8)
+                    val fnLine = raw.lineSequence().firstOrNull { it.startsWith("FN:", ignoreCase = true) }
+                        ?.substringAfter(":")?.trim().orEmpty()
+                    Triple("text", if (fnLine.isNotEmpty()) "电子名片 · $fnLine" else "电子名片 (vCard)", raw)
                 } else {
                     Triple("raw", "MIME · $mime", mime)
                 }
@@ -323,5 +399,54 @@ object NdefCodec {
             i += len
         }
         return ssid to pass
+    }
+
+    private fun detectChipModel(tag: Tag, sakHex: String, maxSize: Int, techs: List<String>): String {
+        // Try NXP GET_VERSION (0x60) on NfcA tags (NTAG21x / Ultralight EV1)
+        try {
+            val nfcA = NfcA.get(tag)
+            if (nfcA != null) {
+                nfcA.connect()
+                try {
+                    val resp = nfcA.transceive(byteArrayOf(0x60.toByte()))
+                    if (resp != null && resp.size >= 7 && (resp[1].toInt() and 0xFF) == 0x04) {
+                        val prodType = resp[2].toInt() and 0xFF
+                        val storage = resp[6].toInt() and 0xFF
+                        if (prodType == 0x04) {
+                            return when (storage) {
+                                0x0F -> "NXP NTAG213"
+                                0x11 -> "NXP NTAG215"
+                                0x13 -> "NXP NTAG216"
+                                else -> "NXP NTAG21x"
+                            }
+                        } else if (prodType == 0x03) {
+                            return when (storage) {
+                                0x0B -> "MIFARE Ultralight EV1 (48B)"
+                                0x0E -> "MIFARE Ultralight EV1 (128B)"
+                                else -> "MIFARE Ultralight EV1"
+                            }
+                        }
+                    }
+                } finally {
+                    try { nfcA.close() } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // Heuristic fallback by SAK / maxSize / tech
+        return when {
+            sakHex == "00" && maxSize in 120..160 -> "NTAG213 (兼容)"
+            sakHex == "00" && maxSize in 480..540 -> "NTAG215 (兼容)"
+            sakHex == "00" && maxSize in 850..920 -> "NTAG216 (兼容)"
+            sakHex == "00" && maxSize in 40..64 -> "MIFARE Ultralight"
+            sakHex == "08" -> "MIFARE Classic 1K"
+            sakHex == "18" -> "MIFARE Classic 4K"
+            sakHex == "20" && "IsoDep" in techs -> "ISO-DEP / CPU 智能卡"
+            "NfcV" in techs -> "ISO 15693 (NFC-V)"
+            "NfcF" in techs -> "FeliCa (NFC-F)"
+            "NfcB" in techs -> "ISO 14443-B (NFC-B)"
+            else -> "通用 NFC 标签"
+        }
     }
 }

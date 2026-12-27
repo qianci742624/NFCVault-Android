@@ -2,36 +2,35 @@ package com.nfcvault.app
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.PendingIntent
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
-import android.nfc.NfcAdapter
-import android.nfc.Tag
-import android.nfc.cardemulation.CardEmulation
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.provider.Settings
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
-import android.view.WindowManager
-import android.util.Base64
-import android.webkit.JavascriptInterface
+import android.view.View
+import android.view.ViewTreeObserver
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -46,62 +45,45 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.util.concurrent.Executors
 
-class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
+class MainActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
+    private lateinit var lockVeil: FrameLayout
+    private lateinit var lockMessageView: TextView
     private lateinit var store: VaultStore
     private lateinit var rootEngine: RootUidEngine
     private lateinit var imageStore: CardImageStore
+    private lateinit var appLockManager: AppLockManager
+    private lateinit var webDavManager: WebDavSyncManager
+    private lateinit var nfcController: NfcSessionController
     private lateinit var backCallback: OnBackPressedCallback
-    private var nfcAdapter: NfcAdapter? = null
-    private var cardEmulation: CardEmulation? = null
-    private var foregroundPendingIntent: PendingIntent? = null
+    private val archive by lazy { VaultArchive(applicationContext, store, imageStore) }
 
     private var currentThemeMode: String = "auto"
-    @Volatile
-    private var hapticEnabled: Boolean = true
-
-    @Volatile
-    private var nfcMode: String = MODE_IDLE
-    @Volatile
-    private var pendingWriteBytes: ByteArray? = null
-    @Volatile
-    private var pendingWriteLabel: String = ""
-    @Volatile
-    private var listenOnlyActive: Boolean = false
-    @Volatile
-    private var lastTagUid: String = ""
-    @Volatile
-    private var lastTagAtMs: Long = 0L
-    @Volatile
-    private var pendingImageTarget: String = "create"
-    @Volatile
-    private var isPickingImage: Boolean = false
-    @Volatile
-    private var isActivityResumed: Boolean = false
-    @Volatile
-    private var currentRoutingKey: String = ""
-    private var keepScreenOnState: Boolean = false
+    @Volatile private var hapticEnabled: Boolean = true
+    @Volatile private var uiFirstFrameReady: Boolean = false
+    @Volatile private var pendingImageTarget: String = "create"
+    @Volatile private var isPickingExternal: Boolean = false
+    private var archivePass: CharArray? = null
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val nfcExecutor = Executors.newSingleThreadExecutor()
 
     private val notificationPermLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-            nfcExecutor.execute { HceKeepAliveService.sync(this, store) }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            nfcController.syncKeepAliveAsync()
         }
 
     private val imagePickerLauncher =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-            isPickingImage = false
+            isPickingExternal = false
             val target = pendingImageTarget
             if (uri == null) {
-                val payload = JSONObject().apply {
-                    put("target", target)
-                    put("cancelled", true)
-                }
-                dispatchEvent("onCardImagePicked", payload.toString())
+                dispatchEvent(
+                    "onCardImagePicked",
+                    JSONObject().put("target", target).put("cancelled", true).toString()
+                )
                 return@registerForActivityResult
             }
             bgExecutor.execute {
@@ -116,41 +98,79 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             }
         }
 
+    private val qrPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            isPickingExternal = false
+            if (uri == null) {
+                dispatchEvent("onQrImage", "{}")
+                return@registerForActivityResult
+            }
+            bgExecutor.execute {
+                val payload = try {
+                    JSONObject().put("code", QrReader.read(contentResolver, uri))
+                } catch (_: Exception) {
+                    JSONObject().put("error", "未识别到卡片分享码，请选择清晰的二维码图片")
+                }
+                dispatchEvent("onQrImage", payload.toString())
+            }
+        }
+
+    private val archiveExportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            isPickingExternal = false
+            handleArchiveUri(exporting = true, uri = uri)
+        }
+
+    private val archiveImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            isPickingExternal = false
+            handleArchiveUri(exporting = false, uri = uri)
+        }
+
     companion object {
+        private const val TAG = "MainActivity"
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val ENTRY_URL = "https://$ASSET_HOST/assets/web/index.html"
-        private const val MODE_IDLE = "idle"
-        private const val MODE_READ = "read"
-        private const val MODE_WRITE = "write"
-        private const val READ_DEBOUNCE_MS = 1800L
-        private const val WRITE_DEBOUNCE_MS = 2400L
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applySystemBars(isSystemDark())
 
         store = VaultStore(applicationContext)
-        hapticEnabled = store.isHapticEnabled()
-        if (!store.isBackgroundEmulationEnabled()) {
-            store.clearActiveHce()
-            HceKeepAliveService.stop(this)
-        }
         rootEngine = RootUidEngine(applicationContext, store)
         imageStore = CardImageStore(applicationContext)
-        nfcAdapter = NfcAdapter.getDefaultAdapter(this)
-        cardEmulation = nfcAdapter?.let { CardEmulation.getInstance(it) }
-
-        val nfcIntent = Intent(this, javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
+        appLockManager = AppLockManager(applicationContext)
+        webDavManager = WebDavSyncManager(applicationContext)
+        hapticEnabled = store.isHapticEnabled()
+        if (!store.isBackgroundEmulationEnabled() && store.getActiveHceCardId().isNotEmpty()) {
+            store.clearActiveHce()
+            HceKeepAliveService.stop(applicationContext)
         }
-        foregroundPendingIntent = PendingIntent.getActivity(this, 0, nfcIntent, piFlags)
+
+        val launchPrefs = getSharedPreferences("nfcvault_launch", Context.MODE_PRIVATE)
+        val savedDark = launchPrefs.getBoolean("last_dark", isSystemDark())
+        val savedBgHex = launchPrefs.getString("last_bg", null)
+        val initialBg = try {
+            if (!savedBgHex.isNullOrBlank()) Color.parseColor(savedBgHex)
+            else if (savedDark) Color.parseColor("#111113") else Color.parseColor("#F1F2F6")
+        } catch (_: Exception) {
+            if (savedDark) Color.parseColor("#111113") else Color.parseColor("#F1F2F6")
+        }
+        applySystemBars(savedDark)
+        window.decorView.setBackgroundColor(initialBg)
+
+        nfcController = NfcSessionController(
+            activity = this,
+            store = store,
+            bgExecutor = bgExecutor,
+            nfcExecutor = nfcExecutor,
+            dispatchEvent = ::dispatchEvent,
+            hapticTick = ::hapticTick
+        )
 
         rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(initialBg)
             isHapticFeedbackEnabled = hapticEnabled
         }
         webView = object : WebView(this) {
@@ -179,14 +199,36 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             isHapticFeedbackEnabled = hapticEnabled
-            setBackgroundColor(if (isSystemDark()) Color.parseColor("#080809") else Color.parseColor("#F6F5F2"))
+            setBackgroundColor(initialBg)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            alpha = 0f
             setOnLongClickListener { view ->
                 val hit = (view as? WebView)?.hitTestResult
                 hit?.type != WebView.HitTestResult.EDIT_TEXT_TYPE
             }
         }
         rootContainer.addView(webView)
+
+        lockVeil = buildLockVeil(initialBg, savedDark)
+        rootContainer.addView(lockVeil)
         setContentView(rootContainer)
+
+        if (appLockManager.needsUnlockOnResume()) {
+            setLockedUiState(true, "验证身份以继续访问卡包")
+        }
+
+        val contentView = findViewById<View>(android.R.id.content)
+        contentView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                return if (uiFirstFrameReady) {
+                    contentView.viewTreeObserver.removeOnPreDrawListener(this)
+                    true
+                } else {
+                    false
+                }
+            }
+        })
+        Handler(Looper.getMainLooper()).postDelayed({ revealWebViewIfNeeded() }, 800L)
 
         setupWindowInsets(rootContainer)
         configureWebView()
@@ -198,249 +240,316 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
         }
         onBackPressedDispatcher.addCallback(this, backCallback)
 
+        if (savedInstanceState == null) nfcController.receiveTagIntent(intent)
         webView.loadUrl(ENTRY_URL)
+    }
+
+    private fun buildLockVeil(bgColor: Int, dark: Boolean): FrameLayout {
+        val fgColor = if (dark) Color.parseColor("#F4F5F7") else Color.parseColor("#18191C")
+        val subColor = if (dark) Color.parseColor("#9DA3AE") else Color.parseColor("#636873")
+        val veil = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(bgColor)
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val pad = (32 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        val title = TextView(this).apply {
+            text = "NFCVault X 已锁定"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextColor(fgColor)
+            gravity = Gravity.CENTER
+        }
+        lockMessageView = TextView(this).apply {
+            text = "验证身份以继续访问卡包"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(subColor)
+            gravity = Gravity.CENTER
+            val top = (10 * resources.displayMetrics.density).toInt()
+            setPadding(0, top, 0, top * 2)
+        }
+        val retryBtn = Button(this).apply {
+            text = "立即验证解锁"
+            setOnClickListener { enforceAppLock() }
+        }
+        box.addView(title)
+        box.addView(lockMessageView)
+        box.addView(retryBtn)
+        veil.addView(
+            box,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
+        return veil
+    }
+
+    private fun setLockedUiState(locked: Boolean, message: String = "") {
+        if (locked) {
+            webView.visibility = View.INVISIBLE
+            lockVeil.visibility = View.VISIBLE
+            if (message.isNotBlank()) lockMessageView.text = message
+        } else {
+            lockVeil.visibility = View.GONE
+            webView.visibility = View.VISIBLE
+        }
+    }
+
+    private fun enforceAppLock() {
+        if (!appLockManager.needsUnlockOnResume()) {
+            setLockedUiState(false)
+            return
+        }
+        setLockedUiState(true, "验证身份以继续访问卡包")
+        appLockManager.authenticateIfNeeded(
+            activity = this,
+            onUnlocked = { setLockedUiState(false) },
+            onDenied = { reason, _ -> setLockedUiState(true, reason) }
+        )
     }
 
     override fun onResume() {
         super.onResume()
-        isActivityResumed = true
-        isPickingImage = false
-        currentRoutingKey = ""
-        NdefHceService.onTapCompleted = {
-            nfcExecutor.execute { hapticTick(false) }
-            dispatchEvent("onEmulationTapped", "{}")
-        }
-        NdefHceService.onApduStatus = { msg ->
-            val payload = JSONObject().apply { put("message", msg) }
-            dispatchEvent("onApduStatus", payload.toString())
-        }
-        HceKeepAliveService.onStoppedFromNotification = {
-            nfcExecutor.execute {
-                syncNfcRouting(force = true)
-                pushHardwareStatus()
-                dispatchEvent("onBackgroundStopped", "{}")
-            }
-        }
-        nfcExecutor.execute {
-            HceKeepAliveService.sync(this, store)
-            syncNfcRouting(force = true)
-            pushHardwareStatus()
-        }
+        isPickingExternal = false
+        enforceAppLock()
+        nfcController.onResume()
     }
 
     override fun onPause() {
+        nfcController.onPause()
         super.onPause()
-        isActivityResumed = false
-        currentRoutingKey = ""
-        NdefHceService.onTapCompleted = null
-        NdefHceService.onApduStatus = null
-        nfcExecutor.execute {
-            disableReaderModeInternal()
-            disableForegroundDispatchInternal()
-            resetDiscoveryTechSafe()
-            try {
-                cardEmulation?.unsetPreferredService(this)
-            } catch (_: Exception) {
-            }
-        }
     }
 
     override fun onStop() {
         super.onStop()
-        if (!store.isBackgroundEmulationEnabled() && !isPickingImage) {
-            if (store.getActiveHceCardId().isNotEmpty()) {
-                store.clearActiveHce()
-                nfcExecutor.execute { HceKeepAliveService.stop(this) }
-                dispatchEvent("onBackgroundStopped", "{}")
+        if (!isChangingConfigurations) {
+            appLockManager.onAppBackgrounded()
+            if (!isPickingExternal) {
+                nfcController.onStopBackgroundCheck()
             }
-        } else if (store.isBackgroundEmulationEnabled() && store.getActiveHceCardId().isNotEmpty()) {
-            nfcExecutor.execute { HceKeepAliveService.sync(this, store) }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val tag: Tag? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG, Tag::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG)
+        nfcController.receiveTagIntent(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (currentThemeMode == "auto") {
+            applySystemBars(isSystemDark())
         }
-        if (tag != null && (nfcMode == MODE_READ || nfcMode == MODE_WRITE)) {
-            handleDiscoveredTag(tag)
+        dispatchEvent("onSystemAppearanceChanged", "{}")
+    }
+
+    override fun onDestroy() {
+        nfcController.onDestroy(isChangingConfigurations)
+        nfcExecutor.shutdownNow()
+        bgExecutor.shutdownNow()
+        webView.removeJavascriptInterface("NFCVault")
+        webView.destroy()
+        super.onDestroy()
+    }
+
+    internal fun isSystemDark(): Boolean {
+        return (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    }
+
+    internal fun revealWebViewIfNeeded() {
+        if (uiFirstFrameReady) return
+        uiFirstFrameReady = true
+        if (::webView.isInitialized) {
+            webView.animate().alpha(1f).setDuration(140L).start()
         }
     }
 
-    override fun onTagDiscovered(tag: Tag?) {
-        if (tag == null) return
-        handleDiscoveredTag(tag)
-    }
-
-    private fun handleDiscoveredTag(tag: Tag) {
-        val mode = nfcMode
-        if (mode != MODE_READ && mode != MODE_WRITE) return
-
-        val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
-        val now = System.currentTimeMillis()
-        val debounceWindow = if (mode == MODE_WRITE) WRITE_DEBOUNCE_MS else READ_DEBOUNCE_MS
-        if (uidHex.isNotEmpty() && uidHex == lastTagUid && (now - lastTagAtMs) < debounceWindow) {
-            return
-        }
-        lastTagUid = uidHex
-        lastTagAtMs = now
-
-        if (mode == MODE_WRITE) {
-            val bytes = pendingWriteBytes
-            if (bytes == null || bytes.isEmpty()) return
-            val result = NdefCodec.writeNdefToTag(tag, bytes)
-            result.put("label", pendingWriteLabel)
-            // If write failed (e.g., tag moved too fast), clear debounce so user can retry immediately
-            if (!result.optBoolean("ok")) {
-                lastTagAtMs = 0L
+    internal fun handleThemeChanged(mode: String, isDark: Boolean, bgHex: String) {
+        currentThemeMode = mode
+        getSharedPreferences("nfcvault_launch", Context.MODE_PRIVATE).edit()
+            .putBoolean("last_dark", isDark)
+            .apply {
+                if (bgHex.startsWith("#")) putString("last_bg", bgHex)
             }
-            runOnUiThread {
-                hapticTick(result.optBoolean("ok"))
-                dispatchEvent("onTagWritten", result.toString())
-            }
-            return
-        }
-
-        // MODE_READ
-        val inspected = NdefCodec.inspectTag(tag)
+            .apply()
         runOnUiThread {
-            hapticTick(false)
-            dispatchEvent("onTagScanned", inspected.toString())
-        }
-    }
-
-    private fun resetDiscoveryTechSafe() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            try {
-                nfcAdapter?.resetDiscoveryTechnology(this)
-            } catch (_: Exception) {
-            }
-        }
-        listenOnlyActive = false
-    }
-
-    private fun enableForegroundDispatchInternal() {
-        val adapter = nfcAdapter ?: return
-        val pi = foregroundPendingIntent ?: return
-        try {
-            adapter.enableForegroundDispatch(this, pi, null, null)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun disableForegroundDispatchInternal() {
-        try {
-            nfcAdapter?.disableForegroundDispatch(this)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun syncNfcRouting(force: Boolean = false) {
-        if (!isActivityResumed || isFinishing || isDestroyed) return
-        val adapter = nfcAdapter ?: return
-        if (!adapter.isEnabled) return
-
-        val desiredKey = when {
-            nfcMode == MODE_READ || nfcMode == MODE_WRITE -> "reader"
-            store.getActiveHceCardId().isNotEmpty() -> "hce"
-            else -> "idle"
-        }
-        // Skip redundant NFC Binder IPC when hardware routing mode is unchanged
-        // (e.g., switching HCE card A -> card B updates VaultStore payload instantly)
-        if (!force && desiredKey == currentRoutingKey) return
-
-        if (desiredKey == "reader") {
-            disableForegroundDispatchInternal()
-            resetDiscoveryTechSafe()
-            try {
-                cardEmulation?.unsetPreferredService(this)
-            } catch (_: Exception) {
-            }
-            val flags = NfcAdapter.FLAG_READER_NFC_A or
-                NfcAdapter.FLAG_READER_NFC_B or
-                NfcAdapter.FLAG_READER_NFC_F or
-                NfcAdapter.FLAG_READER_NFC_V or
-                NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
-            val extras = Bundle().apply {
-                putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 1500)
-            }
-            try {
-                adapter.enableReaderMode(this, this, flags, extras)
-            } catch (_: Exception) {
-            }
-        } else {
-            // Do NOT intercept NFC tags when not reading/writing so physical stickers
-            // trigger normal Android system jumps (Alipay, browser, etc.) as expected.
-            disableReaderModeInternal()
-            disableForegroundDispatchInternal()
-
-            if (desiredKey == "hce") {
+            applySystemBars(isDark)
+            if (bgHex.startsWith("#")) {
                 try {
-                    val component = ComponentName(this, NdefHceService::class.java)
-                    cardEmulation?.setPreferredService(this, component)
+                    val c = Color.parseColor(bgHex)
+                    window.decorView.setBackgroundColor(c)
+                    if (::webView.isInitialized) webView.setBackgroundColor(c)
+                    if (::lockVeil.isInitialized) lockVeil.setBackgroundColor(c)
                 } catch (_: Exception) {
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            }
+        }
+    }
+
+    internal fun setBackIntercept(enabled: Boolean) {
+        runOnUiThread {
+            if (::backCallback.isInitialized) {
+                backCallback.isEnabled = enabled
+            }
+        }
+    }
+
+    internal fun isHapticEnabledInternal(): Boolean = hapticEnabled
+
+    internal fun setHapticEnabledInternal(enabled: Boolean) {
+        hapticEnabled = enabled
+        runOnUiThread {
+            if (::rootContainer.isInitialized) {
+                rootContainer.isHapticFeedbackEnabled = enabled
+            }
+            if (::webView.isInitialized) {
+                webView.isHapticFeedbackEnabled = enabled
+            }
+        }
+    }
+
+    internal fun hapticTickAsync(heavy: Boolean = false) {
+        if (!hapticEnabled) return
+        nfcExecutor.execute { hapticTick(heavy) }
+    }
+
+    internal fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                runOnUiThread {
                     try {
-                        adapter.setDiscoveryTechnology(
-                            this,
-                            NfcAdapter.FLAG_READER_DISABLE,
-                            NfcAdapter.FLAG_LISTEN_KEEP
-                        )
-                        listenOnlyActive = true
-                    } catch (_: Exception) {
-                        listenOnlyActive = false
+                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "POST_NOTIFICATIONS launch failed", e)
                     }
                 }
-            } else {
-                resetDiscoveryTechSafe()
-                try {
-                    cardEmulation?.unsetPreferredService(this)
-                } catch (_: Exception) {
-                }
             }
         }
-        currentRoutingKey = desiredKey
     }
 
-    private fun disableReaderModeInternal() {
-        try {
-            nfcAdapter?.disableReaderMode(this)
-        } catch (_: Exception) {
+    internal fun launchCardImagePicker(target: String) {
+        pendingImageTarget = if (target == "edit") "edit" else "create"
+        isPickingExternal = true
+        runOnUiThread {
+            try {
+                imagePickerLauncher.launch("image/*")
+            } catch (_: Exception) {
+                isPickingExternal = false
+                dispatchEvent(
+                    "onCardImagePicked",
+                    JSONObject().put("target", pendingImageTarget).put("ok", false).toString()
+                )
+            }
         }
     }
 
-    private fun pushHardwareStatus() {
-        val status = JSONObject().apply {
-            put("nfcSupported", nfcAdapter != null)
-            put("nfcEnabled", nfcAdapter?.isEnabled == true)
-            put("nfcMode", nfcMode)
-            put("scanMode", nfcMode == MODE_READ)
-            put("writeMode", nfcMode == MODE_WRITE)
-            put("writeLabel", pendingWriteLabel)
-            put("activeHceId", store.getActiveHceCardId())
-            put("activeRootCardId", store.getActiveRootCardId())
-            put("activeRootUid", store.getActiveRootUid())
-            put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
-            put("androidSdk", Build.VERSION.SDK_INT)
-            put("listenOnly", listenOnlyActive)
-            put("backgroundEmulation", store.isBackgroundEmulationEnabled())
+    internal fun launchQrImagePicker() {
+        isPickingExternal = true
+        runOnUiThread {
+            try {
+                qrPickerLauncher.launch("image/*")
+            } catch (_: Exception) {
+                isPickingExternal = false
+                dispatchEvent(
+                    "onQrImage",
+                    JSONObject().put("error", "无法打开相册，请粘贴分享码").toString()
+                )
+            }
         }
-        dispatchEvent("onHardwareStatus", status.toString())
     }
 
-    private fun dispatchEvent(handlerName: String, jsonPayload: String) {
+    internal fun launchArchivePicker(export: Boolean, password: String) {
+        runOnUiThread {
+            if (archivePass != null) return@runOnUiThread
+            archivePass = password.toCharArray()
+            isPickingExternal = true
+            try {
+                if (export) {
+                    archiveExportLauncher.launch("NFCVault-${System.currentTimeMillis()}.nfcv")
+                } else {
+                    archiveImportLauncher.launch(arrayOf("*/*"))
+                }
+            } catch (_: Exception) {
+                isPickingExternal = false
+                archivePass?.fill(' ')
+                archivePass = null
+                dispatchEvent("onArchive", JSONObject().put("error", "无法打开系统文件选择器").toString())
+            }
+        }
+    }
+
+    internal fun finishArchiveMerge(commit: Boolean) {
+        if (!commit) {
+            bgExecutor.execute { archive.discard() }
+            return
+        }
+        runArchiveWork { JSONObject().put("merged", archive.merge()) }
+    }
+
+    private fun handleArchiveUri(exporting: Boolean, uri: Uri?) {
+        val password = archivePass ?: return
+        archivePass = null
+        if (uri == null || uri.scheme != "content") {
+            password.fill(' ')
+            dispatchEvent("onArchive", JSONObject().put("cancel", true).toString())
+            return
+        }
+        runArchiveWork {
+            try {
+                if (exporting) JSONObject().put("exported", archive.export(uri, password))
+                else archive.preview(uri, password)
+            } finally {
+                password.fill(' ')
+            }
+        }
+    }
+
+    private fun runArchiveWork(block: () -> JSONObject) {
+        bgExecutor.execute {
+            val data = try {
+                block()
+            } catch (e: Exception) {
+                JSONObject().put(
+                    "error",
+                    when {
+                        e is javax.crypto.BadPaddingException -> "密码错误或文件受损"
+                        e.message == "备份超过 16 MiB 上限" -> e.message
+                        !e.message.isNullOrBlank() -> e.message
+                        else -> "操作未完成，请检查文件、密码、空间或卡包变动"
+                    }
+                )
+            } catch (_: StackOverflowError) {
+                JSONObject().put("error", "文件格式无效")
+            }
+            dispatchEvent("onArchive", data.toString())
+        }
+    }
+
+    internal fun dispatchEvent(handlerName: String, jsonPayload: String) {
         if (!::webView.isInitialized) return
         val quoted = JSONObject.quote(jsonPayload)
-        val js = "window.__vaultEvents && window.__vaultEvents.$handlerName && window.__vaultEvents.$handlerName(JSON.parse($quoted));"
+        val js =
+            "window.__vaultEvents && window.__vaultEvents.$handlerName && window.__vaultEvents.$handlerName(JSON.parse($quoted));"
         webView.post { webView.evaluateJavascript(js, null) }
     }
 
-    private fun hapticTick(heavy: Boolean = false) {
+    internal fun hapticTick(heavy: Boolean = false) {
         if (!hapticEnabled) return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -452,7 +561,20 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
                 val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
                 v.vibrate(VibrationEffect.createOneShot(if (heavy) 36 else 22, VibrationEffect.DEFAULT_AMPLITUDE))
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "hapticTick failed", e)
+        }
+    }
+
+    private fun applySystemBars(dark: Boolean) {
+        val style = if (dark) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        if (::webView.isInitialized) {
+            webView.setBackgroundColor(if (dark) Color.parseColor("#111113") else Color.parseColor("#F1F2F6"))
         }
     }
 
@@ -481,10 +603,12 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             .build()
 
         webView.settings.apply {
+            textZoom = 100
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = false
             allowContentAccess = false
+            setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
             useWideViewPort = true
@@ -492,7 +616,19 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
 
-        webView.addJavascriptInterface(VaultBridge(), "NFCVault")
+        val bridge = VaultWebBridge(
+            activity = this,
+            store = store,
+            rootEngine = rootEngine,
+            imageStore = imageStore,
+            nfcController = nfcController,
+            appLockManager = appLockManager,
+            webDavManager = webDavManager,
+            archive = archive,
+            bgExecutor = bgExecutor,
+            nfcExecutor = nfcExecutor
+        )
+        webView.addJavascriptInterface(bridge, "NFCVault")
         webView.webChromeClient = WebChromeClient()
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -507,364 +643,7 @@ class MainActivity : AppCompatActivity(), NfcAdapter.ReaderCallback {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
-                webView.post { ViewCompat.requestApplyInsets(view.rootView) }
-                pushHardwareStatus()
-            }
-        }
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        if (currentThemeMode == "auto") {
-            applySystemBars(isSystemDark(newConfig))
-        }
-        webView.post { ViewCompat.requestApplyInsets(webView.rootView) }
-    }
-
-    private fun isSystemDark(config: Configuration = resources.configuration): Boolean {
-        return (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    }
-
-    private fun applySystemBars(dark: Boolean) {
-        val style = if (dark) {
-            SystemBarStyle.dark(Color.TRANSPARENT)
-        } else {
-            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-        }
-        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
-        if (::webView.isInitialized) {
-            webView.setBackgroundColor(if (dark) Color.parseColor("#080809") else Color.parseColor("#F6F5F2"))
-        }
-    }
-
-    override fun onDestroy() {
-        HceKeepAliveService.onStoppedFromNotification = null
-        if (!store.isBackgroundEmulationEnabled()) {
-            store.clearActiveHce()
-            HceKeepAliveService.stop(this)
-        }
-        bgExecutor.shutdownNow()
-        nfcExecutor.shutdownNow()
-        webView.removeJavascriptInterface("NFCVault")
-        webView.destroy()
-        super.onDestroy()
-    }
-
-    private inner class VaultBridge {
-
-        @JavascriptInterface
-        fun onThemeChanged(mode: String, isDark: Boolean) {
-            currentThemeMode = mode
-            runOnUiThread { applySystemBars(isDark) }
-        }
-
-        @JavascriptInterface
-        fun setBackInterceptEnabled(enabled: Boolean) {
-            if (::backCallback.isInitialized && backCallback.isEnabled == enabled) return
-            runOnUiThread {
-                if (::backCallback.isInitialized && backCallback.isEnabled != enabled) {
-                    backCallback.isEnabled = enabled
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun triggerHaptic(heavy: Boolean) {
-            if (!hapticEnabled) return
-            nfcExecutor.execute { hapticTick(heavy) }
-        }
-
-        @JavascriptInterface
-        fun getHapticPreference(): Int = store.getHapticPreferenceState()
-
-        @JavascriptInterface
-        fun setHapticEnabled(enabled: Boolean) {
-            hapticEnabled = enabled
-            store.setHapticEnabled(enabled)
-            runOnUiThread {
-                if (::rootContainer.isInitialized) {
-                    rootContainer.isHapticFeedbackEnabled = enabled
-                }
-                if (::webView.isInitialized) {
-                    webView.isHapticFeedbackEnabled = enabled
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun setKeepScreenOn(enabled: Boolean) {
-            if (keepScreenOnState == enabled) return
-            keepScreenOnState = enabled
-            runOnUiThread {
-                if (enabled) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun triggerLocalCard(
-            ndefBase64: String,
-            kind: String,
-            payloadText: String,
-            wifiPass: String,
-            uid: String
-        ): String {
-            val res = LocalTriggerEngine.trigger(
-                this@MainActivity,
-                ndefBase64,
-                kind,
-                payloadText,
-                wifiPass,
-                uid
-            )
-            if (res.optBoolean("ok")) {
-                runOnUiThread { hapticTick(false) }
-            }
-            return res.toString()
-        }
-
-        @JavascriptInterface
-        fun pickCardImage(target: String) {
-            pendingImageTarget = if (target == "edit") "edit" else "create"
-            isPickingImage = true
-            runOnUiThread {
-                try {
-                    imagePickerLauncher.launch("image/*")
-                } catch (_: Exception) {
-                    val payload = JSONObject().apply {
-                        put("target", pendingImageTarget)
-                        put("ok", false)
-                    }
-                    dispatchEvent("onCardImagePicked", payload.toString())
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun deleteCardImage(fileName: String) {
-            if (fileName.isBlank()) return
-            bgExecutor.execute {
-                imageStore.deleteImage(fileName)
-            }
-        }
-
-        @JavascriptInterface
-        fun getCardsJson(): String = store.getCardsJson()
-
-        @JavascriptInterface
-        fun saveCardsJson(json: String): Boolean = store.saveCardsJson(json)
-
-        @JavascriptInterface
-        fun encodeNdef(kind: String, value1: String, value2: String): String {
-            return try {
-                val bytes = when (kind) {
-                    "url" -> NdefCodec.buildUriMessage(value1)
-                    "text" -> NdefCodec.buildTextMessage(value1)
-                    "wifi" -> NdefCodec.buildWifiMessage(value1, value2)
-                    "empty" -> NdefCodec.buildEmptyMessage()
-                    else -> ByteArray(0)
-                }
-                if (bytes.isEmpty()) "" else Base64.encodeToString(bytes, Base64.NO_WRAP)
-            } catch (_: Exception) {
-                ""
-            }
-        }
-
-        @JavascriptInterface
-        fun setScanMode(enabled: Boolean) {
-            lastTagUid = ""
-            lastTagAtMs = 0L
-            pendingWriteBytes = null
-            pendingWriteLabel = ""
-            nfcMode = if (enabled) MODE_READ else MODE_IDLE
-            nfcExecutor.execute {
-                syncNfcRouting()
-                pushHardwareStatus()
-            }
-        }
-
-        @JavascriptInterface
-        fun startWriteMode(ndefBase64: String, label: String): Boolean {
-            val decoded = try {
-                if (ndefBase64.isBlank()) null else Base64.decode(ndefBase64, Base64.DEFAULT)
-            } catch (_: Exception) {
-                null
-            }
-            if (decoded == null || decoded.isEmpty()) return false
-            lastTagUid = ""
-            lastTagAtMs = 0L
-            pendingWriteBytes = decoded
-            pendingWriteLabel = label
-            nfcMode = MODE_WRITE
-            nfcExecutor.execute {
-                syncNfcRouting()
-                pushHardwareStatus()
-            }
-            return true
-        }
-
-        @JavascriptInterface
-        fun stopWriteMode() {
-            lastTagUid = ""
-            lastTagAtMs = 0L
-            pendingWriteBytes = null
-            pendingWriteLabel = ""
-            if (nfcMode == MODE_WRITE) {
-                nfcMode = MODE_IDLE
-            }
-            nfcExecutor.execute {
-                syncNfcRouting()
-                pushHardwareStatus()
-            }
-        }
-
-        @JavascriptInterface
-        fun activateHceCard(cardId: String, cardName: String, ndefBase64: String): Boolean {
-            if (ndefBase64.isEmpty()) return false
-            store.setActiveHceCard(cardId, cardName, ndefBase64)
-            pendingWriteBytes = null
-            pendingWriteLabel = ""
-            nfcMode = MODE_IDLE
-            nfcExecutor.execute {
-                hapticTick(false)
-                HceKeepAliveService.sync(this@MainActivity, store)
-                syncNfcRouting()
-                pushHardwareStatus()
-            }
-            return true
-        }
-
-        @JavascriptInterface
-        fun stopHceEmulation() {
-            store.clearActiveHce()
-            nfcExecutor.execute {
-                HceKeepAliveService.stop(this@MainActivity)
-                syncNfcRouting()
-                pushHardwareStatus()
-            }
-        }
-
-        @JavascriptInterface
-        fun getBackgroundEmulation(): Boolean = store.isBackgroundEmulationEnabled()
-
-        @JavascriptInterface
-        fun setBackgroundEmulation(enabled: Boolean) {
-            store.setBackgroundEmulationEnabled(enabled)
-            runOnUiThread {
-                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val granted = ContextCompat.checkSelfPermission(
-                        this@MainActivity,
-                        Manifest.permission.POST_NOTIFICATIONS
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (!granted) {
-                        try {
-                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-                nfcExecutor.execute {
-                    HceKeepAliveService.sync(this@MainActivity, store)
-                    pushHardwareStatus()
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun getAcceptedDisclaimerVersion(): String = store.getAcceptedDisclaimerVersion()
-
-        @JavascriptInterface
-        fun acceptDisclaimer(version: String) {
-            store.setAcceptedDisclaimerVersion(version)
-        }
-
-        @JavascriptInterface
-        fun exitApp() {
-            store.clearActiveHce()
-            HceKeepAliveService.stop(this@MainActivity)
-            runOnUiThread {
-                finishAffinity()
-            }
-        }
-
-        @JavascriptInterface
-        fun openExternalUrl(url: String): Boolean {
-            val trimmed = url.trim()
-            if (!trimmed.startsWith("https://")) return false
-            return try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(intent)
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-        @JavascriptInterface
-        fun probeRootAsync() {
-            bgExecutor.execute {
-                val result = rootEngine.probeEnvironment()
-                dispatchEvent("onRootProbe", result.toString())
-            }
-        }
-
-        @JavascriptInterface
-        fun applyRootUidAsync(cardId: String, uid: String, sak: String) {
-            bgExecutor.execute {
-                val result = rootEngine.applyStaticUid(cardId, uid, sak)
-                runOnUiThread {
-                    if (result.optBoolean("ok")) hapticTick(false)
-                    pushHardwareStatus()
-                }
-                dispatchEvent("onRootAction", result.toString())
-            }
-        }
-
-        @JavascriptInterface
-        fun restoreRootUidAsync() {
-            bgExecutor.execute {
-                val result = rootEngine.restoreDefaultUid()
-                runOnUiThread {
-                    pushHardwareStatus()
-                }
-                dispatchEvent("onRootAction", result.toString())
-            }
-        }
-
-        @JavascriptInterface
-        fun setPreferredConfigPath(path: String) {
-            store.setPreferredConfigPath(path)
-        }
-
-        @JavascriptInterface
-        fun setSyncSak(enabled: Boolean) {
-            store.setSyncSakEnabled(enabled)
-        }
-
-        @JavascriptInterface
-        fun openNfcSettings() {
-            runOnUiThread {
-                try {
-                    startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
-                } catch (_: Exception) {
-                    try {
-                        startActivity(Intent(Settings.ACTION_SETTINGS))
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun copyText(text: String) {
-            runOnUiThread {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("NFC Vault", text))
+                nfcController.onPageReady()
             }
         }
     }

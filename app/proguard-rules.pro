@@ -1,4 +1,4 @@
--keep class com.nfcvault.app.MainActivity$VaultBridge {
+-keep class com.nfcvault.app.VaultWebBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
 -keep class com.nfcvault.app.NdefHceService { *; }

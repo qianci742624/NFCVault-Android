@@ -1,4 +1,20 @@
-const bridge = window.NFCVault;
+import { renderQrSvg } from "./qr.mjs";
+import { setupAppearance } from "./appearance.mjs";
+import { createMotion } from "./motion.mjs";
+import { setupLayouts, computeNearestSlotIndex } from "./layouts.mjs";
+import {
+  commitCardsTransaction,
+  deleteImageIfUnused,
+  logError,
+  normalizeCardPrivacy,
+  persistCardsRaw,
+} from "./storage.mjs";
+import { createHistoryStore } from "./history.mjs";
+import { bridge, hwState } from "./nfc.mjs";
+import { syncWalletEmulationBadges, triggerInlineTapFeedback } from "./wallet.mjs";
+import { cleanupOrphanBgImages } from "./editor.mjs";
+import { initSyncAndSecurity } from "./sync.mjs";
+import { createLabController } from "./lab.mjs";
 const THEME_KEY = "nfcvault-theme";
 const rootEl = document.documentElement;
 const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
@@ -7,36 +23,364 @@ const landscapeMedia = window.matchMedia("(min-width: 720px), (orientation: land
 const el = (id) => document.getElementById(id);
 
 let cards = [];
-let currentTab = "cards";      // cards | read | write
+let currentTab = "cards";      // cards | read | write | settings
 let splitTab = "read";         // read | write (landscape right pane)
 let currentKind = "url";
+const CARD_THEMES = ["copper", "glacier", "sage", "sand", "obsidian", "clay", "pearl"];
+const THEME_FAMILY = {
+  copper: "warm",
+  clay: "warm",
+  sand: "light",
+  pearl: "light",
+  obsidian: "dark",
+  glacier: "cool",
+  sage: "green",
+};
+
+function pickNextCardTheme(list = cards) {
+  const counts = Object.fromEntries(CARD_THEMES.map((t) => [t, 0]));
+  for (const c of list) {
+    if (c?.theme && counts[c.theme] !== undefined) counts[c.theme] += 1;
+  }
+  const last = list.length ? list[list.length - 1]?.theme : null;
+  const prev2 = list.length > 1 ? list[list.length - 2]?.theme : null;
+  let best = CARD_THEMES[0];
+  let bestScore = Infinity;
+  for (let i = 0; i < CARD_THEMES.length; i++) {
+    const t = CARD_THEMES[i];
+    let score = counts[t] * 12 + i * 0.1;
+    if (last) {
+      if (t === last) score += 1000;
+      else if (THEME_FAMILY[t] && THEME_FAMILY[t] === THEME_FAMILY[last]) score += 320;
+    }
+    if (prev2) {
+      if (t === prev2) score += 90;
+      else if (THEME_FAMILY[t] && THEME_FAMILY[t] === THEME_FAMILY[prev2]) score += 30;
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      best = t;
+    }
+  }
+  return best;
+}
+
+function nextAutoCardName(base) {
+  const used = new Set(cards.map((c) => (c?.name || "").trim()));
+  let n = 1;
+  while (used.has(`${base}${n}`)) n += 1;
+  return `${base}${n}`;
+}
+
+function setCreateSwatch(theme) {
+  selectedSwatch = CARD_THEMES.includes(theme) ? theme : pickNextCardTheme();
+  for (const s of document.querySelectorAll("#create-swatches .swatch")) {
+    const selected = s.dataset.themeCard === selectedSwatch;
+    s.classList.toggle("is-selected", selected);
+    s.setAttribute("aria-pressed", String(selected));
+  }
+}
+
 let selectedSwatch = "copper";
 let editSwatch = "copper";
+let editPattern = "none";
+const VALID_CARD_PATTERNS = new Set(["none", "chevron", "topo", "wave", "glyph"]);
+const CARD_THEME_HEX = {
+  copper: "#b5633a",
+  obsidian: "#24262b",
+  sage: "#2b6e5d",
+  glacier: "#32618c",
+  alipay: "#1677ff",
+  sand: "#e3d6bc",
+  clay: "#915249",
+  pearl: "#e7e6e1",
+  wechat: "#07c160",
+  crimson: "#d13b47",
+  indigo: "#5856d6",
+  amber: "#d97724",
+  teal: "#0f8f9e",
+};
+function isHexColor(v) {
+  return /^#[0-9a-f]{6}$/i.test(String(v || "").trim());
+}
+function isLightHex(hex) {
+  if (!isHexColor(hex)) return false;
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.56;
+}
+function applyCardThemeVisual(elNode, theme) {
+  if (!elNode) return;
+  const raw = String(theme || "copper").trim();
+  if (isHexColor(raw)) {
+    const hex = raw.toLowerCase();
+    elNode.dataset.cardTheme = isLightHex(hex) ? "custom-light" : "custom-dark";
+    elNode.style.setProperty("--card-color", hex);
+  } else {
+    elNode.dataset.cardTheme = CARD_THEME_HEX[raw] ? raw : "copper";
+    elNode.style.removeProperty("--card-color");
+  }
+}
+const glyphBitmapCache = new Map();
+function mixRgbHex(baseHex, inkHex, ratio) {
+  const b = [1, 3, 5].map((i) => parseInt(baseHex.slice(i, i + 2), 16));
+  const k = [1, 3, 5].map((i) => parseInt(inkHex.slice(i, i + 2), 16));
+  const r = Math.round(b[0] * (1 - ratio) + k[0] * ratio);
+  const g = Math.round(b[1] * (1 - ratio) + k[1] * ratio);
+  const bl = Math.round(b[2] * (1 - ratio) + k[2] * ratio);
+  return `rgb(${r},${g},${bl})`;
+}
+function resolveCardGlyph(card) {
+  const custom = [...String(card?.patternText || "").trim()].slice(0, 2).join("");
+  if (custom) return custom;
+  const first = [...String(card?.name || "").trim()][0];
+  return first || "卡";
+}
+function getGlyphBitmapUrl(glyph, theme, sameTone = false) {
+  const darkUi = rootEl.dataset.effective === "dark";
+  let baseHex = isHexColor(theme)
+    ? theme.toLowerCase()
+    : ((theme === "pearl" && darkUi) ? "#e2e1dc" : (CARD_THEME_HEX[theme] || "#32618c"));
+  if (sameTone) {
+    const b = [1, 3, 5].map((i) => Math.round(parseInt(baseHex.slice(i, i + 2), 16) * 0.91));
+    baseHex = "#" + b.map((v) => v.toString(16).padStart(2, "0")).join("");
+  }
+  const isLight = isHexColor(theme) ? isLightHex(baseHex) : (theme === "pearl" || theme === "sand");
+  const fontFam = getComputedStyle(rootEl).getPropertyValue("--font-sans").trim() || "sans-serif";
+  const key = `${glyph}|${baseHex}|${isLight ? "L" : "D"}|${fontFam.slice(0, 24)}`;
+  const cached = glyphBitmapCache.get(key);
+  if (cached) return cached;
+
+  const scale = 2; // crisp 2x retina bitmap (680x428), rendered once & GPU-cached
+  const cw = 340, ch = 214;
+  const canvas = document.createElement("canvas");
+  canvas.width = cw * scale;
+  canvas.height = ch * scale;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+  ctx.scale(scale, scale);
+
+  const inkHex = isLight ? "#1f2024" : "#ffffff";
+  const isTwo = [...glyph].length > 1;
+  const cx = isTwo ? 216 : 230;
+  const cy = isTwo ? 124 : 128;
+  const size = isTwo ? 112 : 164;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate((-8 * Math.PI) / 180);
+  ctx.font = `800 ${size}px ${fontFam}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+
+  const count = 14;
+  for (let i = count - 1; i >= 0; i--) {
+    const w = 18 + i * 24;
+    const t = i / (count - 1);
+    const ratio = isLight ? (0.145 - t * 0.10) : (0.23 - t * 0.16);
+    ctx.strokeStyle = mixRgbHex(baseHex, inkHex, ratio);
+    ctx.lineWidth = w;
+    ctx.strokeText(glyph, 0, 0);
+
+    ctx.strokeStyle = baseHex;
+    ctx.fillStyle = baseHex;
+    ctx.lineWidth = w - 3.0;
+    ctx.strokeText(glyph, 0, 0);
+    ctx.fillText(glyph, 0, 0);
+  }
+  ctx.fillStyle = mixRgbHex(baseHex, inkHex, isLight ? 0.13 : 0.20);
+  ctx.fillText(glyph, 0, 0);
+  ctx.restore();
+
+  const url = canvas.toDataURL("image/png");
+  if (glyphBitmapCache.size > 40) glyphBitmapCache.clear();
+  glyphBitmapCache.set(key, url);
+  return url;
+}
+function normalizeCardPattern(v) {
+  return VALID_CARD_PATTERNS.has(v) ? v : "none";
+}
+function getDefaultCardPattern() {
+  return normalizeCardPattern(rootEl.dataset.defaultCardPattern || "none");
+}
+const DEFAULT_BG_STYLE = {
+  opacity: 100,
+  scale: 100,
+  posX: 50,
+  posY: 50,
+  scrim: 35,
+  blur: 0,
+  ink: "auto",
+  hideName: false,
+};
+
+function normalizeBgStyle(raw) {
+  const s = raw && typeof raw === "object" ? raw : {};
+  const clampNum = (v, min, max, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  return {
+    opacity: clampNum(s.opacity, 20, 100, DEFAULT_BG_STYLE.opacity),
+    scale: clampNum(s.scale, 100, 220, DEFAULT_BG_STYLE.scale),
+    posX: clampNum(s.posX, 0, 100, DEFAULT_BG_STYLE.posX),
+    posY: clampNum(s.posY, 0, 100, DEFAULT_BG_STYLE.posY),
+    scrim: clampNum(s.scrim, 0, 80, DEFAULT_BG_STYLE.scrim),
+    blur: clampNum(s.blur, 0, 12, DEFAULT_BG_STYLE.blur),
+    ink: ["auto", "light", "dark"].includes(s.ink) ? s.ink : "auto",
+    hideName: Boolean(s.hideName),
+  };
+}
+
+function applyCardBgStyle(cardEl, imgEl, scrimEl, rawStyle, hasCustomBg) {
+  if (!cardEl) return;
+  if (!hasCustomBg) {
+    delete cardEl.dataset.bgInk;
+    cardEl.classList.remove("is-pure-image");
+    cardEl.style.removeProperty("--bg-scrim");
+    cardEl.style.removeProperty("background");
+    if (imgEl) {
+      imgEl.style.opacity = "";
+      imgEl.style.objectPosition = "";
+      imgEl.style.transformOrigin = "";
+      imgEl.style.transform = "";
+      imgEl.style.filter = "";
+    }
+    if (scrimEl) scrimEl.style.removeProperty("--bg-scrim");
+    return;
+  }
+  const st = normalizeBgStyle(rawStyle);
+  const effectiveInk = st.ink === "auto" ? "light" : st.ink;
+  cardEl.dataset.bgInk = effectiveInk;
+  cardEl.classList.toggle("is-pure-image", st.hideName);
+  // Blend translucent images into the card's theme color instead of milky gray / stack bleed
+  if (st.opacity < 100) {
+    cardEl.style.background = "var(--card-color, #24262b)";
+  } else {
+    cardEl.style.removeProperty("background");
+  }
+  const scrimAlpha = (st.scrim / 100).toFixed(3);
+  cardEl.style.setProperty("--bg-scrim", scrimAlpha);
+  if (scrimEl) scrimEl.style.setProperty("--bg-scrim", scrimAlpha);
+  if (imgEl) {
+    const bleed = st.blur > 0 ? (1 + st.blur * 0.015) : 1;
+    const scaleVal = ((st.scale / 100) * bleed).toFixed(3);
+    const posStr = `${st.posX.toFixed(1)}% ${st.posY.toFixed(1)}%`;
+    imgEl.style.opacity = (st.opacity / 100).toFixed(2);
+    imgEl.style.objectPosition = posStr;
+    imgEl.style.transformOrigin = posStr;
+    imgEl.style.transform = scaleVal !== "1.000" ? `scale(${scaleVal})` : "";
+    imgEl.style.filter = st.blur > 0 ? `blur(${st.blur}px)` : "";
+  }
+}
+
+let createBgStyle = { ...DEFAULT_BG_STYLE };
+let editBgStyle = { ...DEFAULT_BG_STYLE };
+let bgEditorOpen = false;
+let bgEditorTarget = null;
+let bgEditorCardId = "";
+let pendingDirectBgCardId = "";
+let cardMenuOpen = false;
+let cardMenuCardId = "";
+let cardMenuOpenedAt = 0;
+let bgEditorDraft = { ...DEFAULT_BG_STYLE };
+let editInitialWifi = null;
+let editInitialPayload = "";
+
+function describeCardNdef(card) {
+  if (!card?.ndefBase64 || typeof bridge?.describeNdef !== "function") return null;
+  try {
+    const raw = bridge.describeNdef(card.ndefBase64);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function repairCardPayloadFromNdef(card) {
+  if (!card || !card.ndefBase64 || card.kind === "uid") return false;
+  const uid = (card.uid || "").trim();
+  const badPayload = !card.payloadText || (uid && card.payloadText.trim() === uid);
+  const badSummary = !card.summary || (uid && card.summary.trim() === uid);
+  const missingWifiPass = card.kind === "wifi" && !card.wifiPass;
+  if (!badPayload && !badSummary && !missingWifiPass) return false;
+  const info = describeCardNdef(card);
+  if (!info) return false;
+  let changed = false;
+  if (badPayload && info.payloadText) { card.payloadText = info.payloadText; changed = true; }
+  if (badSummary && info.summary) { card.summary = info.summary; changed = true; }
+  if (missingWifiPass && info.wifiPass) { card.wifiPass = info.wifiPass; changed = true; }
+  return changed;
+}
+let focusOpenRenderTimer = null;
+let focusSwitchAnim = null;
+let focusSwitchToken = 0;
+let focusSpringTimer = null;
 let createBgFile = "";
 let editBgFile = "";
 let editTempBgFiles = [];
 let scannedData = null;
 let editingCardId = null;
-const emuState = {
-  mode: "idle",        // "idle" | "inline" | "fullscreen"
-  activeCardId: "",    // currently emulating card ID
-  inlineCardId: "",    // card explicitly activated via top-right quick toggle
-  focusCardId: "",     // card currently open in fullscreen stage
-  closingCardId: "",   // card currently flying back to stack
-  activeAnim: null,    // active Web Animations API Animation on #focus-card
-};
-let hasInitialHwSync = false;
-let hasProbedRoot = false;
-let rootProbeDeferredTimer = null;
+let focusCardId = null;
 let editSheetOpen = false;
 let settingsSheetOpen = false;
 let disclaimerOpen = false;
 let disclaimerMandatory = false;
-let flipGen = 0;
-
-const DISCLAIMER_VERSION = "v1";
-const DISCLAIMER_KEY = "nfcvault-disclaimer-version";
-const GITHUB_REPO_URL = "https://github.com/qianci742624/NFCVault-Android";
+let detail = null;
+const task = el("confirm-task");
+const panel = el("vault-panel");
+const compose = el("compose");
+let pendingTask = null;
+function confirmTask(title, copy, ok, action, danger = false) {
+  if (task.open) return;
+  pendingTask = action;
+  el("task-title").textContent = title;
+  el("task-copy").textContent = copy;
+  const okBtn = el("task-ok");
+  okBtn.textContent = ok;
+  okBtn.classList.toggle("btn-danger", Boolean(danger));
+  okBtn.classList.toggle("btn-soft", !danger);
+  task.showModal();
+  syncBackInterceptor();
+}
+function dismissTask() {
+  pendingTask = null;
+  const okBtn = el("task-ok");
+  okBtn.classList.remove("btn-danger");
+  okBtn.classList.add("btn-soft");
+  if (task.open) task.close();
+  syncBackInterceptor();
+}
+el("task-cancel").onclick = dismissTask;
+task.oncancel = dismissTask;
+el("task-ok").onclick = () => {
+  const run = pendingTask;
+  dismissTask();
+  run?.();
+};
+let settingsHomeScroll = 0;
+function openDetail(button) {
+  const nextDetail = button?.dataset.detail ?? null;
+  if (detail === null && nextDetail !== null) {
+    settingsHomeScroll = landscapeMedia.matches ? el("settings-sheet").scrollTop : window.scrollY;
+  }
+  detail = nextDetail;
+  rootEl.classList.toggle("in-detail", detail !== null);
+  el("settings-home").hidden = detail !== null;
+  el("detail-back").hidden = detail === null;
+  el("detail-title").textContent = button?.querySelector("span")?.textContent || "设置";
+  document.querySelectorAll(".detail").forEach(page => page.hidden = page.id !== "detail-" + detail);
+  const restoreY = detail === null ? settingsHomeScroll : 0;
+  if (landscapeMedia.matches) el("settings-sheet").scrollTop = restoreY;
+  else window.scrollTo(0, restoreY);
+  if (detail !== "5" && typeof stopLabTools === "function") stopLabTools(true);
+  if (detail === "3" && !rootProbedOnce) triggerRootProbe(false);
+  syncBackInterceptor();
+}
+el("detail-back").onclick = () => openDetail(null);
+document.querySelectorAll("[data-detail]").forEach(btn => btn.onclick = () => openDetail(btn));
 
 const SETTINGS_KEY = "nfcvault-settings-v1";
 let userSettings = {
@@ -46,27 +390,35 @@ let userSettings = {
   autoWrite: false,
   keepAwake: true,
   haptic: true,
-  bgEmulation: false,
+  autoProbeRoot: true,
 };
+let inlineCardId = "";
+let rootProbedOnce = false;
+let rootProbing = false;
+function triggerRootProbe(silent = false) {
+  if (rootProbing || !bridge?.probeRootAsync) return;
+  rootProbing = true;
+  if (!silent) el("root-state").textContent = "检测中…";
+  const btn = el("root-refresh");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "检测中…";
+  }
+  try {
+    bridge.probeRootAsync();
+  } catch {
+    rootProbing = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "检测 Root";
+    }
+  }
+}
 
 // Physical Write State
-let selectedWriteSourceId = ""; // "__scanned__" | "__wipe__" | card.id
+let selectedWriteSourceId = ""; // "__scanned__" | card.id
 let writeSessionCount = 0;
 
-let hwState = {
-  nfcSupported: true,
-  nfcEnabled: true,
-  nfcMode: "idle",
-  scanMode: false,
-  writeMode: false,
-  writeLabel: "",
-  listenOnly: false,
-  lastApduStatus: "",
-  activeHceId: "",
-  activeRootCardId: "",
-  activeRootUid: "",
-  deviceModel: "",
-};
 
 // Block accidental text selection outside inputs
 document.addEventListener("selectstart", (e) => {
@@ -81,23 +433,22 @@ document.addEventListener("contextmenu", (e) => {
 // ---------------------------------------------------------------------------
 // 1. Native Android Back Stack Sync
 // ---------------------------------------------------------------------------
-function syncSheetDepthClass() {
-  document.body.classList.toggle("has-sheet-open", editSheetOpen || settingsSheetOpen);
-}
-
 function syncBackInterceptor() {
   const inSubTab = !landscapeMedia.matches && currentTab !== "cards";
-  const shouldIntercept = disclaimerOpen || editSheetOpen || settingsSheetOpen || Boolean(emuState.focusCardId) || inSubTab;
+  const shouldIntercept = disclaimerOpen || cardMenuOpen || bgEditorOpen || panel.open || compose.open || task.open || editSheetOpen || settingsSheetOpen || Boolean(focusCardId) || inSubTab;
   try {
     bridge?.setBackInterceptEnabled?.(shouldIntercept);
-  } catch {}
+  } catch (err) { logError("app", err); }
 }
 
 function handleNativeBack() {
-  if (disclaimerOpen) {
-    if (!disclaimerMandatory) closeDisclaimerModal();
-    return;
-  }
+  if (disclaimerOpen) { if (!disclaimerMandatory) closeDisclaimerModal(); return; }
+  if (cardMenuOpen) return closeCardMenu();
+  if (bgEditorOpen) return closeBgEditor(true);
+  if (panel.open) return closePanel();
+  if (compose.open) return compose.close();
+  if (task.open) return dismissTask();
+  if (detail !== null && (settingsSheetOpen || currentTab === "settings")) return openDetail(null);
   if (editSheetOpen) {
     closeEditSheet(false);
     return;
@@ -106,7 +457,7 @@ function handleNativeBack() {
     setSettingsSheetOpen(false);
     return;
   }
-  if (emuState.focusCardId) {
+  if (focusCardId) {
     stopAllEmulationAndCloseFocus();
     return;
   }
@@ -120,31 +471,34 @@ function handleNativeBack() {
 // ---------------------------------------------------------------------------
 // 2. Theme & Safe Insets
 // ---------------------------------------------------------------------------
+const appearance = setupAppearance({
+  onEffectiveChange(mode, isDark, bgHex) {
+    try { bridge?.onThemeChanged?.(mode, isDark, bgHex || ""); } catch (err) { logError("app", err); }
+  },
+  onHaptic() {},
+});
 const themeButtons = [...document.querySelectorAll(".theme-btn")];
 
 function applyTheme(mode, persist = true) {
   const valid = mode === "light" || mode === "dark" ? mode : "auto";
   rootEl.setAttribute("data-theme", valid);
+  appearance.refresh();
   for (const btn of themeButtons) {
     btn.setAttribute("aria-pressed", String(btn.dataset.themeValue === valid));
   }
-  const labelNode = el("theme-current-label");
-  if (labelNode) {
-    labelNode.textContent = valid === "light" ? "浅色" : (valid === "dark" ? "深色" : "跟随系统");
-  }
   if (persist) {
-    try { localStorage.setItem(THEME_KEY, valid); } catch {}
+    try { localStorage.setItem(THEME_KEY, valid); } catch (err) { logError("app", err); }
   }
-  const isDark = valid === "dark" || (valid === "auto" && darkMedia.matches);
-  try { bridge?.onThemeChanged?.(valid, isDark); } catch {}
+  const isDark = rootEl.dataset.effective === "dark";
+  try { bridge?.onThemeChanged?.(valid, isDark); } catch (err) { logError("app", err); }
 }
 
 let initTheme = "auto";
-try { initTheme = localStorage.getItem(THEME_KEY) || "auto"; } catch {}
+try { initTheme = localStorage.getItem(THEME_KEY) || "auto"; } catch (err) { logError("app", err); }
 applyTheme(initTheme, false);
 
 for (const btn of themeButtons) {
-  btn.addEventListener("click", () => { applyTheme(btn.dataset.themeValue); emitHaptic(false) });
+  btn.addEventListener("click", () => applyTheme(btn.dataset.themeValue));
 }
 darkMedia.addEventListener("change", () => {
   if (rootEl.getAttribute("data-theme") === "auto") applyTheme("auto", false);
@@ -173,16 +527,20 @@ function loadSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) userSettings = { ...userSettings, ...JSON.parse(raw) };
-  } catch {}
+  } catch (err) { logError("app", err); }
 }
 
 function saveSettings() {
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(userSettings)); } catch {}
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(userSettings)); } catch (err) { logError("app", err); }
 }
 
 function emitHaptic(heavy = false) {
   if (!userSettings.haptic) return;
-  try { bridge?.triggerHaptic?.(Boolean(heavy)); } catch {}
+  try { bridge?.triggerHaptic?.(Boolean(heavy)); } catch (err) { logError("app", err); }
+}
+
+function syncWalletBadges() {
+  syncWalletEmulationBadges(cards, { inlineCardId, focusCardId });
 }
 
 const densityButtons = [...document.querySelectorAll(".density-btn")];
@@ -194,23 +552,20 @@ function applySettings() {
   for (const btn of densityButtons) {
     btn.setAttribute("aria-pressed", String(btn.dataset.density === validDensity));
   }
-  if (typeof bridge?.getBackgroundEmulation === "function") {
-    try { userSettings.bgEmulation = Boolean(bridge.getBackgroundEmulation()); } catch {}
-  }
-  el("setting-bg-emulation").checked = Boolean(userSettings.bgEmulation);
-  el("setting-default-hide").checked = Boolean(userSettings.defaultHide);
-  el("setting-auto-read").checked = Boolean(userSettings.autoRead);
-  el("setting-auto-write").checked = Boolean(userSettings.autoWrite);
   if (typeof bridge?.getHapticPreference === "function") {
     try {
       const pref = bridge.getHapticPreference();
       if (pref === 0 || pref === 1) userSettings.haptic = pref === 1;
-    } catch {}
+    } catch (err) { logError("app", err); }
   }
+  el("setting-default-hide").checked = Boolean(userSettings.defaultHide);
+  el("setting-auto-read").checked = Boolean(userSettings.autoRead);
+  if (el("setting-auto-write")) el("setting-auto-write").checked = Boolean(userSettings.autoWrite);
   el("setting-keep-awake").checked = Boolean(userSettings.keepAwake);
   el("setting-haptic").checked = Boolean(userSettings.haptic);
-  try { bridge?.setHapticEnabled?.(Boolean(userSettings.haptic)); } catch {}
-  try { bridge?.setKeepScreenOn?.(Boolean(emuState.focusCardId && userSettings.keepAwake)); } catch {}
+  el("setting-auto-root").checked = userSettings.autoProbeRoot !== false;
+  try { bridge?.setHapticEnabled?.(Boolean(userSettings.haptic)); } catch (err) { logError("app", err); }
+  try { bridge?.setKeepScreenOn?.(Boolean(focusCardId && userSettings.keepAwake)); } catch (err) { logError("app", err); }
 }
 
 loadSettings();
@@ -221,13 +576,11 @@ for (const btn of densityButtons) {
     userSettings.density = btn.dataset.density;
     saveSettings();
     applySettings();
-    emitHaptic(false)
   });
 }
 
 el("setting-default-hide").addEventListener("change", (e) => {
   userSettings.defaultHide = e.target.checked;
-  el("create-hide-info").checked = userSettings.defaultHide;
   saveSettings();
   updateClearButtonState();
 });
@@ -237,7 +590,7 @@ el("setting-auto-read").addEventListener("change", (e) => {
   saveSettings();
 });
 
-el("setting-auto-write").addEventListener("change", (e) => {
+el("setting-auto-write")?.addEventListener("change", (e) => {
   userSettings.autoWrite = e.target.checked;
   saveSettings();
 });
@@ -245,105 +598,49 @@ el("setting-auto-write").addEventListener("change", (e) => {
 el("setting-keep-awake").addEventListener("change", (e) => {
   userSettings.keepAwake = e.target.checked;
   saveSettings();
-  try { bridge?.setKeepScreenOn?.(Boolean(emuState.focusCardId && userSettings.keepAwake)); } catch {}
+  try { bridge?.setKeepScreenOn?.(Boolean(focusCardId && userSettings.keepAwake)); } catch (err) { logError("app", err); }
 });
 
 el("setting-haptic").addEventListener("change", (e) => {
   userSettings.haptic = e.target.checked;
   saveSettings();
-  try { bridge?.setHapticEnabled?.(userSettings.haptic); } catch {}
+  try { bridge?.setHapticEnabled?.(userSettings.haptic); } catch (err) { logError("app", err); }
 });
 
-el("setting-bg-emulation").addEventListener("change", (e) => {
-  userSettings.bgEmulation = e.target.checked;
+el("setting-auto-root").addEventListener("change", (e) => {
+  userSettings.autoProbeRoot = e.target.checked;
   saveSettings();
-  try { bridge?.setBackgroundEmulation?.(userSettings.bgEmulation); } catch {}
-  showToast(userSettings.bgEmulation ? "已开启后台模拟（切出将通过通知栏保活）" : "已关闭后台模拟（切出自动停止）", false);
+  if (userSettings.autoProbeRoot && !rootProbedOnce) triggerRootProbe(false);
 });
 
 el("setting-open-nfc").addEventListener("click", () => bridge?.openNfcSettings());
 
-el("setting-open-github").addEventListener("click", () => {
-  const opened = bridge?.openExternalUrl?.(GITHUB_REPO_URL);
-  if (opened === false) {
-    bridge?.copyText?.(GITHUB_REPO_URL);
-    showToast("已复制 GitHub 仓库地址", false);
-  }
-});
-
-// Disclaimer Modal Controller (Mandatory on first launch, read-only review in Settings)
-function openDisclaimerModal(mandatory) {
-  disclaimerMandatory = Boolean(mandatory);
-  disclaimerOpen = true;
-  el("disclaimer-actions-mandatory").hidden = !disclaimerMandatory;
-  el("disclaimer-actions-review").hidden = disclaimerMandatory;
-  el("disclaimer-backdrop").classList.add("is-open");
-  el("disclaimer-backdrop").setAttribute("aria-hidden", "false");
-  el("disclaimer-modal").classList.add("is-open");
-  el("disclaimer-modal").setAttribute("aria-hidden", "false");
-  syncBackInterceptor();
-}
-
-function closeDisclaimerModal() {
-  if (disclaimerMandatory) return;
-  disclaimerOpen = false;
-  el("disclaimer-backdrop").classList.remove("is-open");
-  el("disclaimer-backdrop").setAttribute("aria-hidden", "true");
-  el("disclaimer-modal").classList.remove("is-open");
-  el("disclaimer-modal").setAttribute("aria-hidden", "true");
-  syncBackInterceptor();
-}
-
-function checkFirstLaunchDisclaimer() {
-  let accepted = "";
-  try {
-    accepted = bridge?.getAcceptedDisclaimerVersion?.() || localStorage.getItem(DISCLAIMER_KEY) || "";
-  } catch {}
-  if (accepted !== DISCLAIMER_VERSION) {
-    openDisclaimerModal(true);
-  }
-}
-
-el("disclaimer-accept").addEventListener("click", () => {
-  try { bridge?.acceptDisclaimer?.(DISCLAIMER_VERSION); } catch {}
-  try { localStorage.setItem(DISCLAIMER_KEY, DISCLAIMER_VERSION); } catch {}
-  disclaimerMandatory = false;
-  closeDisclaimerModal();
-  emitHaptic(false)
-});
-
-el("disclaimer-decline").addEventListener("click", () => {
-  if (bridge?.exitApp) {
-    bridge.exitApp();
-  } else {
-    showToast("不同意免责协议无法使用本应用", true);
-  }
-});
-
-el("disclaimer-close").addEventListener("click", closeDisclaimerModal);
-el("disclaimer-backdrop").addEventListener("click", () => {
-  if (!disclaimerMandatory) closeDisclaimerModal();
-});
-el("setting-open-disclaimer").addEventListener("click", () => openDisclaimerModal(false));
-
 // ---------------------------------------------------------------------------
-// 3. 3-Tab Navigation (卡包 / 读取 / 写入) & Landscape Split Switch
+// 3. Four tabs & Landscape Split Switch
 // ---------------------------------------------------------------------------
 const dockButtons = [...document.querySelectorAll(".dock-btn")];
 const splitButtons = [...document.querySelectorAll(".seg-btn")];
-const tabPanels = [...document.querySelectorAll(".tab-panel")];
+const tabPanels = [...document.querySelectorAll(".tab-panel"), el("settings-sheet")];
+el("settings-sheet").dataset.panel = "settings";
+const dock = document.querySelector(".floating-dock");
+const names = dockButtons.map(btn => btn.dataset.tab);
+document.querySelector(".shell").append(el("settings-sheet"));
+// Only direct dock interactions give feedback. Back and NFC intents stay silent.
+function chooseDockTab(name) {
+  emitHaptic(false);
+  if (name !== currentTab) selectTab(name);
+}
+const walletLayouts = setupLayouts(() => {
+  emitHaptic(false);
+});
+const motion = createMotion(dock, names, () => currentTab, chooseDockTab, walletLayouts);
 const secondaryPanels = [...document.querySelectorAll(".secondary-grid > .tab-panel")];
 
-function ensureDefaultWriteSource() {
-  if (selectedWriteSourceId && resolveWritePayload(selectedWriteSourceId)) return;
-  if (scannedData?.hasNdef) {
-    selectedWriteSourceId = "__scanned__";
-    return;
-  }
-  const firstWritable = cards.find((c) => Boolean(c.ndefBase64));
-  if (firstWritable) {
-    selectedWriteSourceId = firstWritable.id;
-  }
+function maybeAutoArmWrite(forceArm = false) {
+  if (!forceArm && !userSettings.autoWrite) return;
+  if (hwState.writeMode || !hwState.nfcEnabled || hwState.activeHceId) return;
+  const data = resolveWritePayload(selectedWriteSourceId);
+  if (data?.ndefBase64) beginWrite("batch", data.ndefBase64);
 }
 
 function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
@@ -357,14 +654,10 @@ function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
     p.classList.toggle("is-split-active", p.dataset.panel === splitTab);
   }
   if (splitTab === "write") {
-    const shouldArm = forceArmWrite || (armHardware && userSettings.autoWrite);
-    if (shouldArm) ensureDefaultWriteSource();
     renderWriteSources();
-    if (shouldArm && selectedWriteSourceId) {
-      armSelectedWriteSource();
-    } else if (armHardware) {
+    if (armHardware || forceArmWrite) {
       bridge?.setScanMode(false);
-      bridge?.stopWriteMode();
+      maybeAutoArmWrite(forceArmWrite);
     }
   } else {
     bridge?.stopWriteMode();
@@ -376,14 +669,17 @@ function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
   }
 }
 
-const TAB_ORDER = { cards: 0, read: 1, write: 2 };
-
-function selectTab(name, forceArmWrite = false) {
-  const prevTab = currentTab;
-  const nextTab = ["cards", "read", "write"].includes(name) ? name : "cards";
-  const dir = (TAB_ORDER[nextTab] ?? 0) - (TAB_ORDER[prevTab] ?? 0);
-  currentTab = nextTab;
-
+function selectTab(name, armHardware = true, forceArmWrite = false) {
+  if (!names.includes(name)) return;
+  const old = currentTab;
+  if (old === "settings" && detail !== null) openDetail(null);
+  const finish = motion.begin(old, name, tabPanels, landscapeMedia.matches);
+  currentTab = name;
+  rootEl.dataset.page = name;
+  motion.move(names.indexOf(name));
+  if (!landscapeMedia.matches) {
+    el("settings-sheet").setAttribute("aria-hidden", String(name !== "settings"));
+  }
   for (const btn of dockButtons) {
     const active = btn.dataset.tab === currentTab;
     btn.classList.toggle("is-active", active);
@@ -391,87 +687,53 @@ function selectTab(name, forceArmWrite = false) {
     else btn.removeAttribute("aria-current");
   }
   for (const p of tabPanels) {
-    const active = p.dataset.panel === currentTab;
-    p.classList.remove("anim-from-right", "anim-from-left");
-    if (active && dir !== 0) {
-      p.classList.add(dir > 0 ? "anim-from-right" : "anim-from-left");
-    }
-    p.classList.toggle("is-active", active);
+    p.classList.toggle("is-active", p.dataset.panel === currentTab);
   }
 
+  finish();
+  syncBackInterceptor();
+  if (!armHardware) return;
   if (currentTab === "read") {
     selectSplitTab("read", false);
     bridge?.setScanMode(Boolean(userSettings.autoRead));
   } else if (currentTab === "write") {
     selectSplitTab("write", false);
-    const shouldArm = forceArmWrite || Boolean(userSettings.autoWrite);
-    if (shouldArm) ensureDefaultWriteSource();
-    renderWriteSources();
-    if (shouldArm && selectedWriteSourceId) {
-      armSelectedWriteSource();
-    } else {
-      bridge?.setScanMode(false);
-      bridge?.stopWriteMode();
-    }
+    bridge?.setScanMode(false);
+    maybeAutoArmWrite(forceArmWrite);
   } else {
-    // cards tab: turn off read/write modes so HCE emulation works cleanly
+    // Leave scanning and writing when navigating to cards or settings.
     if (!landscapeMedia.matches) {
       bridge?.stopWriteMode();
       bridge?.setScanMode(false);
     }
   }
-  updateDockIndicator();
-  syncBackInterceptor();
-  window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-  syncTopbarScrolled();
 }
-
-let topbarIsScrolled = false;
-function syncTopbarScrolled() {
-  const bar = el("topbar");
-  if (!bar) return;
-  const p1 = document.querySelector(".pane-primary");
-  const p2 = document.querySelector(".secondary-grid");
-  const scrolled =
-    (window.scrollY || document.documentElement.scrollTop || 0) > 8 ||
-    Boolean(p1 && p1.scrollTop > 8) ||
-    Boolean(p2 && p2.scrollTop > 8);
-  if (scrolled !== topbarIsScrolled) {
-    topbarIsScrolled = scrolled;
-    bar.classList.toggle("is-scrolled", scrolled);
-  }
-}
-
-window.addEventListener("scroll", syncTopbarScrolled, { passive: true });
-document.querySelector(".pane-primary")?.addEventListener("scroll", syncTopbarScrolled, { passive: true });
-document.querySelector(".secondary-grid")?.addEventListener("scroll", syncTopbarScrolled, { passive: true });
-
-function updateDockIndicator(instant = false) {
-  const indicator = el("dock-indicator");
-  const activeBtn = document.querySelector(".dock-btn.is-active");
-  if (!indicator || !activeBtn) return;
-  const left = activeBtn.offsetLeft;
-  const width = activeBtn.offsetWidth;
-  if (!width) return;
-  if (instant) {
-    indicator.style.transition = "none";
-  }
-  indicator.style.width = width + "px";
-  indicator.style.transform = `translate3d(${left}px, 0, 0)`;
-  if (instant) {
-    indicator.getBoundingClientRect();
-    indicator.style.transition = "";
-  }
-}
-
-window.addEventListener("resize", () => updateDockIndicator(true));
 
 for (const btn of dockButtons) {
-  btn.addEventListener("click", () => selectTab(btn.dataset.tab));
+  btn.addEventListener("click", () => chooseDockTab(btn.dataset.tab));
 }
 for (const btn of splitButtons) {
   btn.addEventListener("click", () => selectSplitTab(btn.dataset.splitTab, true));
 }
+el("stop-focus").addEventListener("click", () => stopAllEmulationAndCloseFocus());
+el("add-card")?.addEventListener("click", () => {
+  selectTab("read");
+  window.scrollTo(0, 0);
+});
+function syncLayout() {
+  motion.reset();
+  if (settingsSheetOpen) setSettingsSheetOpen(false);
+  if (landscapeMedia.matches && currentTab === "settings") selectTab("cards");
+  if (!landscapeMedia.matches) {
+    el("settings-sheet").setAttribute("aria-hidden", String(currentTab !== "settings"));
+    if ((hwState.writeMode || hwState.scanMode) && currentTab !== splitTab) {
+      // Rotation only changes presentation. Keep a manually armed reader intact.
+      selectTab(splitTab, false);
+    }
+  }
+  syncBackInterceptor();
+}
+landscapeMedia.addEventListener("change", syncLayout);
 el("empty-go-scan").addEventListener("click", () => selectTab("read"));
 
 // ---------------------------------------------------------------------------
@@ -481,18 +743,36 @@ function loadCards() {
   try {
     const raw = bridge?.getCardsJson?.() || localStorage.getItem("nfcvault-cards") || "[]";
     const parsed = JSON.parse(raw);
-    cards = Array.isArray(parsed) ? parsed : [];
-  } catch {
+    cards = Array.isArray(parsed) ? parsed.map((c) => normalizeCardPrivacy(c)) : [];
+    let repaired = false;
+    for (const c of cards) {
+      if (repairCardPayloadFromNdef(c)) repaired = true;
+    }
+    if (repaired) saveCards();
+  } catch (err) {
+    logError("loadCards", err);
     cards = [];
   }
 }
 
 function saveCards() {
-  const json = JSON.stringify(cards);
-  try {
-    if (bridge?.saveCardsJson) bridge.saveCardsJson(json);
-    else localStorage.setItem("nfcvault-cards", json);
-  } catch {}
+  return persistCardsRaw(cards, bridge);
+}
+
+function commitCards(mutate, { candidateImagesToClean = [], errorMsg = "保存失败，已回滚修改，请检查存储空间" } = {}) {
+  const res = commitCardsTransaction({
+    currentCards: cards,
+    mutate,
+    persistFn: (next) => persistCardsRaw(next, bridge),
+    deleteImageFn: (file) => bridge?.deleteCardImage?.(file),
+    candidateImagesToClean,
+  });
+  cards = res.cards;
+  if (!res.ok) {
+    showToast(errorMsg, true);
+    return false;
+  }
+  return true;
 }
 
 function bgUrlFor(fileName) {
@@ -565,7 +845,7 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
 
   let stackEl = null;
   let siblingEls = [];
-  let stepPx = 68;
+  let slots = [];
   let targetIndex = cardIndex;
 
   const clearTimer = () => {
@@ -574,22 +854,18 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
 
   const beginDrag = (e) => {
     if (cards.length < 2) return;
+    walletLayouts.finish();
     dragging = true;
     stackEl = el("wallet-stack");
     siblingEls = [...stackEl.querySelectorAll(".wallet-card")];
-    if (siblingEls.length >= 2) {
-      const r0 = siblingEls[0].getBoundingClientRect();
-      const r1 = siblingEls[1].getBoundingClientRect();
-      stepPx = Math.max(44, r1.top - r0.top);
-    }
+    slots = siblingEls.map((elItem) => ({ x: elItem.offsetLeft, y: elItem.offsetTop }));
     targetIndex = cardIndex;
     startScrollTop = getScrollContainer().scrollTop;
 
     cardEl.classList.remove("is-pressing", "is-armed");
     cardEl.classList.add("is-dragging");
     stackEl.classList.add("is-dragging-active");
-    try { cardEl.setPointerCapture(e.pointerId); } catch {}
-    emitHaptic(false)
+    try { cardEl.setPointerCapture(e.pointerId); } catch (err) { logError("app", err); }
   };
 
   const updateDrag = (e) => {
@@ -600,25 +876,21 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
 
     const scrollDelta = scroller.scrollTop - startScrollTop;
     const dy = (e.clientY - startY) + scrollDelta;
-    cardEl.style.transform = `translate3d(0, ${dy}px, 0) scale(1.03)`;
+    const dx = rootEl.dataset.layout === "grid" ? (e.clientX - startX) : 0;
+    cardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
 
-    const deltaSlots = Math.round(dy / stepPx);
-    const nextIdx = Math.max(0, Math.min(cards.length - 1, cardIndex + deltaSlots));
-
-    if (nextIdx !== targetIndex) {
-      targetIndex = nextIdx;
-      emitHaptic(false)
-      siblingEls.forEach((sib, idx) => {
-        if (idx === cardIndex) return;
-        if (targetIndex > cardIndex && idx > cardIndex && idx <= targetIndex) {
-          sib.style.transform = `translate3d(0, ${-stepPx}px, 0)`;
-        } else if (targetIndex < cardIndex && idx >= targetIndex && idx < cardIndex) {
-          sib.style.transform = `translate3d(0, ${stepPx}px, 0)`;
-        } else {
-          sib.style.transform = "";
-        }
-      });
-    }
+    const nextIdx = computeNearestSlotIndex(slots, cardIndex, dx, dy);
+    if (nextIdx === targetIndex) return;
+    targetIndex = nextIdx;
+    siblingEls.forEach((sib, idx) => {
+      if (idx === cardIndex) return;
+      const to = idx > cardIndex && idx <= nextIdx ? idx - 1
+        : idx < cardIndex && idx >= nextIdx ? idx + 1
+        : idx;
+      sib.style.transform = to === idx
+        ? ""
+        : `translate3d(${slots[to].x - slots[idx].x}px, ${slots[to].y - slots[idx].y}px, 0)`;
+    });
   };
 
   const finishDrag = (commit) => {
@@ -626,9 +898,11 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
     cardEl.classList.remove("is-dragging");
     for (const sib of siblingEls) sib.style.transform = "";
     if (commit && targetIndex !== cardIndex) {
-      const [moved] = cards.splice(cardIndex, 1);
-      cards.splice(targetIndex, 0, moved);
-      saveCards();
+      commitCards((draft) => {
+        const [moved] = draft.splice(cardIndex, 1);
+        draft.splice(targetIndex, 0, moved);
+        return draft;
+      }, { errorMsg: "排序保存失败，已恢复原顺序" });
     }
     dragging = false;
     armed = false;
@@ -659,8 +933,9 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
       armed = true;
       cardEl.classList.remove("is-pressing");
       cardEl.classList.add("is-armed");
-      try { cardEl.setPointerCapture(activePointerId); } catch {}
-      emitHaptic(true)
+      try { cardEl.setPointerCapture(activePointerId); } catch (err) { logError("app", err); }
+      emitHaptic(true);
+      openCardMenu(card.id, startX, startY);
     }, 340);
   });
 
@@ -671,7 +946,12 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
 
     if (dragging) { e.preventDefault(); updateDrag(e); return; }
     if (armed) {
-      if (dy > 8 && cards.length >= 2) { e.preventDefault(); beginDrag(e); updateDrag(e); }
+      if (dy > 10 && cards.length >= 2) {
+        closeCardMenu();
+        e.preventDefault();
+        beginDrag(e);
+        updateDrag(e);
+      }
       return;
     }
     if (dx > 10 || dy > 10) {
@@ -688,11 +968,26 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
     cardEl.classList.remove("is-pressing", "is-armed");
 
     if (dragging) { finishDrag(true); return; }
-    if (armed) { armed = false; openEditSheet(card.id); return; }
+    if (armed) { armed = false; return; }
 
     if (!cancelledByScroll) {
-      if (emuState.focusCardId === card.id) {
-        stopAllEmulationAndCloseFocus();
+      if (card.id === hwState.activeHceId || card.id === hwState.activeRootCardId) {
+        if (focusCardId === card.id) {
+          stopAllEmulationAndCloseFocus();
+        } else {
+          emitHaptic(false);
+          focusCardId = card.id;
+          focusOpenedAt = Date.now();
+          el("focus-tap-badge").classList.remove("is-visible");
+          el("focus-beacon").classList.remove("is-tapped");
+          renderFocusStage();
+          el("focus-stage").classList.add("is-open");
+          el("focus-stage").setAttribute("aria-hidden", "false");
+          motion.focus(focusCardId, true);
+          try { bridge?.setKeepScreenOn?.(Boolean(userSettings.keepAwake)); } catch (err) { logError("app", err); }
+          syncBackInterceptor();
+          syncWalletBadges();
+        }
       } else {
         startEmulatingCard(card);
       }
@@ -705,6 +1000,7 @@ function bindStackCardGestures(cardEl, cardIndex, card) {
     clearTimer();
     cardEl.classList.remove("is-pressing", "is-armed");
     if (dragging) finishDrag(false);
+    else if (armed) closeCardMenu();
     armed = false;
   });
 }
@@ -728,15 +1024,13 @@ function bindSimpleGestures(element, onTap, onLongPress) {
     startX = e.clientX;
     startY = e.clientY;
     element.classList.add("is-pressing");
-    if (typeof onLongPress === "function") {
-      timer = setTimeout(() => {
-        longPressed = true;
-        timer = null;
-        element.classList.remove("is-pressing");
-        emitHaptic(true)
-        onLongPress();
-      }, 430);
-    }
+    timer = setTimeout(() => {
+      longPressed = true;
+      timer = null;
+      element.classList.remove("is-pressing");
+      emitHaptic(true);
+      onLongPress?.();
+    }, 430);
   });
 
   element.addEventListener("pointermove", (e) => {
@@ -757,386 +1051,203 @@ function bindSimpleGestures(element, onTap, onLongPress) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Unified Emulation State Machine & Interruptible WAAPI FLIP Stage
+// 6. Emulation Engine (Inline Quick-Toggle + Fullscreen Focus Stage)
 // ---------------------------------------------------------------------------
 let focusOpenedAt = 0;
-
-function snapToDevicePixel(val) {
-  const dpr = window.devicePixelRatio || 1;
-  return Math.round(val * dpr) / dpr;
+let transition = null;
+function paintAdapter() {
+  const on = hwState.nfcSupported && hwState.nfcEnabled;
+  el("nfc-dot").dataset.on = String(!!on && !transition);
+  el("nfc-label").textContent = transition ? transition.label :
+    !hwState.nfcSupported ? "无 NFC" : on ? "NFC 就绪" : "NFC 关闭";
+  el("nfc-off-banner").hidden = !!on || !!transition;
+  syncWalletBadges();
+  if (focusCardId) renderFocusStage();
 }
 
-function cancelActiveFlipAnim() {
-  if (emuState.activeAnim) {
-    try { emuState.activeAnim.cancel(); } catch {}
-    emuState.activeAnim = null;
-  }
-  const focusCardEl = el("focus-card");
-  if (focusCardEl) focusCardEl.style.transformOrigin = "";
-}
-
-function findStackCardEl(cardId) {
-  if (!cardId) return null;
-  return [...document.querySelectorAll("#wallet-stack .wallet-card")].find((n) => n.dataset.cardId === cardId) || null;
-}
-
-function clearFlipHiddenCards() {
-  for (const n of document.querySelectorAll("#wallet-stack .wallet-card.is-flip-hidden")) {
-    n.classList.remove("is-flip-hidden");
-  }
-}
-
-function applyStackParting(activeCardId) {
-  const stackCards = [...document.querySelectorAll("#wallet-stack .wallet-card")];
-  const activeIdx = stackCards.findIndex((n) => n.dataset.cardId === activeCardId);
-  stackCards.forEach((node, idx) => {
-    node.classList.remove("is-stack-parted-below", "is-stack-parted-above");
-    if (activeIdx === -1 || idx === activeIdx) return;
-    if (idx > activeIdx) node.classList.add("is-stack-parted-below");
-    else node.classList.add("is-stack-parted-above");
-  });
-}
-
-function clearStackParting(mode = "all") {
-  for (const n of document.querySelectorAll("#wallet-stack .wallet-card")) {
-    if (mode === "above") {
-      n.classList.remove("is-stack-parted-above");
-    } else if (mode === "below") {
-      n.classList.remove("is-stack-parted-below");
-    } else {
-      n.classList.remove("is-stack-parted-below", "is-stack-parted-above");
-    }
+// A completed command and an enabled adapter are separate signals.
+function settleTransition(timeout = false) {
+  if (!transition) return;
+  const result = transition.result;
+  if (!timeout && (!result || !hwState.nfcEnabled)) return;
+  clearTimeout(transition.timer);
+  transition = null;
+  paintAdapter();
+  const rawMsg = timeout ? "NFC 状态确认超时，请检查系统开关" :
+    result.message || (result.ok ? "操作完成" : "操作失败");
+  const isErr = timeout || !result.ok;
+  setRootStatus(rawMsg, isErr);
+  if (isErr) {
+    const logEl = el("root-log");
+    const stamp = new Date().toLocaleTimeString();
+    const detail = [result?.log, rawMsg].filter(Boolean).join("\n");
+    if (logEl && detail) logEl.textContent = `[${stamp}] ${detail}`;
+    const shortLine = rawMsg.split(/\r?\n/)[0].trim();
+    const toastMsg = shortLine.length > 26
+      ? "Root 操作失败，详细日志见高级设置"
+      : `${shortLine}（日志见高级设置）`;
+    showToast(toastMsg, true);
+  } else {
+    showToast(rawMsg, false);
   }
 }
-
-function hasCardsBelowInStack(cardId) {
-  const stackCards = [...document.querySelectorAll("#wallet-stack .wallet-card")];
-  const idx = stackCards.findIndex((n) => n.dataset.cardId === cardId);
-  return idx !== -1 && idx < stackCards.length - 1;
-}
-
-// Measure true unscaled layout rect even while CSS .is-pressing transition is unwinding
-function measureUnscaledRect(node) {
-  if (!node) return null;
-  const prevTrans = node.style.transition;
-  const prevTransform = node.style.transform;
-  node.classList.remove("is-pressing");
-  node.style.transition = "none";
-  node.style.transform = "none";
-  const rect = node.getBoundingClientRect();
-  node.style.transform = prevTransform;
-  node.style.transition = prevTrans;
-  return rect;
-}
-
-// Lock ripple & breathing-dot CSS animations to timeline epoch 0 so mirror & real card match frame-for-frame
-function syncRipplePhase(container) {
-  if (!container || typeof container.getAnimations !== "function") return;
+function changeUid(card = null) {
+  if (transition) return;
+  if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+  const op = {label:card ? "正在切换卡片…" : "正在还原 NFC…"};
+  transition = op;
+  op.timer = setTimeout(() => { if (transition === op) settleTransition(true); }, 20000);
+  paintAdapter();
   try {
-    for (const a of container.getAnimations({ subtree: true })) {
-      if (a.animationName === "quickWave" || a.animationName === "quickDotBreath") {
-        a.startTime = 0;
-      }
-    }
-  } catch {}
+    if (card) bridge.applyRootUidAsync(card.id, card.uid, card.sak || "");
+    else bridge.restoreRootUidAsync();
+  } catch {
+    op.result = {ok:false, message:"无法启动操作"};
+    settleTransition();
+  }
 }
 
-function stopHardwareEmulation(withHaptic = true) {
+function stopEmulationOnly(withHaptic = false) {
   hwState.lastApduStatus = "";
   const prevRootCard = hwState.activeRootCardId;
   hwState.activeHceId = "";
-  emuState.activeCardId = "";
-  emuState.inlineCardId = "";
-  emuState.mode = "idle";
+  inlineCardId = "";
   bridge?.stopHceEmulation();
   if (prevRootCard) {
     const c = cards.find((item) => item.id === prevRootCard);
     if (!c || !c.ndefBase64) {
-      hwState.activeRootCardId = "";
-      hwState.activeRootUid = "";
-      bridge?.restoreRootUidAsync();
+      changeUid();
     }
   }
-  if (withHaptic) {
-    emitHaptic(false)
-  }
-  syncWalletCardStates();
+  if (withHaptic) emitHaptic(false);
+  syncWalletBadges();
 }
 
 function toggleInlineEmulation(card) {
   if (!card) return;
-  const isInlineRunning = card.id === emuState.inlineCardId &&
-    (card.id === hwState.activeHceId || card.id === hwState.activeRootCardId || card.id === emuState.activeCardId);
-  if (isInlineRunning) {
-    stopHardwareEmulation(true);
+  const isActive = card.id === hwState.activeHceId || card.id === hwState.activeRootCardId;
+  if (isActive) {
+    stopEmulationOnly(true);
     return;
   }
   hwState.lastApduStatus = "";
   if (card.ndefBase64) {
-    emuState.mode = "inline";
-    emuState.activeCardId = card.id;
-    emuState.inlineCardId = card.id;
+    inlineCardId = card.id;
     hwState.activeHceId = card.id;
-    syncWalletCardStates();
+    emitHaptic(false);
     bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
-  } else if (card.uid) {
-    emuState.mode = "inline";
-    emuState.activeCardId = card.id;
-    emuState.inlineCardId = card.id;
-    syncWalletCardStates();
-    setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
-    bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
+    syncWalletBadges();
   } else {
     openEditSheet(card.id);
   }
 }
 
-function openFocusOverlayWithFlip(cardId, mirrorStartActive) {
-  const myGen = ++flipGen;
-  const stageEl = el("focus-stage");
-  const focusCardEl = el("focus-card");
-  const mirrorEl = el("focus-card-quick-mirror");
-
-  // Support seamless mid-flight interruption if closing the same card
-  const interruptingSame = Boolean(emuState.closingCardId === cardId && emuState.activeAnim);
-  const midAirRect = interruptingSame ? focusCardEl.getBoundingClientRect() : null;
-  cancelActiveFlipAnim();
-
-  if (!interruptingSame) {
-    clearStackParting();
-    clearFlipHiddenCards();
+function cancelFocusAnimations() {
+  focusSwitchToken += 1;
+  if (focusSwitchAnim) {
+    try { focusSwitchAnim.cancel(); } catch (err) { logError("app", err); }
+    focusSwitchAnim = null;
   }
-
-  const sourceEl = findStackCardEl(cardId);
-  // Measure unscaled resting source rect so .is-pressing scale(0.988) never creates a start hitch
-  const fromRect = midAirRect || (sourceEl ? measureUnscaledRect(sourceEl) : null);
-
-  emuState.mode = "fullscreen";
-  emuState.focusCardId = cardId;
-  emuState.closingCardId = "";
-  focusOpenedAt = Date.now();
-  el("focus-beacon").classList.remove("is-tapped");
-
-  renderFocusStage();
-  if (mirrorEl) {
-    mirrorEl.classList.toggle("is-active", Boolean(mirrorStartActive));
-    if (mirrorStartActive) syncRipplePhase(mirrorEl);
+  if (focusOpenRenderTimer) {
+    clearTimeout(focusOpenRenderTimer);
+    focusOpenRenderTimer = null;
   }
-
-  if (sourceEl) sourceEl.classList.add("is-flip-hidden");
-
-  // Mount stage invisibly (backdrop=0, mirror=1) so we can measure exact unscaled resting fullscreen rect
-  stageEl.classList.remove("is-closing", "is-open");
-  stageEl.classList.add("is-stage-mounted");
-  stageEl.setAttribute("aria-hidden", "false");
-
-  const toRect = measureUnscaledRect(focusCardEl);
-  if (fromRect && fromRect.width > 40 && toRect && toRect.width > 40 && typeof focusCardEl.animate === "function") {
-    const dx = snapToDevicePixel(fromRect.left - toRect.left);
-    const dy = snapToDevicePixel(fromRect.top - toRect.top);
-    const sameSize = Math.abs(fromRect.width - toRect.width) < 1.25 && Math.abs(fromRect.height - toRect.height) < 1.25;
-    const startTransform = sameSize
-      ? `translate3d(${dx}px, ${dy}px, 0)`
-      : `translate3d(${dx}px, ${dy}px, 0) scale(${fromRect.width / toRect.width}, ${fromRect.height / toRect.height})`;
-    const endTransform = sameSize ? "translate3d(0, 0, 0)" : "translate3d(0, 0, 0) scale(1, 1)";
-
-    focusCardEl.style.transformOrigin = "0 0";
-
-    // Pure transform-only WAAPI -> 100% GPU compositor thread at locked 120Hz
-    const anim = focusCardEl.animate(
-      [
-        { transform: startTransform },
-        { transform: endTransform },
-      ],
-      {
-        duration: 340,
-        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-        fill: "both",
-      }
-    );
-    emuState.activeAnim = anim;
-
-    anim.onfinish = () => {
-      if (flipGen !== myGen || emuState.activeAnim !== anim) return;
-      emuState.activeAnim = null;
-      anim.cancel();
-      focusCardEl.style.transformOrigin = "";
-    };
-
-    // Trigger backdrop fade, beacon rise, mirror fade-out & stack parting on next frame
-    requestAnimationFrame(() => {
-      if (flipGen !== myGen) return;
-      stageEl.classList.add("is-open");
-      applyStackParting(cardId);
-    });
-  } else {
-    stageEl.classList.add("is-open");
-    applyStackParting(cardId);
+  if (focusSpringTimer) {
+    clearTimeout(focusSpringTimer);
+    focusSpringTimer = null;
   }
-
-  try { bridge?.setKeepScreenOn?.(Boolean(userSettings.keepAwake)); } catch {}
-  syncBackInterceptor();
+  const fc = el("focus-card");
+  if (fc) {
+    for (const a of fc.getAnimations?.() || []) {
+      try { a.cancel(); } catch (err) { logError("app", err); }
+    }
+    fc.classList.remove("is-pressing");
+    fc.style.transition = "";
+    fc.style.transform = "";
+    fc.style.opacity = "";
+  }
 }
 
 function startEmulatingCard(card) {
+  if (transition) return showToast(transition.label);
   if (!card) return;
+  cancelFocusAnimations();
+  hwState.lastApduStatus = "";
+
   if (!card.ndefBase64 && !card.uid) {
+    focusCardId = null;
     openEditSheet(card.id);
     return;
   }
 
-  const wasThisCardInline = card.id === emuState.inlineCardId;
-  const alreadyRunningThis = card.id === hwState.activeHceId || card.id === hwState.activeRootCardId;
-
-  hwState.lastApduStatus = "";
-  // Switching from Card A (inline) -> Card B (fullscreen) clears Card A inline cleanly
-  if (emuState.inlineCardId && emuState.inlineCardId !== card.id) {
-    emuState.inlineCardId = "";
-    syncWalletCardStates();
+  // Switching from Card A (inline) -> Card B (fullscreen) clears Card A's inline ownership
+  if (inlineCardId && inlineCardId !== card.id) {
+    inlineCardId = "";
   }
+  focusCardId = card.id;
+  emitHaptic(false);
 
-  emuState.activeCardId = card.id;
-  openFocusOverlayWithFlip(card.id, wasThisCardInline);
-
-  if (!alreadyRunningThis) {
-    if (card.ndefBase64) {
-      hwState.activeHceId = card.id;
-      bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
-    } else if (card.uid) {
-      setRootStatus(`正在通过 Root 模拟 UID ${card.uid}…`, false);
-      bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
-    }
+  if (card.ndefBase64) {
+    hwState.activeHceId = card.id;
+    bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
   }
+  focusOpenedAt = Date.now();
+  el("focus-tap-badge").classList.remove("is-visible");
+  el("focus-beacon").classList.remove("is-tapped");
+  renderFocusStage();
+  el("focus-stage").classList.add("is-open");
+  el("focus-stage").setAttribute("aria-hidden", "false");
+  motion.focus(focusCardId, true);
+  try { bridge?.setKeepScreenOn?.(Boolean(userSettings.keepAwake)); } catch (err) { logError("app", err); }
+  syncBackInterceptor();
+  syncWalletBadges();
 }
 
-function stopAllEmulationAndCloseFocus(instant = false) {
-  const closingId = emuState.focusCardId;
-  if (!closingId && !emuState.closingCardId) return;
-
-  const keepInline = Boolean(closingId && closingId === emuState.inlineCardId);
-  const myGen = ++flipGen;
-  const stageEl = el("focus-stage");
-  const focusCardEl = el("focus-card");
-  const mirrorEl = el("focus-card-quick-mirror");
-
-  // 1. Capture live on-screen rect BEFORE cancelling WAAPI or pressing state
-  const currentRect = focusCardEl.getBoundingClientRect();
-  cancelActiveFlipAnim();
-
-  emuState.focusCardId = "";
+function stopAllEmulationAndCloseFocus(releaseRect = null) {
+  if (transition) return showToast(transition.label);
+  if (!focusCardId) return;
+  cancelFocusAnimations();
+  const closingId = focusCardId;
+  const keepInline = Boolean(closingId && closingId === inlineCardId);
+  const active = closingId && [hwState.activeRootCardId, hwState.activeHceId].includes(closingId);
+  focusCardId = null;
+  el("focus-tap-badge").classList.remove("is-visible");
   el("focus-beacon").classList.remove("is-tapped");
-  try { bridge?.setKeepScreenOn?.(false); } catch {}
-
-  const targetEl = !instant ? findStackCardEl(closingId) : null;
-  const coveredBelow = Boolean(targetEl && hasCardsBelowInStack(closingId));
-
-  // Cards above are behind the closing card -> glide back immediately.
-  // Cards below overlap its lower half -> stay parted until upper card lands at z-index: 1,
-  // then glide smoothly OVER it (zero z-index snap or frozen pause!).
-  clearStackParting(coveredBelow ? "above" : "all");
-
-  if (targetEl && (stageEl.classList.contains("is-open") || stageEl.classList.contains("is-stage-mounted")) && typeof focusCardEl.animate === "function") {
-    // 2. Measure true 100% unscaled rects (immune to .is-pressing scale(0.984) transition!)
-    const baseRect = measureUnscaledRect(focusCardEl);
-    const toRect = measureUnscaledRect(targetEl);
-    const inView = toRect && toRect.bottom > 0 && toRect.top < window.innerHeight && toRect.width > 40;
-
-    if (inView && baseRect && baseRect.width > 40 && currentRect.width > 40) {
-      emuState.closingCardId = closingId;
-      if (mirrorEl) {
-        mirrorEl.classList.toggle("is-active", keepInline);
-        if (keepInline) syncRipplePhase(mirrorEl);
-      }
-
-      const startSameSize = Math.abs(currentRect.width - baseRect.width) < 1.25 && Math.abs(currentRect.height - baseRect.height) < 1.25;
-      const endSameSize = Math.abs(toRect.width - baseRect.width) < 1.25 && Math.abs(toRect.height - baseRect.height) < 1.25;
-
-      const startDx = snapToDevicePixel(currentRect.left - baseRect.left);
-      const startDy = snapToDevicePixel(currentRect.top - baseRect.top);
-      const endDx = snapToDevicePixel(toRect.left - baseRect.left);
-      const endDy = snapToDevicePixel(toRect.top - baseRect.top);
-
-      const startTransform = (startSameSize && endSameSize)
-        ? `translate3d(${startDx}px, ${startDy}px, 0)`
-        : `translate3d(${startDx}px, ${startDy}px, 0) scale(${currentRect.width / baseRect.width}, ${currentRect.height / baseRect.height})`;
-      const endTransform = (startSameSize && endSameSize)
-        ? `translate3d(${endDx}px, ${endDy}px, 0)`
-        : `translate3d(${endDx}px, ${endDy}px, 0) scale(${endSameSize ? 1 : toRect.width / baseRect.width}, ${endSameSize ? 1 : toRect.height / baseRect.height})`;
-
-      stageEl.classList.remove("is-open");
-      stageEl.classList.add("is-closing");
-      stageEl.setAttribute("aria-hidden", "true");
-
-      if (keepInline) {
-        emuState.mode = "inline";
-        emitHaptic(false)
-        syncWalletCardStates();
-        syncRipplePhase(targetEl);
-      } else {
-        stopHardwareEmulation(true);
-      }
-      syncBackInterceptor();
-
-      focusCardEl.style.transformOrigin = "0 0";
-
-      // Pure transform-only WAAPI -> 100% GPU compositor thread; crisp duration avoids sluggish tail
-      const closeDuration = coveredBelow ? 235 : 265;
-      const anim = focusCardEl.animate(
-        [
-          { transform: startTransform },
-          { transform: endTransform },
-        ],
-        {
-          duration: closeDuration,
-          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-          fill: "both",
-        }
-      );
-      emuState.activeAnim = anim;
-
-      anim.onfinish = () => {
-        if (flipGen !== myGen || emuState.activeAnim !== anim) return;
-        // Same-frame pixel handoff: reveal landed stack card & hide focus overlay together
-        emuState.activeAnim = null;
-        emuState.closingCardId = "";
-        if (keepInline) syncRipplePhase(targetEl);
-        clearFlipHiddenCards();
-        stageEl.classList.remove("is-closing", "is-stage-mounted");
-        anim.cancel();
-        focusCardEl.style.transformOrigin = "";
-        if (coveredBelow) {
-          // Now that upper card sits cleanly at its real stack z-index, glide lower cards smoothly over it
-          requestAnimationFrame(() => {
-            if (flipGen !== myGen) return;
-            clearStackParting("below");
-          });
-        }
-      };
-      return;
-    }
-  }
-
-  emuState.closingCardId = "";
-  clearStackParting();
-  stageEl.classList.remove("is-open", "is-closing", "is-stage-mounted");
-  stageEl.setAttribute("aria-hidden", "true");
-  clearFlipHiddenCards();
+  try { bridge?.setKeepScreenOn?.(false); } catch (err) { logError("app", err); }
   if (keepInline) {
-    emuState.mode = "inline";
-    emitHaptic(false)
-    syncWalletCardStates();
+    emitHaptic(false);
+    syncWalletBadges();
+  } else if (active) {
+    stopEmulationOnly(true);
   } else {
-    stopHardwareEmulation(true);
+    syncWalletBadges();
   }
+  el("focus-stage").classList.remove("is-open");
+  el("focus-stage").setAttribute("aria-hidden", "true");
+  motion.focus(closingId, false, releaseRect);
   syncBackInterceptor();
 }
 
 function renderFocusStage() {
-  const card = cards.find((c) => c.id === emuState.focusCardId);
+  const card = cards.find((c) => c.id === focusCardId);
   if (!card) return;
 
   const focusCardEl = el("focus-card");
-  focusCardEl.dataset.cardTheme = card.theme || "copper";
+  const cardTheme = card.theme || "copper";
+  applyCardThemeVisual(focusCardEl, cardTheme);
+  const cardPat = normalizeCardPattern(card.pattern);
+  focusCardEl.dataset.cardPattern = cardPat;
+  const focusGlyph = el("focus-card-glyph");
+  if (focusGlyph) {
+    if (cardPat === "glyph" && !card.bgImage) {
+      focusGlyph.src = getGlyphBitmapUrl(resolveCardGlyph(card), cardTheme, false);
+      focusGlyph.hidden = false;
+    } else {
+      focusGlyph.removeAttribute("src");
+      focusGlyph.hidden = true;
+    }
+  }
+  el("focus-stage").dataset.activeTheme = cardTheme;
 
   const hasCustomBg = Boolean(card.bgImage);
   focusCardEl.classList.toggle("has-custom-bg", hasCustomBg);
@@ -1148,50 +1259,198 @@ function renderFocusStage() {
     bgImg.removeAttribute("src");
     bgImg.hidden = true;
   }
+  applyCardBgStyle(focusCardEl, bgImg, focusCardEl.querySelector(".card-bg-scrim"), card.bgStyle, hasCustomBg);
 
   el("focus-card-name").textContent = card.name;
-  const hidden = Boolean(card.hideInfo);
-  const focusKindEl = el("focus-card-kind");
-  focusKindEl.textContent = hidden ? "" : kindLabel(card.kind);
-  focusKindEl.hidden = hidden;
-  el("focus-card-bottom").hidden = hidden;
-  if (!hidden) {
-    const fullContent = card.payloadText || card.summary || "";
-    const isPureUidDup = card.kind === "uid" && card.uid;
-    const sumEl = el("focus-card-summary");
-    sumEl.textContent = isPureUidDup ? "" : fullContent;
-    sumEl.hidden = !sumEl.textContent;
-
-    const uidText = card.uid ? `UID ${card.uid}` : "";
-    const sizeBytes = base64ByteLength(card.ndefBase64);
-    const extraText = sizeBytes > 0 ? `${sizeBytes} B` : (card.sak ? `SAK ${card.sak}` : "");
-    el("focus-card-uid").textContent = uidText;
-    el("focus-card-extra").textContent = extraText;
-    el("focus-card-meta-row").hidden = !uidText && !extraText;
+  el("focus-card-bottom").hidden = true;
+  el("focus-caption").textContent = card.name;
+  const dotsEl = el("focus-dots");
+  if (dotsEl) {
+    if (cards.length > 1) {
+      dotsEl.innerHTML = cards.map(c => `<span class="focus-dot${c.id === card.id ? " is-current" : ""}"></span>`).join("");
+    } else {
+      dotsEl.innerHTML = "";
+    }
   }
 
-  if (hidden) {
-    el("focus-caption").textContent = card.name;
-  } else if (card.uid) {
-    const tail = card.uid.replace(/:/g, "").slice(-4);
-    el("focus-caption").textContent = `${card.name}  ••${tail}`;
+  const isHce = card.id === hwState.activeHceId;
+  const isRoot = card.id === hwState.activeRootCardId;
+  el("focus-card-wave")?.classList.toggle("is-active", isHce || isRoot);
+  const preview = !isHce && !isRoot && !!card.uid && !card.ndefBase64;
+  el("start-uid").hidden = !preview || !!transition;
+  el("start-uid").disabled = !hwState.nfcEnabled;
+  el("stop-focus").hidden = !transition;
+  el("stop-focus").disabled = true;
+  el("stop-focus").textContent = "处理中…";
+  if (transition) {
+    el("focus-status").textContent = transition.label;
+  } else if (!hwState.nfcEnabled) {
+    el("focus-status").textContent = "系统 NFC 未开启";
+  } else if (preview) {
+    el("focus-status").textContent = "开始模拟以接管 NFC";
+  } else if (hwState.lastApduStatus) {
+    el("focus-status").textContent = hwState.lastApduStatus;
+  } else if (isHce && isRoot) {
+    el("focus-status").textContent = "HCE + Root UID 模拟中";
+  } else if (isRoot) {
+    el("focus-status").textContent = "Root 静态 UID 已生效";
   } else {
-    el("focus-caption").textContent = card.name;
+    el("focus-status").textContent = "";
   }
 }
 
-bindSimpleGestures(
-  el("focus-card"),
-  () => stopAllEmulationAndCloseFocus(),
-  null
-);
+function switchFocusCard(delta) {
+  if (transition || cards.length < 2 || !focusCardId) return false;
+  const curIdx = cards.findIndex(c => c.id === focusCardId);
+  if (curIdx < 0) return false;
+  const nextIdx = curIdx + delta;
+  if (nextIdx < 0 || nextIdx >= cards.length) return false;
+  const nextCard = cards[nextIdx];
+  if (!nextCard) return false;
+
+  emitHaptic(false);
+  const fc = el("focus-card");
+  const dir = delta > 0 ? -1 : 1;
+
+  // Switching to another card inside fullscreen clears prior inline ownership
+  if (inlineCardId && inlineCardId !== nextCard.id) {
+    inlineCardId = "";
+  }
+
+  // Stop previous HCE if switching to a card without NDEF; if nextCard has NDEF, activateHceCard overwrites cleanly without extra IPC
+  if (hwState.activeHceId && hwState.activeHceId !== nextCard.id && !nextCard.ndefBase64) {
+    try { bridge?.stopHceEmulation?.(); } catch (err) { logError("app", err); }
+    hwState.activeHceId = "";
+  }
+
+  // Cancel any in-flight swipe/spring animation before starting a new card switch
+  const startTransform = fc.style.transform || "translate3d(0,0,0)";
+  if (focusSwitchAnim) { try { focusSwitchAnim.cancel(); } catch (err) { logError("app", err); } focusSwitchAnim = null; }
+  if (focusSpringTimer) { clearTimeout(focusSpringTimer); focusSpringTimer = null; }
+  if (focusOpenRenderTimer) { clearTimeout(focusOpenRenderTimer); focusOpenRenderTimer = null; }
+  const token = ++focusSwitchToken;
+
+  // Update target card immediately so rapid successive swipes step cleanly through cards
+  focusCardId = nextCard.id;
+  hwState.lastApduStatus = "";
+  if (nextCard.ndefBase64) {
+    hwState.activeHceId = nextCard.id;
+    try { bridge?.activateHceCard(nextCard.id, nextCard.name || "NFC 贴纸", nextCard.ndefBase64); } catch (err) { logError("app", err); }
+  }
+
+  const outAnim = fc.animate(
+    [{ transform: startTransform, opacity: 1 },
+     { transform: `translate3d(${dir * 72}px,0,0)`, opacity: 0 }],
+    { duration: 100, easing: "cubic-bezier(0.4, 0, 1, 1)" }
+  );
+  focusSwitchAnim = outAnim;
+  outAnim.onfinish = () => {
+    if (token !== focusSwitchToken || !focusCardId) return;
+    fc.style.transition = "";
+    fc.style.transform = "";
+    renderFocusStage();
+    syncWalletBadges();
+    const flying = [...document.querySelectorAll(".wallet-card")].find(c => c.dataset.cardId === focusCardId);
+    document.querySelectorAll(".wallet-card.is-flight-source").forEach(c => c.classList.remove("is-flight-source"));
+    flying?.classList.add("is-flight-source");
+    const inAnim = fc.animate(
+      [{ transform: `translate3d(${-dir * 72}px,0,0)`, opacity: 0 },
+       { transform: "translate3d(0,0,0)", opacity: 1 }],
+      { duration: 190, easing: "cubic-bezier(0.2, 0, 0, 1)" }
+    );
+    focusSwitchAnim = inAnim;
+    inAnim.onfinish = inAnim.oncancel = () => {
+      if (focusSwitchAnim === inAnim) focusSwitchAnim = null;
+    };
+  };
+  return true;
+}
+
+(() => {
+  const fc = el("focus-card");
+  let pid = null, sx = 0, sy = 0, mode = null, dx = 0, dy = 0, lpTimer = null, longPressed = false;
+  const clearLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+
+  fc.addEventListener("pointerdown", (e) => {
+    if (e.button && e.button !== 0) return;
+    if (focusSpringTimer) { clearTimeout(focusSpringTimer); focusSpringTimer = null; }
+    fc.style.transition = "";
+    pid = e.pointerId;
+    sx = e.clientX;
+    sy = e.clientY;
+    dx = 0; dy = 0; mode = null; longPressed = false;
+    fc.classList.add("is-pressing");
+    clearLp();
+  });
+
+  fc.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== pid || longPressed) return;
+    dx = e.clientX - sx;
+    dy = e.clientY - sy;
+    if (!mode) {
+      if (Math.hypot(dx, dy) < 10) return;
+      clearLp();
+      fc.classList.remove("is-pressing");
+      fc.setPointerCapture?.(e.pointerId);
+      mode = Math.abs(dx) >= Math.abs(dy) ? "x" : "y";
+      fc.style.transition = "none";
+    }
+    if (mode === "x") {
+      const curIdx = cards.findIndex(c => c.id === focusCardId);
+      const atEdge = (dx > 0 && curIdx <= 0) || (dx < 0 && curIdx >= cards.length - 1);
+      const moveX = atEdge ? dx * 0.28 : dx * 0.85;
+      fc.style.transform = `translate3d(${moveX}px,0,0)`;
+    } else if (mode === "y") {
+      const moveY = dy > 0 ? dy * 0.72 : dy * 0.22;
+      fc.style.transform = `translate3d(0,${moveY}px,0)`;
+    }
+  });
+
+  const finish = (cancelled) => {
+    clearLp();
+    fc.classList.remove("is-pressing");
+    const curMode = mode;
+    const curDx = dx, curDy = dy;
+    pid = null; mode = null;
+    if (longPressed) return;
+    if (!curMode && !cancelled) {
+      fc.style.transition = "";
+      fc.style.transform = "";
+      stopAllEmulationAndCloseFocus();
+      return;
+    }
+    if (!cancelled && curMode === "x" && Math.abs(curDx) > 54) {
+      const switched = switchFocusCard(curDx < 0 ? 1 : -1);
+      if (switched) { fc.style.transition = ""; return; }
+    }
+    if (!cancelled && curMode === "y" && curDy > 76) {
+      const releaseRect = fc.getBoundingClientRect();
+      fc.style.transition = "";
+      fc.style.transform = "";
+      stopAllEmulationAndCloseFocus(releaseRect);
+      return;
+    }
+    // Spring back to center
+    fc.style.transition = "transform 220ms cubic-bezier(0.2, 0, 0, 1)";
+    fc.style.transform = "translate3d(0,0,0)";
+    if (focusSpringTimer) clearTimeout(focusSpringTimer);
+    focusSpringTimer = setTimeout(() => {
+      focusSpringTimer = null;
+      fc.style.transition = "";
+      fc.style.transform = "";
+    }, 230);
+  };
+
+  fc.addEventListener("pointerup", (e) => { if (e.pointerId === pid) finish(false); });
+  fc.addEventListener("pointercancel", (e) => { if (e.pointerId === pid) finish(true); });
+})();
 
 let stageBackdropDown = false;
 el("focus-stage").addEventListener("pointerdown", (e) => {
   stageBackdropDown = (e.target === el("focus-stage"));
 });
 el("focus-stage").addEventListener("pointerup", (e) => {
-  if (stageBackdropDown && e.target === el("focus-stage") && Date.now() - focusOpenedAt > 240) {
+  if (stageBackdropDown && e.target === el("focus-stage") && Date.now() - focusOpenedAt > 260) {
     stopAllEmulationAndCloseFocus();
   }
   stageBackdropDown = false;
@@ -1201,59 +1460,8 @@ el("focus-stage").addEventListener("pointercancel", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. Render Google Wallet Overlapping Card Stack + In-Place State Sync
+// 7. Render Google Wallet Overlapping Card Stack
 // ---------------------------------------------------------------------------
-function updateQuickButtonVisual(quickBtn, active) {
-  const wasActive = quickBtn.classList.contains("is-active");
-  if (wasActive === active) return;
-
-  quickBtn.classList.toggle("is-active", active);
-  quickBtn.classList.remove("is-tapped");
-  quickBtn.setAttribute("aria-label", active ? "停止快捷模拟" : "快捷模拟");
-  quickBtn.setAttribute("aria-pressed", String(active));
-
-  const existingWave = quickBtn.querySelector(".nfc-wave-icon");
-  quickBtn.replaceChildren();
-  if (active) {
-    const pulse1 = document.createElement("span");
-    pulse1.className = "quick-pulse";
-    pulse1.setAttribute("aria-hidden", "true");
-    const pulse2 = document.createElement("span");
-    pulse2.className = "quick-pulse quick-pulse-2";
-    pulse2.setAttribute("aria-hidden", "true");
-    const tapRipple = document.createElement("span");
-    tapRipple.className = "quick-tap-ripple";
-    tapRipple.setAttribute("aria-hidden", "true");
-    const dot = document.createElement("span");
-    dot.className = "wallet-active-dot";
-    quickBtn.append(pulse1, pulse2, tapRipple, dot);
-  }
-  quickBtn.append(existingWave || createWaveSvg());
-  if (active) syncRipplePhase(quickBtn);
-}
-
-function isCardInlineActive(cardId) {
-  const isHce = cardId === hwState.activeHceId;
-  const isRoot = cardId === hwState.activeRootCardId;
-  const isHiddenForFlip = cardId === emuState.focusCardId || cardId === emuState.closingCardId;
-  return (cardId === emuState.inlineCardId && (isHce || isRoot || cardId === emuState.activeCardId)) ||
-    (isRoot && !isHce && !isHiddenForFlip);
-}
-
-// Fast in-place state sync: NEVER destroys or recreates card DOM nodes during animations
-function syncWalletCardStates() {
-  const stackCards = document.querySelectorAll("#wallet-stack .wallet-card");
-  for (const item of stackCards) {
-    const cardId = item.dataset.cardId || "";
-    const isHiddenForFlip = cardId === emuState.focusCardId || cardId === emuState.closingCardId;
-    item.classList.toggle("is-flip-hidden", isHiddenForFlip);
-    const quickBtn = item.querySelector(".quick-emulate-btn");
-    if (quickBtn) {
-      updateQuickButtonVisual(quickBtn, isCardInlineActive(cardId));
-    }
-  }
-}
-
 function renderWallet() {
   el("card-count").textContent = `${cards.length} 张`;
   el("empty-state").hidden = cards.length > 0;
@@ -1263,17 +1471,33 @@ function renderWallet() {
   stack.replaceChildren();
 
   cards.forEach((card, idx) => {
-    const isHiddenForFlip = card.id === emuState.focusCardId || card.id === emuState.closingCardId;
-    const isInlineActive = isCardInlineActive(card.id);
+    const isHce = card.id === hwState.activeHceId;
+    const isRoot = card.id === hwState.activeRootCardId;
     const hidden = Boolean(card.hideInfo);
     const hasCustomBg = Boolean(card.bgImage);
 
     const item = document.createElement("div");
-    item.className = "wallet-card" + (hasCustomBg ? " has-custom-bg" : "") + (isHiddenForFlip ? " is-flip-hidden" : "");
+    item.className = "wallet-card" + (hasCustomBg ? " has-custom-bg" : "");
     item.setAttribute("role", "button");
     item.setAttribute("tabindex", "0");
     item.dataset.cardId = card.id;
-    item.dataset.cardTheme = card.theme || "copper";
+    const rawTheme = card.theme || "copper";
+    applyCardThemeVisual(item, rawTheme);
+    const cardPat = normalizeCardPattern(card.pattern);
+    item.dataset.cardPattern = cardPat;
+    if (cardPat === "glyph" && !hasCustomBg) {
+      const glyphImg = document.createElement("img");
+      glyphImg.className = "card-pattern-glyph";
+      glyphImg.alt = "";
+      glyphImg.draggable = false;
+      glyphImg.setAttribute("aria-hidden", "true");
+      glyphImg.src = getGlyphBitmapUrl(resolveCardGlyph(card), rawTheme, item.classList.contains("same-tone"));
+      item.append(glyphImg);
+    }
+    const above = stack.lastElementChild;
+    if (above?.dataset.cardTheme === item.dataset.cardTheme && !above.classList.contains("same-tone")) {
+      item.classList.add("same-tone");
+    }
     item.style.zIndex = String(idx + 1);
 
     if (hasCustomBg) {
@@ -1286,12 +1510,8 @@ function renderWallet() {
       scrim.className = "card-bg-scrim";
       scrim.setAttribute("aria-hidden", "true");
       item.append(img, scrim);
+      applyCardBgStyle(item, img, scrim, card.bgStyle, true);
     }
-
-    const grain = document.createElement("div");
-    grain.className = "card-grain";
-    grain.setAttribute("aria-hidden", "true");
-    item.append(grain);
 
     const top = document.createElement("div");
     top.className = "wallet-card-top";
@@ -1303,78 +1523,216 @@ function renderWallet() {
     const right = document.createElement("div");
     right.className = "wallet-card-right";
 
-    if (!hidden) {
-      const kindSpan = document.createElement("span");
-      kindSpan.className = "wallet-card-kind";
-      kindSpan.textContent = kindLabel(card.kind);
-      right.append(kindSpan);
+
+    if (card.ndefBase64) {
+      const quickBtn = document.createElement("button");
+      quickBtn.type = "button";
+      quickBtn.className = "quick-emulate-btn" + (isHce || isRoot ? " is-active" : "");
+      quickBtn.setAttribute("aria-label", isHce || isRoot ? "停止快捷模拟" : "快捷模拟");
+      quickBtn.setAttribute("aria-pressed", String(isHce || isRoot));
+      quickBtn.append(createWaveSvg());
+      quickBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+      quickBtn.addEventListener("pointerup", (e) => e.stopPropagation());
+      quickBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleInlineEmulation(card);
+      });
+      right.append(quickBtn);
+    } else {
+      const badge = document.createElement("span");
+      badge.className = "card-wave-badge" + (isHce || isRoot ? " is-active" : "");
+      badge.setAttribute("aria-hidden", "true");
+      badge.append(createWaveSvg());
+      right.append(badge);
     }
-    const quickBtn = document.createElement("button");
-    quickBtn.type = "button";
-    quickBtn.className = "quick-emulate-btn";
-    quickBtn.setAttribute("aria-label", "快捷模拟");
-    quickBtn.setAttribute("aria-pressed", "false");
-    quickBtn.append(createWaveSvg());
-    if (isInlineActive) updateQuickButtonVisual(quickBtn, true);
 
-    quickBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
-    quickBtn.addEventListener("pointerup", (e) => e.stopPropagation());
-    quickBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleInlineEmulation(card);
-    });
-    right.append(quickBtn);
-
-    top.append(nameEl, right);
+    const typeEl = document.createElement("span");
+    typeEl.className = "layout-kind";
+    typeEl.hidden = card.kind === "uid";
+    typeEl.textContent = hidden ? "••••" : (card.kind === "vcard" ? "名片" : kindLabel(card.kind));
+    top.append(nameEl, typeEl, right);
     item.append(top);
 
-    if (!hidden) {
-      const bottom = document.createElement("div");
-      bottom.className = "wallet-card-bottom";
 
-      const fullContent = card.payloadText || card.summary || "";
-      const isPureUidDup = card.kind === "uid" && card.uid;
-      if (fullContent && !isPureUidDup) {
-        const sum = document.createElement("div");
-        sum.className = "wallet-card-summary";
-        sum.textContent = fullContent;
-        bottom.append(sum);
-      }
-
-      const uidText = card.uid ? `UID ${card.uid}` : "";
-      const sizeBytes = base64ByteLength(card.ndefBase64);
-      const extraText = sizeBytes > 0 ? `${sizeBytes} B` : (card.sak ? `SAK ${card.sak}` : "");
-      if (uidText || extraText) {
-        const metaRow = document.createElement("div");
-        metaRow.className = "wallet-card-meta-row";
-        const uidEl = document.createElement("span");
-        uidEl.className = "wallet-card-uid";
-        uidEl.textContent = uidText;
-        const extraEl = document.createElement("span");
-        extraEl.className = "wallet-card-extra";
-        extraEl.textContent = extraText;
-        metaRow.append(uidEl, extraEl);
-        bottom.append(metaRow);
-      }
-      item.append(bottom);
-    }
 
     bindStackCardGestures(item, idx, card);
     stack.append(item);
   });
 
-  if (emuState.focusCardId) renderFocusStage();
+  if (focusCardId) renderFocusStage();
 }
 
 // ---------------------------------------------------------------------------
+// Elastic pull-down card-stack fan-out (bounded gap expansion + spring back)
+(() => {
+  const pane = document.querySelector(".pane-primary");
+  if (!pane) return;
+  let startX = 0;
+  let startY = 0;
+  let pulling = false;
+  let lockedOut = false;
+  let activeCards = [];
+  let settleTimer = null;
+
+  const clearSettle = () => {
+    if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+  };
+
+  const resetPull = (animate) => {
+    clearSettle();
+    if (!activeCards.length) { pulling = false; return; }
+    const stack = el("wallet-stack");
+    const isDragging = stack?.classList.contains("is-dragging-active");
+    if (!isDragging) {
+      for (const c of activeCards) {
+        if (animate) {
+          c.style.transition = "transform 420ms cubic-bezier(0.22, 1, 0.36, 1)";
+          c.style.transform = "translate3d(0, 0, 0)";
+        } else {
+          c.style.transition = "";
+          c.style.transform = "";
+        }
+      }
+      if (animate) {
+        const snapshot = activeCards;
+        settleTimer = setTimeout(() => {
+          settleTimer = null;
+          if (el("wallet-stack")?.classList.contains("is-dragging-active")) return;
+          for (const c of snapshot) {
+            c.style.transition = "";
+            c.style.transform = "";
+          }
+        }, 440);
+      }
+    }
+    activeCards = [];
+    pulling = false;
+  };
+
+  pane.addEventListener("touchstart", (e) => {
+    if (rootEl.dataset.layout && rootEl.dataset.layout !== "stack") { lockedOut = true; return; }
+    if (e.touches.length !== 1) { lockedOut = true; return; }
+    if (focusCardId || cardMenuOpen || editSheetOpen || bgEditorOpen || settingsSheetOpen || panel.open || compose.open || task.open) {
+      lockedOut = true;
+      return;
+    }
+    if (el("wallet-stack")?.classList.contains("is-dragging-active")) {
+      lockedOut = true;
+      return;
+    }
+    clearSettle();
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    pulling = false;
+    lockedOut = false;
+    activeCards = [];
+  }, { passive: true });
+
+  pane.addEventListener("touchmove", (e) => {
+    if (lockedOut || e.touches.length !== 1) return;
+    const stack = el("wallet-stack");
+    if (!stack || stack.classList.contains("is-dragging-active") || stack.querySelector(".wallet-card.is-armed") || cardMenuOpen) {
+      if (pulling) resetPull(false);
+      lockedOut = true;
+      return;
+    }
+    const dx = e.touches[0].clientX - startX;
+    const dy = e.touches[0].clientY - startY;
+    if (!pulling) {
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) { lockedOut = true; return; }
+      if (dy <= 8) return;
+      if (getScrollContainer().scrollTop > 1) { lockedOut = true; return; }
+      activeCards = [...stack.querySelectorAll(".wallet-card")];
+      if (!activeCards.length) { lockedOut = true; return; }
+      pulling = true;
+    }
+    if (dy <= 0) {
+      for (const c of activeCards) {
+        c.style.transition = "none";
+        c.style.transform = "translate3d(0, 0, 0)";
+      }
+      return;
+    }
+    e.preventDefault();
+    const pull = Math.max(0, dy - 8);
+    const ratio = 1 - Math.exp(-pull / 155);
+    const baseShift = 6 * ratio;
+    const perGap = 15 * ratio;
+    for (let i = 0; i < activeCards.length; i++) {
+      const factor = i <= 6 ? i : 6 + (i - 6) * 0.35;
+      const y = baseShift + factor * perGap;
+      activeCards[i].style.transition = "none";
+      activeCards[i].style.transform = `translate3d(0, ${y.toFixed(1)}px, 0)`;
+    }
+  }, { passive: false });
+
+  pane.addEventListener("touchend", () => {
+    if (pulling) resetPull(true);
+    lockedOut = false;
+  }, { passive: true });
+
+  pane.addEventListener("touchcancel", () => {
+    if (pulling) resetPull(true);
+    lockedOut = false;
+  }, { passive: true });
+})();
+
 // 8. Physical NFC Tag Writer Controller (写入功能)
 // ---------------------------------------------------------------------------
-function resolveWritePayload(sourceId) {
-  if (sourceId === "__wipe__") {
-    const emptyB64 = bridge?.encodeNdef("empty", "", "") || "";
-    return emptyB64 ? { ndefBase64: emptyB64, label: "清空实体贴纸", size: base64ByteLength(emptyB64) } : null;
+let draft = null;
+let writeWritableExpanded = false;
+let writeUnwritableExpanded = false;
+let quickKind;
+const quickForm = el("compose-form");
+function chooseKind(kind) {
+  quickKind = kind;
+  for (const b of el("compose-kinds").children) b.setAttribute("aria-pressed", String(b.value === kind));
+  for (const field of quickForm.querySelectorAll("input,textarea")) {
+    const active = field.id === "quick-" + kind || (kind === "wifi" && field.id === "quick-pass");
+    field.disabled = field.parentElement.hidden = !active;
   }
-  if (sourceId === "__scanned__" && scannedData?.hasNdef) {
+  el("compose-error").hidden = true;
+}
+for (const b of el("compose-kinds").children) b.onclick = () => chooseKind(b.value);
+el("new-source").onclick = () => {
+  chooseKind("url");
+  compose.showModal();
+  syncBackInterceptor();
+};
+el("compose-cancel").onclick = () => compose.close();
+quickForm.oninput = () => { el("compose-error").hidden = true; };
+compose.onclose = () => { quickForm.reset(); syncBackInterceptor(); };
+quickForm.onsubmit = e => {
+  e.preventDefault();
+  if (hwState.writeMode) return;
+  const value = el("quick-" + quickKind).value.trim();
+  const error = message => {
+    el("compose-error").textContent = message;
+    el("compose-error").hidden = false;
+  };
+  const type = {url:"网址",text:"文本",wifi:"Wi-Fi"}[quickKind];
+  if (!value) return error("请输入" + (quickKind === "wifi" ? "Wi-Fi 名称" : type));
+  if (quickKind === "url") {
+    try {
+      const parsed = new URL(value.includes("://") ? value : "https://" + value);
+      if (!["https:", "http:"].includes(parsed.protocol)) return error("请输入 HTTP 或 HTTPS 网址");
+    } catch { return error("请检查网址格式"); }
+  }
+  const password = quickKind === "wifi" ? el("quick-pass").value : "";
+  const ndefBase64 = bridge?.encodeNdef(quickKind, value, password);
+  if (!ndefBase64) return error("无法生成写入内容，请检查输入");
+  draft = {id:"__draft__", name:"临时" + type, sub:value, theme:"glacier",
+    size:base64ByteLength(ndefBase64), writable:true, ndefBase64};
+  selectedWriteSourceId = draft.id;
+  compose.close();
+  el("write-result-bar").hidden = true;
+  renderWriteSources();
+  el("write-radar").scrollIntoView({block:"center"});
+};
+
+function resolveWritePayload(sourceId) {
+  if (draft && sourceId === draft.id) return {label:draft.name, size:draft.size, ndefBase64:draft.ndefBase64};
+  if (sourceId === "__scanned__" && scannedData?.hasNdef && scannedData.ndefBase64) {
     const rawSum = (scannedData.summary || "NFC 数据").trim();
     const shortSum = rawSum.length > 36 ? rawSum.slice(0, 36) + "…" : rawSum;
     return {
@@ -1395,58 +1753,47 @@ function resolveWritePayload(sourceId) {
 }
 
 function updateWriteUi() {
-  const armed = Boolean(hwState.writeMode);
+  const armed = hwState.writeMode;
   const resolved = resolveWritePayload(selectedWriteSourceId);
-  const toggleBtn = el("write-toggle");
-  const radar = el("write-radar");
-
-  toggleBtn.disabled = !resolved;
-  if (!resolved) {
-    toggleBtn.textContent = "等待选卡";
-    toggleBtn.classList.remove("is-scanning");
+  const op = hwState.writeLabel;
+  const title = el("write-radar-title"), note = el("write-radar-sub");
+  const button = el("write-toggle");
+  button.disabled = !armed && (!resolved || !hwState.nfcEnabled);
+  const available = Boolean(resolved) || cards.some((c) => Boolean(c.ndefBase64)) || Boolean(scannedData?.hasNdef);
+  button.textContent = armed ? "取消" : resolved ? "开始写入" : available ? "等待选择" : "等待新建";
+  el("write-radar").classList.toggle("is-scanning", armed);
+  el("write-source-list").inert = armed;
+  el("new-source").disabled = armed;
+  el("write-format-btn").disabled = el("write-wipe-btn").disabled = armed || !hwState.nfcEnabled;
+  if (!hwState.nfcEnabled) {
+    title.textContent = "系统 NFC 未开启";
+    note.textContent = "轻点顶部状态打开系统设置";
+  } else if (armed) {
+    title.textContent = op === "format" ? "请贴近空白贴纸" : op === "wipe" ? "请贴近要清空的贴纸" : "请贴近目标贴纸";
+    note.textContent = op === "batch" ? "贴纸贴近手机背面，长按取消" : "保持贴合，完成后自动停止";
   } else {
-    toggleBtn.textContent = armed ? "停止写入" : "开始写入";
-    toggleBtn.classList.toggle("is-scanning", armed);
+    title.textContent = resolved ? resolved.label : available ? "选择要写入的内容" : "暂无可写内容";
+    note.textContent = resolved ? "长按开始写入，贴纸贴近手机背面" : available ? "从下方选择或新建内容" : "点「＋ 新建」添加网址、文本或 Wi-Fi";
   }
-
-  radar.classList.toggle("is-scanning", armed);
-  if (armed && resolved) {
-    el("write-radar-title").textContent = `写入中：${resolved.label}`;
-    el("write-radar-sub").textContent = `数据 ${resolved.size} B · 将空白或可写实体贴纸贴在手机背面保持 1 秒`;
-  } else if (resolved) {
-    el("write-radar-title").textContent = `已选择：${resolved.label}`;
-    el("write-radar-sub").textContent = "当前未开启写入拦截 · 点击右上角「开始写入」后再贴近贴纸";
-  } else {
-    el("write-radar-title").textContent = "选择下方要写入的 NFC 数据";
-    el("write-radar-sub").textContent = userSettings.autoWrite
-      ? "选中后将空白或可写实体贴纸贴在手机背面即可写入"
-      : "选中后点击右上角「开始写入」才会拦截并覆写贴纸";
-  }
-
-  const wipeBtn = el("write-wipe-btn");
-  wipeBtn.classList.toggle("is-active-mode", selectedWriteSourceId === "__wipe__");
 }
 
-function armSelectedWriteSource() {
-  const resolved = resolveWritePayload(selectedWriteSourceId);
-  if (!resolved) {
-    bridge?.stopWriteMode();
-    updateWriteUi();
-    return;
-  }
+function beginWrite(type, bytes) {
+  if (!bytes || !hwState.nfcEnabled || hwState.writeMode) return;
   writeSessionCount = 0;
   el("write-result-bar").hidden = true;
-  el("write-radar").classList.remove("is-success", "is-error");
-  bridge?.startWriteMode(resolved.ndefBase64, resolved.label);
-  updateWriteUi();
+  el("write-count-badge").hidden = true;
+  el("write-radar").scrollIntoView({block:"center"});
+  if (!bridge?.startWriteMode(bytes, type)) showToast("无法开始，请检查系统 NFC", true);
 }
 
 function renderWriteSources() {
   const list = el("write-source-list");
   list.replaceChildren();
 
-  const items = [];
-  if (scannedData?.hasNdef) {
+  const items = draft ? [draft] : [];
+  const writable = cards.filter(c => c.ndefBase64).length;
+  el("source-count").textContent = "卡包 " + cards.length + " 张 · 可写入 " + writable + " 张";
+  if (scannedData?.hasNdef && scannedData.ndefBase64) {
     items.push({
       id: "__scanned__",
       name: "刚读取的贴纸",
@@ -1462,26 +1809,33 @@ function renderWriteSources() {
     items.push({
       id: card.id,
       name: card.name,
-      sub: card.ndefBase64 ? (card.summary || "NDEF 数据") : "仅卡号 UID（普通贴纸 UID 只读）",
+      sub: card.ndefBase64 ? (card.hideInfo ? "已隐藏内容" : card.summary || "NDEF 数据") : card.uid ? "仅卡号，无法写入普通贴纸" : "没有可写入的 NDEF 数据",
       theme: card.theme || "copper",
       bgImage: card.bgImage || "",
       size: base64ByteLength(card.ndefBase64),
-      writable: Boolean(card.ndefBase64),
+      writable: Boolean(card.ndefBase64), uidOnly: Boolean(card.uid),
     });
   }
 
   // If previously selected card was deleted, clear selection
-  if (selectedWriteSourceId && selectedWriteSourceId !== "__wipe__" && !resolveWritePayload(selectedWriteSourceId)) {
+  if (selectedWriteSourceId && !resolveWritePayload(selectedWriteSourceId)) {
     selectedWriteSourceId = "";
   }
 
-  el("write-empty").hidden = items.length > 0;
 
-  for (const it of items) {
+  const writableItems = items.filter((it) => it.writable);
+  const unwritableItems = items.filter((it) => !it.writable);
+
+  const selectedWritableIdx = writableItems.findIndex((it) => it.id === selectedWriteSourceId);
+  if (selectedWritableIdx >= 3) writeWritableExpanded = true;
+
+  const appendSourceItem = (it) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "write-source-item" + (selectedWriteSourceId === it.id ? " is-selected" : "");
     btn.disabled = !it.writable;
+    btn.setAttribute("role","radio");
+    btn.setAttribute("aria-checked",String(selectedWriteSourceId === it.id));
 
     const swatch = document.createElement("div");
     swatch.className = "source-swatch";
@@ -1504,7 +1858,7 @@ function renderWriteSources() {
     nameSpan.textContent = it.name;
     const metaSpan = document.createElement("span");
     metaSpan.className = "source-meta";
-    metaSpan.textContent = it.writable ? `${it.size} B` : "仅 UID";
+    metaSpan.textContent = it.writable ? `${it.size} B` : it.uidOnly ? "仅 UID" : "不可写";
     titleRow.append(nameSpan, metaSpan);
 
     const subSpan = document.createElement("span");
@@ -1514,43 +1868,134 @@ function renderWriteSources() {
     body.append(titleRow, subSpan);
     btn.append(swatch, body);
 
+    let suppressDraftClick = false;
     btn.addEventListener("click", () => {
-      if (!it.writable) return;
+      if (suppressDraftClick) { suppressDraftClick = false; return; }
+      if (hwState.writeMode) return;
       selectedWriteSourceId = it.id;
       renderWriteSources();
-      if (userSettings.autoWrite || hwState.writeMode) {
-        armSelectedWriteSource();
-      }
-      emitHaptic(false)
+      el("write-result-bar").hidden = true;
+      el("write-radar").scrollIntoView({block:"center"});
     });
 
-    list.append(btn);
+    if (it.id === "__draft__") {
+      const wrap = document.createElement("div");
+      wrap.className = "swipe-row";
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "swipe-delete-btn";
+      delBtn.textContent = "删除";
+      const removeDraft = () => {
+        if (hwState.writeMode) return;
+        draft = null;
+        if (selectedWriteSourceId === "__draft__") selectedWriteSourceId = "";
+        renderWriteSources();
+        showToast("已删除临时内容");
+      };
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        removeDraft();
+      });
+
+      let pid = null, sx = 0, sy = 0, baseOffset = 0, curOffset = 0, swiping = false;
+      const setX = (x, animate = false) => {
+        curOffset = x;
+        btn.style.transition = animate ? "transform 200ms cubic-bezier(0.2, 0, 0, 1)" : "none";
+        btn.style.transform = x ? `translate3d(${x}px, 0, 0)` : "";
+      };
+      btn.addEventListener("pointerdown", (e) => {
+        if (hwState.writeMode || (e.button && e.button !== 0)) return;
+        pid = e.pointerId;
+        sx = e.clientX;
+        sy = e.clientY;
+        baseOffset = curOffset;
+        swiping = false;
+      });
+      btn.addEventListener("pointermove", (e) => {
+        if (e.pointerId !== pid) return;
+        const dx = e.clientX - sx;
+        const dy = e.clientY - sy;
+        if (!swiping) {
+          if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { pid = null; return; }
+          if (Math.abs(dx) < 8) return;
+          swiping = true;
+          try { btn.setPointerCapture(pid); } catch (err) { logError("app", err); }
+        }
+        const next = Math.min(0, Math.max(-116, baseOffset + dx));
+        setX(next, false);
+      });
+      const finishSwipe = (e) => {
+        if (e.pointerId !== pid) return;
+        pid = null;
+        if (!swiping) return;
+        suppressDraftClick = true;
+        swiping = false;
+        if (curOffset <= -102) {
+          removeDraft();
+        } else if (curOffset <= -36) {
+          setX(-80, true);
+        } else {
+          setX(0, true);
+        }
+      };
+      btn.addEventListener("pointerup", finishSwipe);
+      btn.addEventListener("pointercancel", finishSwipe);
+
+      wrap.append(delBtn, btn);
+      list.append(wrap);
+    } else {
+      list.append(btn);
+    }
+  };
+
+  const visibleWritable = writeWritableExpanded ? writableItems : writableItems.slice(0, 3);
+  for (const it of visibleWritable) appendSourceItem(it);
+
+  if (writableItems.length > 3) {
+    const foldBtn = document.createElement("button");
+    foldBtn.type = "button";
+    foldBtn.className = "write-fold-btn";
+    const rest = writableItems.length - 3;
+    foldBtn.innerHTML = `<span>${writeWritableExpanded ? "收起部分可写卡片" : `展开其余 ${rest} 张可写卡片`}</span><span class="write-fold-arrow">${writeWritableExpanded ? "▴" : "▾"}</span>`;
+    foldBtn.addEventListener("click", () => {
+      writeWritableExpanded = !writeWritableExpanded;
+      renderWriteSources();
+    });
+    list.append(foldBtn);
+  }
+
+  if (unwritableItems.length > 0) {
+    const foldBtn = document.createElement("button");
+    foldBtn.type = "button";
+    foldBtn.className = "write-fold-btn";
+    foldBtn.innerHTML = `<span>不支持写入的卡片（${unwritableItems.length} 张）</span><span class="write-fold-arrow">${writeUnwritableExpanded ? "收起 ▴" : "展开 ▾"}</span>`;
+    foldBtn.addEventListener("click", () => {
+      writeUnwritableExpanded = !writeUnwritableExpanded;
+      renderWriteSources();
+    });
+    list.append(foldBtn);
+    if (writeUnwritableExpanded) {
+      for (const it of unwritableItems) appendSourceItem(it);
+    }
   }
 
   updateWriteUi();
 }
 
-el("write-toggle").addEventListener("click", () => {
-  if (hwState.writeMode) {
-    bridge?.stopWriteMode();
-  } else {
-    armSelectedWriteSource();
-  }
-});
-
-el("write-wipe-btn").addEventListener("click", () => {
-  if (selectedWriteSourceId === "__wipe__") {
-    selectedWriteSourceId = "";
-    bridge?.stopWriteMode();
-    renderWriteSources();
-  } else {
-    selectedWriteSourceId = "__wipe__";
-    renderWriteSources();
-    if (userSettings.autoWrite || hwState.writeMode) {
-      armSelectedWriteSource();
-    }
-  }
-});
+el("write-toggle").onclick = () => {
+  if (hwState.writeMode) return bridge?.stopWriteMode();
+  const data = resolveWritePayload(selectedWriteSourceId);
+  if (data) beginWrite("batch", data.ndefBase64);
+};
+function maintainTag(type) {
+  const format = type === "format";
+  confirmTask(format ? "格式化空白贴纸" : "清空贴纸内容",
+    format ? "仅用于未初始化的空白贴纸。格式化可能覆盖原有数据，已支持 NDEF 的贴纸会跳过。" :
+    "将用空记录覆盖现有 NDEF 内容，无法撤销。不会修改 UID。",
+    format ? "准备格式化" : "准备清空", () => beginWrite(type, bridge?.encodeNdef("empty", "", "")));
+}
+el("write-format-btn").onclick = () => maintainTag("format");
+el("write-wipe-btn").onclick = () => maintainTag("wipe");
 
 el("scan-direct-write").addEventListener("click", () => {
   if (!scannedData?.hasNdef) return;
@@ -1558,58 +2003,262 @@ el("scan-direct-write").addEventListener("click", () => {
   if (landscapeMedia.matches) {
     selectSplitTab("write", true, true);
   } else {
-    selectTab("write", true);
+    selectTab("write", true, true);
   }
 });
 
 // ---------------------------------------------------------------------------
 // 9. Custom Background Picker Helpers
 // ---------------------------------------------------------------------------
-function renderCreateBgPreview() {
-  const hasBg = Boolean(createBgFile);
-  el("create-bg-preview").hidden = !hasBg;
-  el("create-clear-bg").hidden = !hasBg;
-  el("create-pick-bg").textContent = hasBg ? "更换图片" : "上传背景图";
-  if (hasBg) el("create-bg-img").src = bgUrlFor(createBgFile);
-  else el("create-bg-img").removeAttribute("src");
-  updateClearButtonState();
+function previewThumbStyle(imgEl, rawStyle) {
+  if (!imgEl) return;
+  const st = normalizeBgStyle(rawStyle);
+  imgEl.style.opacity = (st.opacity / 100).toFixed(2);
+  imgEl.style.objectPosition = `${st.posX.toFixed(1)}% ${st.posY.toFixed(1)}%`;
+  imgEl.style.transform = st.scale !== 100 ? `scale(${(st.scale / 100).toFixed(2)})` : "";
+  imgEl.style.filter = st.blur > 0 ? `blur(${Math.min(4, st.blur * 0.4)}px)` : "";
 }
 
-function renderEditBgPreview() {
-  const hasBg = Boolean(editBgFile);
-  el("edit-bg-preview").hidden = !hasBg;
-  el("edit-clear-bg").hidden = !hasBg;
-  el("edit-pick-bg").textContent = hasBg ? "更换图片" : "上传背景图";
-  if (hasBg) el("edit-bg-img").src = bgUrlFor(editBgFile);
-  else el("edit-bg-img").removeAttribute("src");
+function renderCreateBgPreview() { updateClearButtonState(); }
+
+function renderEditBgPreview() {}
+
+function setSliderProgress(inputEl, value) {
+  if (!inputEl) return;
+  const min = Number(inputEl.min || 0);
+  const max = Number(inputEl.max || 100);
+  const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
+  inputEl.style.setProperty("--pct", `${Math.min(100, Math.max(0, pct)).toFixed(2)}%`);
 }
 
-el("create-pick-bg").addEventListener("click", () => bridge?.pickCardImage("create"));
-el("create-clear-bg").addEventListener("click", () => {
-  if (createBgFile) { bridge?.deleteCardImage(createBgFile); createBgFile = ""; }
-  renderCreateBgPreview();
+function syncBgEditorUi() {
+  const st = normalizeBgStyle(bgEditorDraft);
+  const opEl = el("bg-slider-opacity");
+  const scEl = el("bg-slider-scale");
+  const srEl = el("bg-slider-scrim");
+  const blEl = el("bg-slider-blur");
+  opEl.value = String(st.opacity);
+  setSliderProgress(opEl, st.opacity);
+  el("bg-val-opacity").textContent = `${Math.round(st.opacity)}%`;
+  scEl.value = String(st.scale);
+  setSliderProgress(scEl, st.scale);
+  el("bg-val-scale").textContent = `${Math.round(st.scale)}%`;
+  srEl.value = String(st.scrim);
+  setSliderProgress(srEl, st.scrim);
+  el("bg-val-scrim").textContent = `${Math.round(st.scrim)}%`;
+  blEl.value = String(st.blur);
+  setSliderProgress(blEl, st.blur);
+  el("bg-val-blur").textContent = `${st.blur}px`;
+  el("bg-pure-toggle").checked = st.hideName;
+  for (const btn of document.querySelectorAll("#bg-ink-seg .bg-ink-btn")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.ink === st.ink));
+  }
+  applyCardBgStyle(el("bg-editor-card"), el("bg-editor-img"), el("bg-editor-scrim"), st, true);
+}
+
+function openBgEditor(target, cardId = "") {
+  let file = "";
+  let theme = "copper";
+  let name = "卡片名称";
+  if (target === "card") {
+    const card = cards.find((c) => c.id === cardId);
+    if (!card || !card.bgImage) return;
+    file = card.bgImage;
+    bgEditorCardId = card.id;
+    bgEditorDraft = normalizeBgStyle(card.bgStyle);
+    theme = card.theme || "copper";
+    name = (card.name || "").trim() || "卡片名称";
+  } else {
+    file = target === "edit" ? editBgFile : createBgFile;
+    if (!file) return;
+    bgEditorCardId = "";
+    bgEditorDraft = normalizeBgStyle(target === "edit" ? editBgStyle : createBgStyle);
+    theme = target === "edit" ? editSwatch : selectedSwatch;
+    name = (target === "edit" ? el("edit-name").value : el("card-name").value).trim() || "卡片名称";
+  }
+  bgEditorTarget = target;
+  el("bg-editor-replace").hidden = target !== "card";
+  el("bg-editor-remove").hidden = target !== "card";
+  applyCardThemeVisual(el("bg-editor-card"), theme || "copper");
+  el("bg-editor-name").textContent = name;
+  el("bg-editor-img").src = bgUrlFor(file);
+  syncBgEditorUi();
+  bgEditorOpen = true;
+  el("bg-editor-backdrop").classList.add("is-open");
+  el("bg-editor-backdrop").setAttribute("aria-hidden", "false");
+  el("bg-editor-sheet").classList.add("is-open");
+  el("bg-editor-sheet").setAttribute("aria-hidden", "false");
+  syncBackInterceptor();
+}
+
+function openBgEditorForCard(cardId) {
+  openBgEditor("card", cardId);
+}
+
+function closeBgEditor(commit = true) {
+  if (!bgEditorOpen) return;
+  if (commit) {
+    const clean = normalizeBgStyle(bgEditorDraft);
+    if (bgEditorTarget === "card" && bgEditorCardId) {
+      const targetId = bgEditorCardId;
+      const ok = commitCards((draft) => {
+        const c = draft.find((item) => item.id === targetId);
+        if (c) c.bgStyle = clean;
+        return draft;
+      }, { errorMsg: "背景样式保存失败，已回滚" });
+      if (ok) {
+        renderWallet();
+        renderWriteSources();
+        if (focusCardId === targetId) renderFocusStage();
+      }
+    } else if (bgEditorTarget === "edit") {
+      editBgStyle = clean;
+      renderEditBgPreview();
+    } else if (bgEditorTarget === "create") {
+      createBgStyle = clean;
+      renderCreateBgPreview();
+    }
+  }
+  bgEditorOpen = false;
+  bgEditorTarget = null;
+  bgEditorCardId = "";
+  el("bg-editor-replace").hidden = true;
+  el("bg-editor-remove").hidden = true;
+  el("bg-editor-backdrop").classList.remove("is-open");
+  el("bg-editor-backdrop").setAttribute("aria-hidden", "true");
+  el("bg-editor-sheet").classList.remove("is-open");
+  el("bg-editor-sheet").setAttribute("aria-hidden", "true");
+  syncBackInterceptor();
+}
+
+el("bg-editor-replace").addEventListener("click", () => {
+  const cid = bgEditorCardId;
+  if (!cid) return;
+  pendingDirectBgCardId = cid;
+  bridge?.pickCardImage("create");
+});
+el("bg-editor-remove").addEventListener("click", () => {
+  const cid = bgEditorCardId;
+  if (!cid) return;
+  const existing = cards.find((c) => c.id === cid);
+  if (!existing) return closeBgEditor(false);
+  const oldImg = existing.bgImage || "";
+  const ok = commitCards(
+    (draft) => {
+      const c = draft.find((item) => item.id === cid);
+      if (c) {
+        c.bgImage = "";
+        c.bgStyle = null;
+      }
+      return draft;
+    },
+    { candidateImagesToClean: oldImg ? [oldImg] : [], errorMsg: "移除背景图失败，已回滚" }
+  );
+  if (!ok) return;
+  renderWallet();
+  renderWriteSources();
+  if (focusCardId === cid) renderFocusStage();
+  closeBgEditor(false);
+  showToast("已移除背景图");
+});
+el("bg-editor-backdrop").addEventListener("click", () => closeBgEditor(true));
+el("bg-editor-close").addEventListener("click", () => closeBgEditor(true));
+el("bg-editor-done").addEventListener("click", () => closeBgEditor(true));
+el("bg-editor-reset").addEventListener("click", () => {
+  bgEditorDraft = { ...DEFAULT_BG_STYLE };
+  syncBgEditorUi();
 });
 
-el("edit-pick-bg").addEventListener("click", () => bridge?.pickCardImage("edit"));
-el("edit-clear-bg").addEventListener("click", () => {
-  editBgFile = "";
-  renderEditBgPreview();
-});
+el("bg-slider-opacity").addEventListener("input", (e) => { bgEditorDraft.opacity = Number(e.target.value); syncBgEditorUi(); });
+el("bg-slider-scale").addEventListener("input", (e) => { bgEditorDraft.scale = Number(e.target.value); syncBgEditorUi(); });
+el("bg-slider-scrim").addEventListener("input", (e) => { bgEditorDraft.scrim = Number(e.target.value); syncBgEditorUi(); });
+el("bg-slider-blur").addEventListener("input", (e) => { bgEditorDraft.blur = Number(e.target.value); syncBgEditorUi(); });
+el("bg-pure-toggle").addEventListener("change", (e) => { bgEditorDraft.hideName = e.target.checked; syncBgEditorUi(); });
+for (const btn of document.querySelectorAll("#bg-ink-seg .bg-ink-btn")) {
+  btn.addEventListener("click", () => {
+    bgEditorDraft.ink = btn.dataset.ink;
+    syncBgEditorUi();
+  });
+}
+
+// Drag directly on #bg-editor-card to reposition image focal point (posX / posY)
+(() => {
+  const card = el("bg-editor-card");
+  let active = false, sx = 0, sy = 0, baseX = 50, baseY = 50;
+  const startDrag = (clientX, clientY) => {
+    active = true;
+    sx = clientX;
+    sy = clientY;
+    baseX = bgEditorDraft.posX;
+    baseY = bgEditorDraft.posY;
+  };
+  const moveDrag = (clientX, clientY) => {
+    if (!active) return;
+    const rect = card.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dxPct = ((clientX - sx) / rect.width) * 125;
+    const dyPct = ((clientY - sy) / rect.height) * 125;
+    bgEditorDraft.posX = Math.min(100, Math.max(0, baseX - dxPct));
+    bgEditorDraft.posY = Math.min(100, Math.max(0, baseY - dyPct));
+    syncBgEditorUi();
+  };
+  const endDrag = () => { active = false; };
+
+  card.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) return;
+    e.preventDefault();
+    startDrag(e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: false });
+  card.addEventListener("touchmove", (e) => {
+    if (!active || e.touches.length !== 1) return;
+    e.preventDefault();
+    moveDrag(e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: false });
+  card.addEventListener("touchend", endDrag, { passive: true });
+  card.addEventListener("touchcancel", endDrag, { passive: true });
+
+  card.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    startDrag(e.clientX, e.clientY);
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (active) moveDrag(e.clientX, e.clientY);
+  });
+  window.addEventListener("mouseup", endDrag);
+})();
+
+
+
+
 
 // ---------------------------------------------------------------------------
 // 10. Read Form & One-Tap Clear
 // ---------------------------------------------------------------------------
+function syncReadHeroCard() {
+  const showPreview = Boolean(scannedData) && !hwState.scanMode;
+  el("scan-preview").hidden = !showPreview;
+  el("radar-box").hidden = showPreview;
+}
+
 function updateScanUi() {
   const on = Boolean(hwState.scanMode);
   const toggleBtn = el("scan-toggle");
   const radar = el("radar-box");
+  toggleBtn.disabled = !hwState.nfcEnabled;
   toggleBtn.textContent = on ? "停止读取" : "开始读取";
   toggleBtn.classList.toggle("is-scanning", on);
   radar.classList.toggle("is-scanning", on);
-  el("radar-title").textContent = on ? "读取中 · 请贴近 NFC 贴纸" : "未开启读取拦截";
+  syncReadHeroCard();
+  if (!hwState.nfcEnabled) {
+    el("radar-title").textContent = "系统 NFC 未开启";
+    el("radar-sub").textContent = "轻点顶部状态打开系统设置";
+    return;
+  }
+  el("radar-title").textContent = on ? "读取中" : "等待读取";
   el("radar-sub").textContent = on
-    ? "已拦截系统跳转，贴近手机背面即可静默读取"
-    : "当前碰贴纸会正常跳转；点击「开始读取」后再贴近读卡";
+    ? "长按停止读取，卡片贴近手机背面"
+    : "长按开始读取，卡片贴近手机背面";
 }
 
 function updateClearButtonState() {
@@ -1621,10 +2270,10 @@ function updateClearButtonState() {
     el("input-text").value.trim() ||
     el("input-ssid").value.trim() ||
     el("input-pass").value ||
-    el("input-uid").value.trim() ||
-    el("create-hide-info").checked
+    el("input-uid").value.trim()
   );
   el("clear-form").disabled = !hasContent;
+  el("clear-form").hidden = !hasContent;
 }
 
 function clearCreateForm(showFeedback = false, deleteStagedBg = true) {
@@ -1634,31 +2283,46 @@ function clearCreateForm(showFeedback = false, deleteStagedBg = true) {
   el("input-ssid").value = "";
   el("input-pass").value = "";
   el("input-uid").value = "";
-  el("create-hide-info").checked = Boolean(userSettings.defaultHide);
   if (deleteStagedBg && createBgFile) bridge?.deleteCardImage(createBgFile);
   createBgFile = "";
+  createBgStyle = { ...DEFAULT_BG_STYLE };
   renderCreateBgPreview();
   scannedData = null;
-  el("scan-preview").hidden = true;
+  syncReadHeroCard();
   el("scan-direct-write").hidden = true;
+  setCreateSwatch(pickNextCardTheme());
   setFormStatus(showFeedback ? "已清除当前填写内容" : "", false);
   updateClearButtonState();
   renderWriteSources();
-  if (showFeedback) {
-    emitHaptic(false)
-  }
+  // no haptic on clear form
 }
 
 el("clear-form").addEventListener("click", () => clearCreateForm(true, true));
 
-for (const id of ["card-name", "input-url", "input-text", "input-ssid", "input-pass", "input-uid", "create-hide-info"]) {
+for (const id of ["card-name", "input-url", "input-text", "input-ssid", "input-pass", "input-uid"]) {
   el(id).addEventListener("input", updateClearButtonState);
   el(id).addEventListener("change", updateClearButtonState);
 }
 
-el("scan-toggle").addEventListener("click", () => {
+const toggleScanMode = () => {
+  if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
   bridge?.setScanMode(!hwState.scanMode);
-});
+};
+el("scan-toggle").addEventListener("click", toggleScanMode);
+bindSimpleGestures(
+  el("radar-box"),
+  () => {},
+  () => {
+    toggleScanMode();
+  }
+);
+bindSimpleGestures(
+  el("write-radar"),
+  () => {},
+  () => {
+    el("write-toggle").click();
+  }
+);
 
 function setKind(kind) {
   currentKind = kind;
@@ -1673,7 +2337,7 @@ function setKind(kind) {
 for (const btn of document.querySelectorAll(".kind-btn")) {
   btn.addEventListener("click", () => {
     scannedData = null;
-    el("scan-preview").hidden = true;
+    syncReadHeroCard();
     el("scan-direct-write").hidden = true;
     setKind(btn.dataset.kind);
     updateClearButtonState();
@@ -1685,6 +2349,7 @@ for (const sw of document.querySelectorAll("#create-swatches .swatch")) {
     selectedSwatch = sw.dataset.themeCard;
     for (const s of document.querySelectorAll("#create-swatches .swatch")) {
       s.classList.toggle("is-selected", s === sw);
+      s.setAttribute("aria-pressed", String(s === sw));
     }
   });
 }
@@ -1697,8 +2362,9 @@ function setFormStatus(msg, error = false) {
 
 el("card-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  const name = el("card-name").value.trim();
-  if (!name) { setFormStatus("请输入名称", true); return; }
+  const rawName = el("card-name").value.trim();
+  const autoBase = currentKind === "uid" ? "门禁卡" : currentKind === "wifi" ? "Wi-Fi 贴纸" : "NFC 贴纸";
+  const name = rawName || nextAutoCardName(autoBase);
 
   const uidRes = normalizeUidInput(el("input-uid").value);
   if (!uidRes.ok) { setFormStatus(uidRes.error, true); return; }
@@ -1728,6 +2394,17 @@ el("card-form").addEventListener("submit", (e) => {
         ndefBase64 = bridge?.encodeNdef("text", editedText, "") || ndefBase64;
         summary = editedText;
         payloadText = editedText;
+      }
+    } else if (kind === "wifi") {
+      wifiPass = scannedData.wifiPass || el("input-pass").value || "";
+      const editedSsid = el("input-ssid").value.trim();
+      const editedPass = el("input-pass").value;
+      if ((editedSsid && editedSsid !== payloadText) || editedPass !== (scannedData.wifiPass || "")) {
+        const finalSsid = editedSsid || payloadText;
+        ndefBase64 = bridge?.encodeNdef("wifi", finalSsid, editedPass) || ndefBase64;
+        summary = `Wi-Fi · ${finalSsid}`;
+        payloadText = finalSsid;
+        wifiPass = editedPass;
       }
     }
   } else if (currentKind === "url") {
@@ -1765,19 +2442,19 @@ el("card-form").addEventListener("submit", (e) => {
     ndefBase64,
     uid,
     sak: scannedData?.sak || "",
-    techs: scannedData?.techs || (ndefBase64 ? "Type 4 NDEF" : "NfcA"),
+    techs: scannedData?.techs || "",
+    atqa: scannedData?.atqa || "",
+    maxSize: scannedData?.maxSize || 0,
+    writable: scannedData?.maxSize ? scannedData.writable : null,
     theme: selectedSwatch,
+    pattern: getDefaultCardPattern(),
     bgImage: createBgFile,
-    hideInfo: el("create-hide-info").checked,
+    bgStyle: createBgFile ? normalizeBgStyle(createBgStyle) : null,
+    hideInfo: Boolean(userSettings.defaultHide),
     createdAt: Date.now(),
   };
 
-  cards.push(card);
-  saveCards();
-  renderWallet();
-  renderWriteSources();
-  clearCreateForm(false, false);
-  selectTab("cards");
+  saveCandidate(card);
 });
 
 // ---------------------------------------------------------------------------
@@ -1791,13 +2468,46 @@ function setEditStatus(msg, error = false) {
 
 function setEditSwatch(theme) {
   editSwatch = theme || "copper";
-  for (const s of document.querySelectorAll("#edit-swatches .swatch")) {
-    s.classList.toggle("is-selected", s.dataset.themeCard === editSwatch);
+  const isCustom = isHexColor(editSwatch);
+  for (const s of document.querySelectorAll("#edit-swatches button.swatch")) {
+    const selected = !isCustom && s.dataset.themeCard === editSwatch;
+    s.classList.toggle("is-selected", selected);
+    s.setAttribute("aria-pressed", String(selected));
+  }
+  const picker = el("edit-custom-color-swatch");
+  const pickerInput = el("edit-custom-color-input");
+  if (picker && pickerInput) {
+    picker.classList.toggle("is-custom-active", isCustom);
+    picker.classList.toggle("is-selected", isCustom);
+    if (isCustom) {
+      picker.style.setProperty("--custom-swatch", editSwatch.toLowerCase());
+      picker.style.color = isLightHex(editSwatch) ? "#1f2024" : "#ffffff";
+      pickerInput.value = editSwatch.toLowerCase();
+    } else {
+      picker.style.removeProperty("--custom-swatch");
+      picker.style.color = "#ffffff";
+    }
   }
 }
 
-for (const sw of document.querySelectorAll("#edit-swatches .swatch")) {
+for (const sw of document.querySelectorAll("#edit-swatches button.swatch")) {
   sw.addEventListener("click", () => setEditSwatch(sw.dataset.themeCard));
+}
+el("edit-custom-color-input")?.addEventListener("input", (e) => {
+  const val = String(e.target.value || "").trim().toLowerCase();
+  if (isHexColor(val)) setEditSwatch(val);
+});
+
+function setEditPattern(pat) {
+  editPattern = normalizeCardPattern(pat);
+  for (const btn of document.querySelectorAll("#edit-pattern-seg .edit-pattern-btn")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.pattern === editPattern));
+  }
+  const wrap = el("edit-pattern-text-wrap");
+  if (wrap) wrap.hidden = editPattern !== "glyph";
+}
+for (const btn of document.querySelectorAll("#edit-pattern-seg .edit-pattern-btn")) {
+  btn.addEventListener("click", () => setEditPattern(btn.dataset.pattern));
 }
 
 function openEditSheet(cardId) {
@@ -1807,6 +2517,7 @@ function openEditSheet(cardId) {
   editSheetOpen = true;
   editTempBgFiles = [];
   editBgFile = card.bgImage || "";
+  editBgStyle = normalizeBgStyle(card.bgStyle);
   setEditStatus("", false);
 
   el("edit-kind-badge").textContent = kindLabel(card.kind);
@@ -1814,6 +2525,8 @@ function openEditSheet(cardId) {
   el("edit-uid").value = card.uid || "";
   el("edit-hide-info").checked = Boolean(card.hideInfo);
   setEditSwatch(card.theme || "copper");
+  setEditPattern(card.pattern || "none");
+  el("edit-pattern-text").value = card.patternText || "";
   renderEditBgPreview();
 
   el("edit-group-url").hidden = card.kind !== "url";
@@ -1821,19 +2534,36 @@ function openEditSheet(cardId) {
   el("edit-group-wifi").hidden = card.kind !== "wifi";
   el("edit-group-raw").hidden = card.kind !== "raw";
 
+  repairCardPayloadFromNdef(card);
+  editInitialWifi = null;
+  editInitialPayload = "";
   if (card.kind === "url") {
-    el("edit-url").value = card.payloadText || card.summary || "";
+    const val = (card.payloadText && card.payloadText !== card.uid)
+      ? card.payloadText
+      : ((card.summary && card.summary !== card.uid) ? card.summary : "");
+    editInitialPayload = val;
+    el("edit-url").value = val;
   } else if (card.kind === "text") {
-    el("edit-text").value = card.payloadText || card.summary || "";
+    const val = (card.payloadText && card.payloadText !== card.uid)
+      ? card.payloadText
+      : ((card.summary && card.summary !== card.uid) ? card.summary : "");
+    editInitialPayload = val;
+    el("edit-text").value = val;
   } else if (card.kind === "wifi") {
-    el("edit-ssid").value = card.payloadText || (card.summary || "").replace(/^Wi-Fi\s*·\s*/, "");
-    el("edit-pass").value = card.wifiPass || "";
+    const initialSsid = card.payloadText || (card.summary || "").replace(/^Wi-Fi\s*·\s*/, "");
+    let initialPass = card.wifiPass || "";
+    if (!initialPass && card.ndefBase64) {
+      try { initialPass = bridge?.extractWifiPass?.(card.ndefBase64) || ""; } catch (err) { logError("app", err); }
+    }
+    editInitialWifi = { ssid: initialSsid, pass: initialPass };
+    el("edit-ssid").value = initialSsid;
+    el("edit-pass").value = initialPass;
   } else if (card.kind === "raw") {
+    editInitialWifi = null;
     el("edit-raw-summary").textContent = card.summary || "已保存的原始 NDEF 字节数据";
   }
 
-  const canLocalTrigger = Boolean(card.ndefBase64 || (card.kind !== "uid" && card.payloadText));
-  el("edit-local-trigger").hidden = !canLocalTrigger;
+
   el("edit-write-tag").hidden = !card.ndefBase64;
 
   const uidBtn = el("edit-sim-uid");
@@ -1841,17 +2571,15 @@ function openEditSheet(cardId) {
     uidBtn.hidden = false;
     uidBtn.textContent = card.id === hwState.activeRootCardId
       ? "当前 UID 已生效（点此还原）"
-      : `Root 模拟卡号 ${card.uid}`;
+      : "Root 模拟";
   } else {
     uidBtn.hidden = true;
   }
 
   el("edit-backdrop").classList.add("is-open");
   el("edit-backdrop").setAttribute("aria-hidden", "false");
-  el("edit-sheet").removeAttribute("inert");
   el("edit-sheet").classList.add("is-open");
   el("edit-sheet").setAttribute("aria-hidden", "false");
-  syncSheetDepthClass();
   syncBackInterceptor();
 }
 
@@ -1867,8 +2595,6 @@ function closeEditSheet(committed = false) {
   el("edit-backdrop").setAttribute("aria-hidden", "true");
   el("edit-sheet").classList.remove("is-open");
   el("edit-sheet").setAttribute("aria-hidden", "true");
-  el("edit-sheet").setAttribute("inert", "");
-  syncSheetDepthClass();
   syncBackInterceptor();
 }
 
@@ -1894,7 +2620,7 @@ el("edit-form").addEventListener("submit", (e) => {
   if (card.kind === "url") {
     const url = el("edit-url").value.trim();
     if (!url) { setEditStatus("链接不能为空", true); return; }
-    if (url !== (card.payloadText || card.summary)) {
+    if (url !== editInitialPayload || !newNdef) {
       newNdef = bridge?.encodeNdef("url", url, "") || newNdef;
     }
     newSummary = url;
@@ -1902,7 +2628,7 @@ el("edit-form").addEventListener("submit", (e) => {
   } else if (card.kind === "text") {
     const text = el("edit-text").value.trim();
     if (!text) { setEditStatus("文本不能为空", true); return; }
-    if (text !== (card.payloadText || card.summary)) {
+    if (text !== editInitialPayload || !newNdef) {
       newNdef = bridge?.encodeNdef("text", text, "") || newNdef;
     }
     newSummary = text;
@@ -1911,7 +2637,10 @@ el("edit-form").addEventListener("submit", (e) => {
     const ssid = el("edit-ssid").value.trim();
     const pass = el("edit-pass").value;
     if (!ssid) { setEditStatus("Wi-Fi 名称不能为空", true); return; }
-    newNdef = bridge?.encodeNdef("wifi", ssid, pass) || newNdef;
+    const unchanged = editInitialWifi && ssid === editInitialWifi.ssid && pass === editInitialWifi.pass;
+    if (!unchanged || !newNdef) {
+      newNdef = bridge?.encodeNdef("wifi", ssid, pass) || newNdef;
+    }
     newSummary = `Wi-Fi · ${ssid}`;
     newPayload = ssid;
     newWifiPass = pass;
@@ -1922,34 +2651,49 @@ el("edit-form").addEventListener("submit", (e) => {
 
   const prevBg = card.bgImage || "";
   const finalBg = editBgFile || "";
-  for (const tmp of editTempBgFiles) {
-    if (tmp !== finalBg) bridge?.deleteCardImage(tmp);
-  }
-  if (prevBg && prevBg !== finalBg) bridge?.deleteCardImage(prevBg);
+  const candidateCleanup = [
+    ...editTempBgFiles.filter((tmp) => tmp !== finalBg),
+    ...(prevBg && prevBg !== finalBg ? [prevBg] : []),
+  ];
+  const editedId = card.id;
+  const patternTextVal = editPattern === "glyph" ? [...el("edit-pattern-text").value.trim()].slice(0, 2).join("") : "";
+  const hideInfoVal = el("edit-hide-info").checked;
+  const normalizedBgStyle = finalBg ? normalizeBgStyle(editBgStyle) : null;
 
-  card.name = newName;
-  card.uid = uidRes.uid;
-  card.theme = editSwatch;
-  card.bgImage = finalBg;
-  card.hideInfo = el("edit-hide-info").checked;
-  card.ndefBase64 = newNdef;
-  card.summary = newSummary;
-  card.payloadText = newPayload;
-  card.wifiPass = newWifiPass;
+  const ok = commitCards(
+    (draft) => {
+      const target = draft.find((c) => c.id === editedId);
+      if (!target) return draft;
+      target.updatedAt = Date.now();
+      target.name = newName;
+      target.uid = uidRes.uid;
+      target.theme = editSwatch;
+      target.pattern = editPattern;
+      target.patternText = patternTextVal;
+      target.bgImage = finalBg;
+      target.bgStyle = normalizedBgStyle;
+      target.hideInfo = hideInfoVal;
+      target.ndefBase64 = newNdef;
+      target.summary = newSummary;
+      target.payloadText = newPayload;
+      target.wifiPass = newWifiPass;
+      return draft;
+    },
+    { candidateImagesToClean: candidateCleanup, errorMsg: "保存卡片修改失败，已回滚" }
+  );
+  if (!ok) return;
 
-  saveCards();
-  if (card.id === hwState.activeHceId && card.ndefBase64) {
-    bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
+  const updated = cards.find((c) => c.id === editedId);
+  if (updated && updated.id === hwState.activeHceId && updated.ndefBase64) {
+    bridge?.activateHceCard(updated.id, updated.name || "NFC 贴纸", updated.ndefBase64);
   }
   renderWallet();
   renderWriteSources();
   closeEditSheet(true);
 });
 
-el("edit-local-trigger").addEventListener("click", () => {
-  const card = cards.find((c) => c.id === editingCardId);
+function triggerCardLocal(card) {
   if (!card) return;
-  closeEditSheet(false);
   try {
     const rawRes = bridge?.triggerLocalCard?.(
       card.ndefBase64 || "",
@@ -1959,42 +2703,192 @@ el("edit-local-trigger").addEventListener("click", () => {
       card.uid || ""
     );
     const res = rawRes ? JSON.parse(rawRes) : { ok: false, message: "当前环境不支持本机触发" };
-    showToast(res.message || (res.ok ? "已本机触发" : "本机触发失败"), !res.ok);
+    if (!res.ok) showToast(res.message || "本机触发失败", true);
   } catch {
     showToast("本机触发异常，请检查卡片内容", true);
   }
+}
+
+function triggerCardUidSim(card, onBeforeRun) {
+  if (!card || !card.uid) return;
+  const restore = card.id === hwState.activeRootCardId;
+  if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+  confirmTask(restore ? "还原系统 UID" : "Root 模拟",
+    "此操作会重启系统 NFC，期间刷卡会暂时中断。", "继续", () => {
+    onBeforeRun?.();
+    if (!restore && !focusCardId && !card.ndefBase64) startEmulatingCard(card);
+    changeUid(restore ? null : card);
+  });
+}
+
+function deleteCardById(delId) {
+  if (!delId) return;
+  const target = cards.find((c) => c.id === delId);
+  const oldBg = target?.bgImage || "";
+  const ok = commitCards(
+    (draft) => draft.filter((c) => c.id !== delId),
+    { candidateImagesToClean: oldBg ? [oldBg] : [], errorMsg: "删除卡片失败，已回滚" }
+  );
+  if (!ok) return;
+  if (delId === focusCardId) {
+    stopAllEmulationAndCloseFocus();
+  } else if (delId === hwState.activeHceId) {
+    hwState.lastApduStatus = "";
+    bridge?.stopHceEmulation();
+  }
+  if (delId === selectedWriteSourceId) {
+    selectedWriteSourceId = "";
+    bridge?.stopWriteMode();
+  }
+  renderWallet();
+  renderWriteSources();
+}
+
+function openCardMenu(cardId, clientX, clientY) {
+  const card = cards.find((c) => c.id === cardId);
+  if (!card) return;
+  cardMenuCardId = card.id;
+  cardMenuOpen = true;
+  cardMenuOpenedAt = Date.now();
+
+  const canLocalTrigger = Boolean(card.ndefBase64 || (card.kind !== "uid" && card.payloadText));
+  const trigBtn = el("cmenu-trigger");
+  const trigLabel = el("cmenu-trigger-label");
+  if (canLocalTrigger) {
+    trigBtn.hidden = false;
+    trigBtn.dataset.mode = "local";
+    trigLabel.textContent = "本机触发";
+  } else if (card.uid) {
+    trigBtn.hidden = false;
+    trigBtn.dataset.mode = "uid";
+    trigLabel.textContent = card.id === hwState.activeRootCardId ? "还原系统 UID" : "Root 模拟";
+  } else {
+    trigBtn.hidden = true;
+    trigBtn.dataset.mode = "";
+  }
+
+  const menu = el("card-context-menu");
+  const backdrop = el("card-menu-backdrop");
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const mw = Math.max(184, menu.offsetWidth || 192);
+  const mh = Math.max(210, menu.offsetHeight || 248);
+  const padX = 12;
+  const padTop = 16;
+  const padBottom = 24;
+
+  let left = clientX - mw / 2;
+  left = Math.max(padX, Math.min(vw - mw - padX, left));
+
+  let top = clientY + 12;
+  let flipUp = false;
+  if (top + mh > vh - padBottom) {
+    top = clientY - mh - 12;
+    flipUp = true;
+  }
+  top = Math.max(padTop, Math.min(vh - mh - padBottom, top));
+
+  const ox = Math.max(16, Math.min(mw - 16, clientX - left));
+  const oy = flipUp ? mh : 0;
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.style.transformOrigin = `${Math.round(ox)}px ${Math.round(oy)}px`;
+
+  backdrop.classList.add("is-open");
+  backdrop.setAttribute("aria-hidden", "false");
+  menu.classList.add("is-open");
+  menu.setAttribute("aria-hidden", "false");
+  syncBackInterceptor();
+}
+
+function closeCardMenu() {
+  if (!cardMenuOpen) return;
+  cardMenuOpen = false;
+  cardMenuCardId = "";
+  el("card-menu-backdrop").classList.remove("is-open");
+  el("card-menu-backdrop").setAttribute("aria-hidden", "true");
+  el("card-context-menu").classList.remove("is-open");
+  el("card-context-menu").setAttribute("aria-hidden", "true");
+  syncBackInterceptor();
+}
+
+el("card-menu-backdrop").addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  closeCardMenu();
 });
+
+el("cmenu-trigger").addEventListener("click", () => {
+  if (Date.now() - cardMenuOpenedAt < 160) return;
+  const card = cards.find((c) => c.id === cardMenuCardId);
+  const mode = el("cmenu-trigger").dataset.mode;
+  closeCardMenu();
+  if (!card) return;
+  if (mode === "local") triggerCardLocal(card);
+  else if (mode === "uid") triggerCardUidSim(card);
+});
+
+el("cmenu-edit").addEventListener("click", () => {
+  if (Date.now() - cardMenuOpenedAt < 160) return;
+  const cid = cardMenuCardId;
+  closeCardMenu();
+  if (cid) openEditSheet(cid);
+});
+
+el("cmenu-bg").addEventListener("click", () => {
+  if (Date.now() - cardMenuOpenedAt < 160) return;
+  const card = cards.find((c) => c.id === cardMenuCardId);
+  closeCardMenu();
+  if (!card) return;
+  if (card.bgImage) {
+    openBgEditorForCard(card.id);
+  } else {
+    pendingDirectBgCardId = card.id;
+    bridge?.pickCardImage("create");
+  }
+});
+
+el("cmenu-share").addEventListener("click", () => {
+  if (Date.now() - cardMenuOpenedAt < 160) return;
+  const card = cards.find((c) => c.id === cardMenuCardId);
+  closeCardMenu();
+  if (card) showShareQr(card);
+});
+
+el("cmenu-delete").addEventListener("click", () => {
+  if (Date.now() - cardMenuOpenedAt < 160) return;
+  const card = cards.find((c) => c.id === cardMenuCardId);
+  closeCardMenu();
+  if (!card) return;
+  confirmTask("删除卡片", `确定删除「${card.name || "此卡片"}」吗？删除后无法恢复。`, "删除卡片", () => {
+    deleteCardById(card.id);
+  }, true);
+});
+
+
 
 el("edit-write-tag").addEventListener("click", () => {
   const card = cards.find((c) => c.id === editingCardId);
   if (!card || !card.ndefBase64) return;
   const cardId = card.id;
-  if (emuState.focusCardId) stopAllEmulationAndCloseFocus(true);
+  if (focusCardId) stopAllEmulationAndCloseFocus();
   closeEditSheet(false);
   selectedWriteSourceId = cardId;
   if (landscapeMedia.matches) {
     selectSplitTab("write", true, true);
   } else {
-    selectTab("write", true);
+    selectTab("write", true, true);
   }
 });
 
+el("start-uid").onclick = () => {
+  const card = cards.find(c => c.id === focusCardId);
+  if (card?.uid && !card.ndefBase64 && hwState.activeRootCardId !== card.id) changeUid(card);
+};
+
 el("edit-sim-uid").addEventListener("click", () => {
   const card = cards.find((c) => c.id === editingCardId);
-  if (!card || !card.uid) return;
-  if (card.id === hwState.activeRootCardId) {
-    if (emuState.inlineCardId === card.id) emuState.inlineCardId = "";
-    setRootStatus("正在还原系统默认 UID…", false);
-    bridge?.restoreRootUidAsync();
-  } else {
-    emuState.inlineCardId = card.id;
-    emuState.activeCardId = card.id;
-    emuState.mode = "inline";
-    syncWalletCardStates();
-    setRootStatus(`正在写入静态 UID ${card.uid}…`, false);
-    bridge?.applyRootUidAsync(card.id, card.uid, card.sak || "");
-  }
-  closeEditSheet(false);
+  triggerCardUidSim(card, () => closeEditSheet(false));
 });
 
 el("edit-copy").addEventListener("click", () => {
@@ -2005,143 +2899,25 @@ el("edit-copy").addEventListener("click", () => {
   closeEditSheet(false);
 });
 
-el("edit-delete").addEventListener("click", () => {
-  if (!editingCardId) return;
-  const delId = editingCardId;
-  const target = cards.find((c) => c.id === delId);
-  if (target?.bgImage) bridge?.deleteCardImage(target.bgImage);
-  if (delId === emuState.inlineCardId) emuState.inlineCardId = "";
-  if (delId === emuState.focusCardId) {
-    stopAllEmulationAndCloseFocus();
-  } else if (delId === hwState.activeHceId) {
-    hwState.lastApduStatus = "";
-    bridge?.stopHceEmulation();
-  }
-  if (delId === selectedWriteSourceId) {
-    selectedWriteSourceId = "";
-    bridge?.stopWriteMode();
-  }
-  cards = cards.filter((c) => c.id !== delId);
-  saveCards();
-  renderWallet();
-  renderWriteSources();
-  closeEditSheet(false);
-});
+
 
 // ---------------------------------------------------------------------------
 // 12. Unified Settings Sheet (Appearance, NFC, Root Engine)
 // ---------------------------------------------------------------------------
 function setSettingsSheetOpen(open) {
   settingsSheetOpen = Boolean(open);
-  const sheet = el("settings-sheet");
   el("settings-backdrop").classList.toggle("is-open", settingsSheetOpen);
   el("settings-backdrop").setAttribute("aria-hidden", String(!settingsSheetOpen));
-  if (settingsSheetOpen) {
-    sheet.removeAttribute("inert");
-  } else {
-    sheet.setAttribute("inert", "");
-  }
-  sheet.classList.toggle("is-open", settingsSheetOpen);
-  sheet.setAttribute("aria-hidden", String(!settingsSheetOpen));
+  el("settings-sheet").classList.toggle("is-open", settingsSheetOpen);
+  el("settings-sheet").setAttribute("aria-hidden", String(!settingsSheetOpen));
   el("settings-pill").setAttribute("aria-expanded", String(settingsSheetOpen));
-  syncSheetDepthClass();
+  if (!open && detail !== null) openDetail(null);
   syncBackInterceptor();
-
-  // Never run su / DOM rebuild during the slide-in animation; use cached probe or defer until settled
-  clearTimeout(rootProbeDeferredTimer);
-  if (settingsSheetOpen && !hasProbedRoot) {
-    rootProbeDeferredTimer = setTimeout(() => {
-      if (settingsSheetOpen && !hasProbedRoot) bridge?.probeRootAsync();
-    }, 420);
-  }
 }
 
 el("settings-pill").addEventListener("click", () => setSettingsSheetOpen(!settingsSheetOpen));
 el("settings-backdrop").addEventListener("click", () => setSettingsSheetOpen(false));
 el("settings-close").addEventListener("click", () => setSettingsSheetOpen(false));
-
-// Smooth Finger-Tracking Pull-to-Dismiss for Bottom Sheets (with live backdrop & shell depth sync)
-function bindSheetDragDismiss(sheetEl, backdropEl, onDismiss) {
-  let tracking = false;
-  let dragging = false;
-  let startY = 0;
-  let lastY = 0;
-  let lastT = 0;
-  let velocity = 0;
-  const shellEl = document.querySelector(".shell");
-
-  sheetEl.addEventListener("pointerdown", (e) => {
-    if (e.button && e.button !== 0) return;
-    if (e.target.closest("input, select, textarea, button, summary")) return;
-    const onHandle = Boolean(e.target.closest(".sheet-handle, .sheet-head"));
-    if (!onHandle && sheetEl.scrollTop > 2) return;
-    tracking = true;
-    dragging = false;
-    startY = e.clientY;
-    lastY = startY;
-    lastT = performance.now();
-    velocity = 0;
-  });
-
-  sheetEl.addEventListener("pointermove", (e) => {
-    if (!tracking) return;
-    const dy = e.clientY - startY;
-    if (!dragging) {
-      if (dy > 8 && sheetEl.scrollTop <= 2) {
-        dragging = true;
-        sheetEl.classList.add("is-sheet-dragging");
-        backdropEl?.classList.add("is-sheet-dragging");
-        document.body.classList.add("is-sheet-dragging-live");
-      } else if (dy < -8) {
-        tracking = false;
-        return;
-      } else {
-        return;
-      }
-    }
-    const now = performance.now();
-    const dt = Math.max(1, now - lastT);
-    velocity = (e.clientY - lastY) / dt;
-    lastY = e.clientY;
-    lastT = now;
-
-    // Gentle rubber-band resistance if pulled slightly above origin
-    const offset = dy >= 0 ? dy : dy * 0.14;
-    sheetEl.style.transform = `translate3d(-50%, ${offset}px, 0)`;
-
-    const progress = Math.max(0, Math.min(1, dy / Math.max(220, sheetEl.offsetHeight * 0.65)));
-    if (backdropEl) backdropEl.style.opacity = String(1 - progress * 0.85);
-    if (shellEl) {
-      const s = 0.968 + progress * 0.032;
-      shellEl.style.transform = `scale(${s.toFixed(4)})`;
-    }
-  });
-
-  const endDrag = () => {
-    if (!tracking) return;
-    tracking = false;
-    if (!dragging) return;
-    dragging = false;
-    sheetEl.classList.remove("is-sheet-dragging");
-    backdropEl?.classList.remove("is-sheet-dragging");
-    document.body.classList.remove("is-sheet-dragging-live");
-    const dy = lastY - startY;
-    sheetEl.style.transform = "";
-    if (backdropEl) backdropEl.style.opacity = "";
-    if (shellEl) {
-      shellEl.style.transform = "";
-    }
-    if (dy > 90 || velocity > 0.50) {
-      onDismiss();
-    }
-  };
-
-  sheetEl.addEventListener("pointerup", endDrag);
-  sheetEl.addEventListener("pointercancel", endDrag);
-}
-
-bindSheetDragDismiss(el("edit-sheet"), el("edit-backdrop"), () => closeEditSheet(false));
-bindSheetDragDismiss(el("settings-sheet"), el("settings-backdrop"), () => setSettingsSheetOpen(false));
 
 function setRootStatus(msg, error = false) {
   const node = el("root-status");
@@ -2150,8 +2926,7 @@ function setRootStatus(msg, error = false) {
 }
 
 el("root-refresh").addEventListener("click", () => {
-  el("root-state").textContent = "检测中…";
-  bridge?.probeRootAsync();
+  triggerRootProbe(false);
 });
 
 el("conf-select").addEventListener("change", (e) => {
@@ -2163,8 +2938,8 @@ el("sync-sak").addEventListener("change", (e) => {
 });
 
 el("restore-uid").addEventListener("click", () => {
-  setRootStatus("正在卸载临时覆盖并重启 NFC…", false);
-  bridge?.restoreRootUidAsync();
+  if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+  confirmTask("还原系统 UID", "此操作会重启系统 NFC。", "继续", () => changeUid());
 });
 
 el("copy-root-log").addEventListener("click", () => {
@@ -2172,17 +2947,63 @@ el("copy-root-log").addEventListener("click", () => {
   setRootStatus("已复制执行日志", false);
 });
 
+el("nfc-chip").onclick = () => bridge?.openNfcSettings();
 el("open-nfc-settings").addEventListener("click", () => bridge?.openNfcSettings());
 
 // ---------------------------------------------------------------------------
 // 13. Native Events (Back, NFC Read, NFC Write, Image Picker, Root)
 // ---------------------------------------------------------------------------
 window.__vaultEvents = {
+  onArchive: archiveResult,
   onBackPressed() {
     handleNativeBack();
   },
 
   onCardImagePicked(info) {
+    if (pendingDirectBgCardId) {
+      const cid = pendingDirectBgCardId;
+      pendingDirectBgCardId = "";
+      if (!info || info.cancelled) return;
+      if (!info.ok || !info.fileName) {
+        showToast("图片读取失败，请重试", true);
+        return;
+      }
+      const existing = cards.find((c) => c.id === cid);
+      if (!existing) {
+        deleteImageIfUnused(info.fileName, cards, (f) => bridge?.deleteCardImage?.(f));
+        return;
+      }
+      const prevImg = existing.bgImage && existing.bgImage !== info.fileName ? existing.bgImage : "";
+      const ok = commitCards(
+        (draft) => {
+          const c = draft.find((item) => item.id === cid);
+          if (!c) return draft;
+          c.bgImage = info.fileName;
+          if (!c.bgStyle) c.bgStyle = { ...DEFAULT_BG_STYLE };
+          return draft;
+        },
+        { candidateImagesToClean: prevImg ? [prevImg] : [], errorMsg: "保存新背景图失败，已回滚" }
+      );
+      if (!ok) {
+        cleanupOrphanBgImages({
+          candidateFiles: [info.fileName],
+          cards,
+          deleteFn: (f) => bridge?.deleteCardImage?.(f),
+        });
+        return;
+      }
+      const updated = cards.find((c) => c.id === cid);
+      renderWallet();
+      renderWriteSources();
+      if (updated && focusCardId === updated.id) renderFocusStage();
+      if (updated && bgEditorOpen && bgEditorTarget === "card" && bgEditorCardId === updated.id) {
+        el("bg-editor-img").src = bgUrlFor(updated.bgImage);
+        syncBgEditorUi();
+      } else if (updated) {
+        openBgEditorForCard(updated.id);
+      }
+      return;
+    }
     if (!info || info.cancelled) return;
     if (!info.ok || !info.fileName) {
       if (info.target === "edit") setEditStatus("图片读取失败，请重试", true);
@@ -2199,100 +3020,58 @@ window.__vaultEvents = {
       createBgFile = info.fileName;
       renderCreateBgPreview();
     }
-    emitHaptic(false)
-  },
-
-  onBackgroundStopped() {
-    hwState.activeHceId = "";
-    hwState.lastApduStatus = "";
-    emuState.mode = "idle";
-    emuState.activeCardId = "";
-    emuState.inlineCardId = "";
-    emuState.closingCardId = "";
-    if (emuState.focusCardId || emuState.activeAnim) {
-      flipGen++;
-      cancelActiveFlipAnim();
-      emuState.focusCardId = "";
-      const stageEl = el("focus-stage");
-      stageEl.classList.remove("is-open", "is-closing", "is-stage-mounted");
-      stageEl.setAttribute("aria-hidden", "true");
-      el("focus-beacon").classList.remove("is-tapped");
-      clearStackParting();
-      clearFlipHiddenCards();
-      try { bridge?.setKeepScreenOn?.(false); } catch {}
-      syncBackInterceptor();
-    }
-    syncWalletCardStates();
   },
 
   onHardwareStatus(state) {
-    hwState = { ...hwState, ...state };
-    if (!hasInitialHwSync) {
-      hasInitialHwSync = true;
-      if (hwState.activeHceId && !emuState.focusCardId && !emuState.closingCardId) {
-        emuState.mode = "inline";
-        emuState.activeCardId = hwState.activeHceId;
-        emuState.inlineCardId = hwState.activeHceId;
-      } else if (hwState.activeRootCardId && !emuState.focusCardId && !emuState.closingCardId) {
-        emuState.mode = "inline";
-        emuState.activeCardId = hwState.activeRootCardId;
-        emuState.inlineCardId = hwState.activeRootCardId;
-      }
-    } else if (emuState.inlineCardId &&
-      emuState.inlineCardId !== hwState.activeHceId &&
-      emuState.inlineCardId !== hwState.activeRootCardId) {
-      emuState.inlineCardId = "";
-      if (emuState.mode === "inline") {
-        emuState.mode = "idle";
-        emuState.activeCardId = "";
-      }
-    }
-    if (typeof state.backgroundEmulation === "boolean") {
-      userSettings.bgEmulation = state.backgroundEmulation;
-      const bgCheck = el("setting-bg-emulation");
-      if (bgCheck) bgCheck.checked = state.backgroundEmulation;
+    const prevHceId = hwState.activeHceId;
+    const prevRootId = hwState.activeRootCardId;
+    Object.assign(hwState, state);
+    if (!hwState.activeHceId && !hwState.activeRootCardId) {
+      inlineCardId = "";
     }
     const nfcOn = Boolean(hwState.nfcSupported && hwState.nfcEnabled);
-    el("nfc-dot").dataset.on = String(nfcOn);
-    el("nfc-label").textContent = !hwState.nfcSupported ? "无 NFC" : (nfcOn ? "NFC 就绪" : "NFC 关闭");
-    el("nfc-off-banner").hidden = nfcOn;
+    settleTransition();
+    paintAdapter();
+    if (!nfcOn && task.open) dismissTask();
     if (hwState.deviceModel) el("dev-model").textContent = hwState.deviceModel;
     el("root-active-uid").textContent = hwState.activeRootUid || "系统默认";
     updateScanUi();
     updateWriteUi();
-    // In-place sync only — NEVER tear down & rebuild card DOM during animations
-    syncWalletCardStates();
+    if (prevHceId !== hwState.activeHceId || prevRootId !== hwState.activeRootCardId) {
+      syncWalletBadges();
+      if (focusCardId) renderFocusStage();
+    }
+  },
+
+  onReaderUnavailable() {
+    showToast("读写模式启动失败，请检查系统 NFC 后重试", true);
+  },
+
+  onIncomingTag(info) {
+    if (task.open) { dismissTask(); return; }
+    if (panel.open || compose.open || editSheetOpen || focusCardId || !el("clear-form").disabled) {
+      showToast("当前内容已保留，请结束编辑后再读取", true);
+      return;
+    }
+    if (settingsSheetOpen) setSettingsSheetOpen(false);
+    if (landscapeMedia.matches) selectSplitTab("read", false);
+    else selectTab("read", false);
+    window.scrollTo(0, 0);
+    if (!info.uid && !info.hasNdef) return setFormStatus("未能读取，请点击开始读取并重新贴卡", true);
+    window.__vaultEvents.onTagScanned(info);
+    setFormStatus("已从系统打开标签，可预览并保存", false);
   },
 
   onTagScanned(info) {
-    scannedData = info;
-    el("scan-preview").hidden = false;
-    el("scan-uid").textContent = info.uid || "未读取";
-    const capText = info.maxSize > 0 ? `${info.maxSize} B${info.writable ? " 可写" : " 只读"}` : "";
-    el("scan-tech").textContent = [info.techs, info.sak ? `SAK ${info.sak}` : "", capText].filter(Boolean).join(" · ") || "—";
-    el("scan-content").textContent = info.hasNdef ? info.summary : "无 NDEF 内容（空白贴纸或纯 UID 卡）";
-    el("scan-direct-write").hidden = !info.hasNdef;
-
-    if (info.uid) el("input-uid").value = info.uid;
-    if (info.hasNdef) {
-      if (info.kind === "url") { setKind("url"); el("input-url").value = info.payloadText || ""; }
-      else if (info.kind === "text") { setKind("text"); el("input-text").value = info.payloadText || ""; }
-      else if (info.kind === "wifi") { setKind("wifi"); el("input-ssid").value = info.payloadText || ""; }
-    } else {
-      setKind("uid");
-    }
-
-    if (!el("card-name").value.trim()) {
-      el("card-name").value = info.hasNdef
-        ? (info.kind === "wifi" ? (info.payloadText || "Wi-Fi 贴纸") : "NFC 贴纸")
-        : `门禁卡 ${info.uid ? info.uid.slice(-5) : ""}`.trim();
-    }
-    setFormStatus("已静默读取，可保存到卡包或直接写入其他实体贴纸", false);
-    updateClearButtonState();
-    renderWriteSources();
+    if (typeof handleLabTagScanned === "function" && handleLabTagScanned(info)) return;
+    recordRead(info);
+    if (hwState.scanMode) { try { bridge?.setScanMode?.(false); } catch (err) { logError("app", err); } }
+    if (panel.open || compose.open || task.open) return;
+    applyScannedInfoToForm(info, false);
   },
 
   onTagWritten(res) {
+    if (typeof handleLabTagWritten === "function" && handleLabTagWritten(res)) return;
     const bar = el("write-result-bar");
     const radar = el("write-radar");
     const ok = Boolean(res?.ok);
@@ -2302,7 +3081,10 @@ window.__vaultEvents = {
     radar.classList.remove("is-success", "is-error");
     radar.classList.add(ok ? "is-success" : "is-error");
 
-    if (ok) {
+    el("write-count-badge").hidden = true;
+    if (ok && res.label !== "batch") {
+      el("write-result-msg").textContent = res.message;
+    } else if (ok) {
       writeSessionCount += 1;
       el("write-result-msg").textContent = `${res.message}${res.uid ? ` · UID ${res.uid}` : ""}（可移开或继续贴下一张）`;
       el("write-count-badge").hidden = false;
@@ -2320,37 +3102,40 @@ window.__vaultEvents = {
   onApduStatus(info) {
     if (info?.message) {
       hwState.lastApduStatus = info.message;
-      if (emuState.focusCardId) renderFocusStage();
+      if (focusCardId) renderFocusStage();
     }
   },
 
   onEmulationTapped() {
+    const badge = el("focus-tap-badge");
     const beacon = el("focus-beacon");
-    if (beacon) {
-      beacon.classList.remove("is-tapped");
-      void beacon.offsetWidth;
-      beacon.classList.add("is-tapped");
+    badge.classList.add("is-visible");
+    beacon.classList.add("is-tapped");
+    const activeInline = hwState.activeHceId || inlineCardId || hwState.activeRootCardId;
+    if (activeInline && !focusCardId) {
+      triggerInlineTapFeedback(activeInline);
     }
-
-    const activeQuickBtns = [...document.querySelectorAll(".quick-emulate-btn.is-active")];
-    for (const btn of activeQuickBtns) {
-      btn.classList.remove("is-tapped");
-      void btn.offsetWidth;
-      btn.classList.add("is-tapped");
-    }
-
     clearTimeout(window.__tapTimer);
     window.__tapTimer = setTimeout(() => {
-      beacon?.classList.remove("is-tapped");
-      for (const btn of document.querySelectorAll(".quick-emulate-btn.is-tapped")) {
-        btn.classList.remove("is-tapped");
-      }
-    }, 1800);
+      badge.classList.remove("is-visible");
+      beacon.classList.remove("is-tapped");
+    }, 2200);
   },
 
   onRootProbe(info) {
-    hasProbedRoot = true;
+    rootProbing = false;
+    rootProbedOnce = true;
     const ok = Boolean(info.hasRoot);
+    const btn = el("root-refresh");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "重新检测";
+    }
+    const hint = el("root-menu-hint");
+    if (hint) {
+      hint.textContent = ok ? "Root 已授权" : "未 Root";
+      hint.dataset.on = String(ok);
+    }
     el("root-dot").dataset.on = String(ok);
     el("root-state").textContent = ok ? "已授权 (uid=0)" : "未授权";
     el("root-active-uid").textContent = info.activeRootUid || "系统默认";
@@ -2377,19 +3162,803 @@ window.__vaultEvents = {
   },
 
   onRootAction(res) {
-    setRootStatus(res.message || "", !res.ok);
-    if (res.log) el("root-log").textContent = res.log;
+    if (res?.log) el("root-log").textContent = res.log;
+    if (transition) {
+      transition.result = res;
+      transition.label = "等待 NFC 恢复…";
+      paintAdapter();
+      settleTransition();
+    } else {
+      const rawMsg = res?.message || "操作结束";
+      const isErr = !res?.ok;
+      setRootStatus(rawMsg, isErr);
+      if (isErr) {
+        const logEl = el("root-log");
+        if (logEl && !res?.log) logEl.textContent = `[${new Date().toLocaleTimeString()}] ${rawMsg}`;
+        const shortLine = rawMsg.split(/\r?\n/)[0].trim();
+        showToast(shortLine.length > 26 ? "Root 操作失败，详细日志见高级设置" : `${shortLine}（日志见高级设置）`, true);
+      } else {
+        showToast(rawMsg, false);
+      }
+    }
     bridge?.probeRootAsync();
+  },
+
+  onQrImage(res) {
+    if (!res) return;
+    if (res.error) {
+      showToast(res.error, true);
+      return;
+    }
+    if (res.code) {
+      importShareCode(res.code);
+    }
   },
 };
 
+// Card details, duplicate review, local scan log and document backup.
+const vaultBody = el("vault-body");
+let onDismiss = null;
+let busy = false;
+function node(tag,text,cls) {
+  const n = document.createElement(tag);
+  if (text !== undefined) n.textContent=text;
+  if (cls) n.className=cls;
+  return n;
+}
+function action(text,callback,cls="btn-soft") {
+  const b=node("button",text,cls);
+  b.type="button";
+  b.onclick=callback;
+  return b;
+}
+function closePanel() {
+  if (busy) return;
+  const cancel=onDismiss;
+  onDismiss=null;
+  panel.close();
+  vaultBody.replaceChildren();
+  cancel?.();
+  syncBackInterceptor();
+}
+panel.oncancel=e=>{ e.preventDefault(); closePanel(); };
+el("vault-close").onclick=closePanel;
+function sheet(title, cancel=null) {
+  panel.classList.remove("is-facts");
+  onDismiss=cancel;
+  el("vault-title").textContent=title;
+  vaultBody.replaceChildren();
+  if (!panel.open) panel.showModal();
+  panel.scrollTop=0;
+  syncBackInterceptor();
+}
+const dateLabel=t=>t ? new Date(t).toLocaleString("zh-CN",{hour12:false}) : "未记录";
+function row(key,value) {
+  const r=node("div",undefined,"fact-row");
+  r.append(node("span",key),node("b",value));
+  return r;
+}
+function showFacts(c,back) {
+  if (!c) return;
+  sheet("卡片详情");
+  panel.classList.add("is-facts");
+  const facts=node("div",undefined,"fact-list");
+  facts.append(
+    row("名称", c.name),
+    row("类型", kindLabel(c.kind)),
+    row("卡号", c.hideInfo ? "已隐藏" : (c.uid || "未记录")),
+    ...(c.kind !== "uid" && c.summary ? [row("内容", c.hideInfo ? "已隐藏" : c.summary)] : []),
+    row("技术类型", c.techs || "未记录"),
+    row("SAK / ATQA", `${c.sak || "—"} · ${c.atqa || "—"}`),
+    row("NDEF 内容", c.ndefBase64 ? `${base64ByteLength(c.ndefBase64)} B · 可写入` : "无")
+  );
+  if (c.maxSize) facts.append(row("标签容量", `${c.maxSize} B · ${c.writable ? "可写" : "只读"}`));
+  facts.append(row("保存时间", dateLabel(c.createdAt)));
+  if (c.updatedAt) facts.append(row("最后修改", dateLabel(c.updatedAt)));
+  vaultBody.append(facts);
+  vaultBody.append(action("二维码分享", () => showShareQr(c, () => showFacts(c, back)), "btn-primary"));
+  if (back) vaultBody.append(action("返回重复检测",back));
+}
+el("focus-info").onclick=()=>showFacts(cards.find(c=>c.id===focusCardId));
+el("edit-info").onclick=()=>showFacts(cards.find(c=>c.id===editingCardId));
+
+function saveCandidate(card) {
+  const normalize=v=>(v||"").replace(/[: -]/g,"").toUpperCase();
+  const uid=normalize(card.uid);
+  const matches=cards.filter(c=>uid ? normalize(c.uid)===uid :
+    !c.uid && card.ndefBase64 && c.ndefBase64===card.ndefBase64);
+  function storeCandidate(old) {
+    const prev=cards;
+    const next=old ? {...card,id:old.id,createdAt:old.createdAt,updatedAt:Date.now(),
+      theme:old.theme,pattern:normalizeCardPattern(old.pattern),patternText:old.patternText||"",hideInfo:old.hideInfo||card.hideInfo,bgImage:card.bgImage||old.bgImage,bgStyle:card.bgImage?(card.bgStyle||null):(old.bgStyle||null)}
+      : {...card, pattern: card.pattern ? normalizeCardPattern(card.pattern) : getDefaultCardPattern()};
+    cards=old ? cards.map(c=>c===old?next:c) : [...cards,next];
+    if (!saveCards()) {
+      cards=prev;
+      closePanel();
+      return setFormStatus("卡包保存失败，请检查可用空间",true);
+    }
+    if (old?.bgImage && old.bgImage!==next.bgImage) deleteImageIfUnused(old.bgImage, cards, (f) => bridge?.deleteCardImage?.(f));
+    if (panel.open) closePanel();
+    renderWallet();
+    clearCreateForm(false,false);
+    selectTab("cards");
+    showToast(old ? "已更新卡片" : "已保存到卡包");
+  }
+  if (!matches.length) return storeCandidate();
+  let index=0;
+  function review() {
+    const old=matches[index];
+    const identical=(old.ndefBase64||"")===(card.ndefBase64||"");
+    sheet(uid?"发现相同卡号":"发现相同内容");
+    if (matches.length>1) {
+      const choose=node("select");
+      choose.setAttribute("aria-label","选择要核对的卡片");
+      matches.forEach((m,i)=>choose.add(new Option((i+1)+" · "+m.name,String(i))));
+      choose.selectedIndex=index;
+      choose.onchange=()=>{index=choose.selectedIndex;review();};
+      vaultBody.append(choose);
+    }
+    const text=!identical ? "NDEF 内容不同，更新会替换原内容。" :
+      card.ndefBase64 ? "两张卡的 NDEF 内容相同。" : "两张卡均只记录了卡号。";
+    const active=[hwState.activeRootCardId,hwState.activeHceId].includes(old.id);
+    const update=action("更新已有卡片",()=>storeCandidate(old),identical?"btn-primary":"btn-soft");
+    update.disabled=active;
+    vaultBody.append(row("已有卡片",old.name),row("新名称",card.name),
+      node("p",text+(active?" 请先停止模拟再更新。":" 更新保留原排序和卡色。"),"micro-note"),
+      action("查看已有卡片",()=>showFacts(old,review),"vault-text"),
+      action("另存为新卡片",()=>storeCandidate(null),identical?"btn-soft":"btn-primary"),update);
+  }
+  review();
+}
+
+const historyStore = createHistoryStore();
+function paintCount() {
+  el("history-count").textContent = (historyStore.enabled ? historyStore.entries.length + " 条" : "已暂停") + "  ›";
+}
+function findExistingCardForScan(info) {
+  const norm = (v) => (v || "").replace(/[: -]/g, "").toUpperCase();
+  const uid = norm(info?.uid);
+  if (uid) return cards.find((c) => norm(c.uid) === uid) || null;
+  if (info?.ndefBase64) return cards.find((c) => !c.uid && c.ndefBase64 === info.ndefBase64) || null;
+  return null;
+}
+
+function applyScannedInfoToForm(info, fromHistory = false) {
+  if (!info) return;
+  scannedData = info;
+  syncReadHeroCard();
+  el("scan-uid").textContent = info.uid || "未读取";
+  const capText = info.maxSize > 0 ? `${info.maxSize} B${info.writable ? " 可写" : " 只读"}` : "";
+  el("scan-tech").textContent = [info.techs, info.sak ? `SAK ${info.sak}` : "", capText].filter(Boolean).join(" · ") || "—";
+  el("scan-content").textContent = info.hasNdef ? info.summary : "无 NDEF 内容（空白贴纸或纯 UID 卡）";
+  el("scan-direct-write").hidden = !info.hasNdef;
+  const dup = findExistingCardForScan(info);
+  const diagEl = el("scan-diag");
+  if (diagEl) {
+    const parts = [];
+    if (dup) parts.push(`卡包中已有「${dup.name}」`);
+    const d = diagnoseScannedTag(info);
+    if (d) parts.push(d);
+    const joined = parts.join(" · ");
+    diagEl.textContent = joined;
+    diagEl.hidden = !joined;
+  }
+
+  el("input-uid").value = info.uid || "";
+  if (info.hasNdef) {
+    if (info.kind === "url") { setKind("url"); el("input-url").value = info.payloadText || ""; }
+    else if (info.kind === "text") { setKind("text"); el("input-text").value = info.payloadText || ""; }
+    else if (info.kind === "wifi") { setKind("wifi"); el("input-ssid").value = info.payloadText || ""; el("input-pass").value = info.wifiPass || ""; }
+  } else {
+    setKind("uid");
+  }
+
+  if (fromHistory || !el("card-name").value.trim()) {
+    el("card-name").value = info.hasNdef
+      ? (info.kind === "wifi" ? (info.payloadText || nextAutoCardName("Wi-Fi 贴纸")) : nextAutoCardName("NFC 贴纸"))
+      : nextAutoCardName("门禁卡");
+  }
+  const msg = fromHistory
+    ? (dup ? `已从历史回填（卡包中已有「${dup.name}」）` : "已从历史回填，可保存到卡包或直接写入")
+    : (dup ? `已读取并停止扫描（卡包中已有「${dup.name}」）` : "已读取并自动停止扫描，可保存到卡包或直接写入");
+  setFormStatus(msg, false);
+  updateClearButtonState();
+  renderWriteSources();
+}
+
+function recordRead(info) {
+  if (!info || (!info.uid && !info.hasNdef)) return;
+  historyStore.record(info);
+  paintCount();
+}
+function showHistory() {
+  sheet("读取历史");
+  const toggleBtn = action(historyStore.enabled ? "暂停记录" : "继续记录", () => {
+    historyStore.setEnabled(!historyStore.enabled);
+    paintCount();
+    showHistory();
+  });
+  const clearBtn = action("清空历史", () => {
+    sheet("清空读取历史？");
+    vaultBody.append(
+      node("p", "不会删除卡包中的卡片。", "micro-note"),
+      action("取消", showHistory),
+      action("确认清空", () => {
+        historyStore.clear();
+        paintCount();
+        showHistory();
+      }, "btn-danger")
+    );
+  }, "vault-text");
+
+  const bar = node("div", undefined, "history-actions");
+  bar.append(toggleBtn);
+  if (historyStore.entries.length) bar.append(clearBtn);
+
+  vaultBody.append(
+    node("p", "本机仅持久化卡号尾号、时间与类型摘要；完整数据仅在当前会话内存中支持回填。", "micro-note"),
+    bar
+  );
+  if (!historyStore.entries.length) return vaultBody.append(node("p", "还没有读取记录", "micro-note"));
+  const list = node("div", undefined, "fact-list");
+  for (const item of historyStore.entries) {
+    const snap = historyStore.getSessionSnapshot(item.id);
+    const canRefill = Boolean(snap && (snap.uid || snap.hasNdef));
+    const entry = node("div", undefined, canRefill ? "log-entry is-clickable" : "log-entry");
+    const main = node("div", undefined, "log-entry-main");
+    const titleText = kindLabel(item.kind) + (item.uidMasked ? "  ·  " + item.uidMasked : "");
+    const techLine = [item.tech, item.size ? item.size + " B" : ""].filter(Boolean).join(" · ");
+    main.append(node("strong", titleText));
+    if (techLine) main.append(node("small", techLine));
+    main.append(node("small", dateLabel(item.time)));
+    entry.append(main);
+    if (canRefill) {
+      entry.append(node("span", "回填 ›", "log-entry-act"));
+      entry.onclick = () => {
+        closePanel();
+        applyScannedInfoToForm(snap, true);
+        showToast("已从当前会话历史回填到表单");
+      };
+    }
+    list.append(entry);
+  }
+  vaultBody.append(list);
+}
+el("read-history").onclick = showHistory;
+paintCount();
+
+function waitArchive(message) {
+  sheet(message);
+  busy=true;
+  el("vault-close").disabled=true;
+  vaultBody.append(node("p","请在系统文件选择器中选择位置，处理期间请保持应用打开。","micro-note"));
+}
+function archiveResult(info) {
+  busy=false;
+  el("vault-close").disabled=false;
+  onDismiss=null;
+  const status=el("archive-status");
+  if (info.add!==undefined) {
+    sheet("恢复预览",()=>bridge.finishArchive(false));
+    vaultBody.append(row("将新增",info.add+" 张"),row("已存在，跳过",info.skip+" 张"),
+      node("p","按原顺序追加，不覆盖现有卡片。相同 ID 或名称、卡号和内容均一致时跳过。","micro-note"));
+    if (info.add) {
+      vaultBody.append(node("p",info.names.join("、")+(info.add>4?"…":""),"micro-note"),
+        action("确认合并",()=>{waitArchive("正在恢复");bridge.finishArchive(true);},"btn-primary"));
+    }
+    vaultBody.append(action(info.add?"取消":"完成",closePanel));
+    return;
+  }
+  closePanel();
+  if (info.merged!==undefined) { loadCards();renderWallet();renderWriteSources(); }
+  status.textContent=info.error || (info.cancel?"已取消":info.exported!==undefined?
+    "已加密备份 "+info.exported+" 张卡片":"已恢复 "+info.merged+" 张卡片");
+  if (!info.cancel) showToast(status.textContent,!!info.error);
+}
+function askPassword(exporting) {
+  if (exporting && !cards.length) return showToast("卡包为空，暂无可备份的卡片");
+  if (hwState.writeMode || transition) return showToast("请先结束当前操作");
+  sheet(exporting?"加密备份":"从文件恢复");
+  const form=node("form");
+  const pass=node("input"),repeat=node("input"),err=node("p","","micro-note");
+  for (const input of [pass,repeat]) {
+    input.type="password";input.maxLength=128;input.required=true;
+    input.autocomplete="off";
+    input.placeholder=input===pass?"备份密码":"再次输入密码";
+    input.setAttribute("aria-label",input.placeholder);
+  }
+  form.append(node("p",exporting?"设置至少 8 位密码，遗忘后无法找回。":"输入导出时设置的密码，然后选择 .nfcv 文件。","micro-note"),pass);
+  if (exporting) form.append(repeat);
+  const submit=node("button",exporting?"选择保存位置":"选择备份文件","btn-primary");
+  submit.type="submit";
+  form.append(err,submit);
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if (pass.value.length<8) {err.textContent="密码至少需要 8 位";return;}
+    if (exporting && pass.value!==repeat.value) {err.textContent="两次密码不一致";return;}
+    const secret=pass.value;
+    form.reset();
+    waitArchive("正在处理备份");
+    try {bridge.openArchive(exporting,secret);}
+    catch {archiveResult({error:"无法打开文件选择器"});}
+  };
+  vaultBody.append(form);
+}
+el("export-vault").onclick=()=>askPassword(true);
+el("import-vault").onclick=()=>askPassword(false);
+
 loadCards();
 renderWallet();
+setCreateSwatch(pickNextCardTheme());
 renderCreateBgPreview();
+updateScanUi();
 renderWriteSources();
-el("create-hide-info").checked = Boolean(userSettings.defaultHide);
 updateClearButtonState();
-requestAnimationFrame(() => { updateDockIndicator(true); syncTopbarScrolled(); });
-checkFirstLaunchDisclaimer();
 syncBackInterceptor();
-setTimeout(() => { if (!hasProbedRoot) bridge?.probeRootAsync(); }, 500);
+
+if (userSettings.autoProbeRoot !== false) {
+  setTimeout(() => {
+    if (!rootProbedOnce) triggerRootProbe(true);
+  }, 450);
+}
+
+// ---------------------------------------------------------------------------
+// 12. UID BCC Calculator, Chip Diagnosis, URI Presets & Env Diagnostics
+// ---------------------------------------------------------------------------
+function computeUidMeta(raw) {
+  const clean = String(raw || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+  if (!clean) return null;
+  if (clean.length % 2 !== 0) return { valid: false, text: "UID 长度需为偶数位十六进制" };
+  const bytes = [];
+  for (let i = 0; i < clean.length; i += 2) bytes.push(parseInt(clean.slice(i, i + 2), 16));
+  const len = bytes.length;
+  if (len === 4) {
+    const bcc = (bytes[0] ^ bytes[1] ^ bytes[2] ^ bytes[3]).toString(16).toUpperCase().padStart(2, "0");
+    return { valid: true, len, bcc, text: `4 字节标准 UID · BCC 校验码 ${bcc}` };
+  }
+  if (len === 7 || len === 10) {
+    return { valid: true, len, bcc: "", text: `${len} 字节扩展 UID（ISO 14443-A）` };
+  }
+  return { valid: false, text: `${len} 字节（常见标准为 4 / 7 字节）` };
+}
+
+
+function diagnoseScannedTag(info) {
+  if (!info) return "";
+  const parts = [];
+  const max = Number(info.maxSize || 0);
+  const techs = String(info.techs || "");
+  if (max >= 850 && max <= 900) parts.push("疑似 NTAG216");
+  else if (max >= 480 && max <= 520) parts.push("疑似 NTAG215");
+  else if (max >= 130 && max <= 160) parts.push("疑似 NTAG213");
+  else if (/MifareClassic/i.test(techs)) parts.push("MIFARE Classic 门禁/加密卡");
+  else if (/IsoDep/i.test(techs)) parts.push("ISO-DEP (Type 4 / CPU 卡)");
+
+  const uidMeta = computeUidMeta(info.uid);
+  if (uidMeta?.bcc) parts.push(`BCC ${uidMeta.bcc}`);
+
+  if (info.hasNdef) {
+    parts.push(info.writable ? "支持 HCE 模拟与写贴纸" : "只读标签 · 可 HCE 模拟或克隆到可写贴纸");
+  } else if (info.uid) {
+    parts.push("无 NDEF · 仅支持 Root UID 模拟");
+  }
+  return parts.join(" · ");
+}
+
+
+document.querySelectorAll(".uri-chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    const input = el("input-url");
+    if (!input) return;
+    const prefix = chip.dataset.prefix || "";
+    const cur = input.value.trim();
+    if (!cur || /^(https?:\/\/|tel:|mailto:|sms:)/i.test(cur)) {
+      input.value = prefix + cur.replace(/^(https?:\/\/|tel:|mailto:|sms:)/i, "");
+    } else {
+      input.value = prefix + cur;
+    }
+    if (chip.dataset.ph) input.placeholder = chip.dataset.ph;
+    input.focus();
+    updateClearButtonState();
+  });
+});
+
+el("copy-env-diag")?.addEventListener("click", () => {
+  const report = [
+    `NFCVault 环境诊断`,
+    `设备: ${el("dev-model")?.textContent || hwState.deviceModel || "未知"}`,
+    `系统 NFC: ${hwState.nfcSupported ? (hwState.nfcEnabled ? "已开启" : "未开启") : "不支持"}`,
+    `纯被读模式: ${hwState.listenOnly ? "活跃" : "待机"}`,
+    `Root 状态: ${el("root-state")?.textContent || "未检测"}`,
+    `NFC 配置文件: ${el("conf-select")?.value || "无"}`,
+    `当前静态 UID: ${el("root-active-uid")?.textContent || "系统默认"}`,
+    `卡包数量: ${cards.length} 张`,
+  ].join("\n");
+  bridge?.copyText(report);
+  showToast("已复制 NFC 环境诊断报告");
+});
+
+el("focus-close-btn")?.addEventListener("click", () => { stopAllEmulationAndCloseFocus(); });
+
+/* ==========================================================================
+   Offline QR Card Share & Import (nfcvault://c1/ & deflate-raw nfcvault://c2/)
+   ========================================================================== */
+function bytesToBase64Url(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlToBytes(b64u) {
+  const pad = b64u.length % 4 ? "=".repeat(4 - (b64u.length % 4)) : "";
+  const bin = atob(b64u.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function deflateRaw(bytes) {
+  const cs = new CompressionStream("deflate-raw");
+  const w = cs.writable.getWriter();
+  w.write(bytes);
+  w.close();
+  return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+}
+
+async function inflateRaw(bytes) {
+  const ds = new DecompressionStream("deflate-raw");
+  const w = ds.writable.getWriter();
+  w.write(bytes);
+  w.close();
+  return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+}
+
+async function buildCardShareCode(card) {
+  const payload = { n: String(card.name || "NFC 卡片").slice(0, 60) };
+  if (card.theme) payload.t = card.theme;
+  if (card.kind) payload.k = card.kind;
+  if (card.uid) payload.u = card.uid;
+  if (card.sak) payload.s = card.sak;
+  if (card.atqa) payload.a = card.atqa;
+  if (card.ndefBase64) {
+    payload.d = card.ndefBase64;
+  } else if (card.summary) {
+    payload.m = String(card.summary).slice(0, 120);
+  }
+  if (card.hideInfo) payload.h = 1;
+  const rawBytes = new TextEncoder().encode(JSON.stringify(payload));
+  const plainCode = "nfcvault://c1/" + bytesToBase64Url(rawBytes);
+  if (typeof CompressionStream === "function" && rawBytes.length > 90) {
+    try {
+      const zipped = await deflateRaw(rawBytes);
+      const zipCode = "nfcvault://c2/" + bytesToBase64Url(zipped);
+      if (zipCode.length < plainCode.length) return zipCode;
+    } catch (err) { logError("app", err); }
+  }
+  return plainCode;
+}
+
+async function parseCardShareCode(raw) {
+  const text = String(raw || "").trim();
+  const match = text.match(/nfcvault:\/\/(c1|c2)\/([A-Za-z0-9_-]+)/);
+  if (!match) throw new Error("未识别到有效的 NFCVault 分享码");
+  const ver = match[1];
+  const rawBytes = base64UrlToBytes(match[2]);
+  const jsonBytes = ver === "c2" ? await inflateRaw(rawBytes) : rawBytes;
+  const data = JSON.parse(new TextDecoder().decode(jsonBytes));
+  if (!data || typeof data !== "object" || (!data.u && !data.d)) {
+    throw new Error("分享码缺少卡号或 NDEF 数据");
+  }
+  const allowedThemes = ["copper", "obsidian", "sage", "glacier", "sand", "clay", "pearl"];
+  const allowedKinds = ["url", "text", "wifi", "uid"];
+  const kind = allowedKinds.includes(data.k) ? data.k : (data.d ? "text" : "uid");
+  const uid = data.u ? String(data.u).replace(/[^0-9a-fA-F:]/g, "").toUpperCase() : "";
+  const ndefBase64 = data.d ? String(data.d).trim() : "";
+  let payloadText = "";
+  let wifiPass = "";
+  let summary = data.m ? String(data.m).slice(0, 240) : "";
+  if (ndefBase64) {
+    const info = describeCardNdef({ ndefBase64 });
+    if (info) {
+      payloadText = info.payloadText || "";
+      wifiPass = info.wifiPass || "";
+      if (!summary && info.summary) summary = info.summary;
+    }
+  }
+  if (!summary) summary = kind === "uid" ? (uid ? `静态卡号 · ${uid}` : "导入卡片") : "导入卡片";
+  return {
+    id: (crypto?.randomUUID ? crypto.randomUUID() : ("qr-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8))),
+    name: String(data.n || "导入的卡片").slice(0, 60),
+    kind,
+    theme: allowedThemes.includes(data.t) ? data.t : "glacier",
+    uid,
+    sak: data.s ? String(data.s).slice(0, 8) : "",
+    atqa: data.a ? String(data.a).slice(0, 12) : "",
+    ndefBase64,
+    payloadText,
+    wifiPass,
+    summary,
+    hideInfo: Boolean(data.h),
+    createdAt: Date.now()
+  };
+}
+
+function copyTextFallback(text) {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    });
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  ta.remove();
+  return Promise.resolve();
+}
+
+async function showShareQr(card, backFn) {
+  if (!card) return;
+  let code = "";
+  let svg = null;
+  try {
+    code = await buildCardShareCode(card);
+    try { svg = renderQrSvg(code); } catch { svg = null; }
+  } catch (err) {
+    showToast(err?.message || "生成分享码失败");
+    return;
+  }
+  sheet("二维码分享");
+  const box = node("div", undefined, "qr-share-box");
+  if (svg) {
+    const frame = node("div", undefined, "qr-card-frame");
+    frame.appendChild(svg);
+    box.appendChild(frame);
+  }
+  const title = node("div", `${card.name} · ${kindLabel(card.kind)}`, "qr-meta-title");
+  const note = node(
+    "p",
+    !svg
+      ? "此卡片数据超过二维码上限，请点下方「复制分享码」发给对方导入"
+      : (card.bgImage
+          ? "含卡号或明文内容，请仅当面分享（不含自定义背景图）"
+          : "含卡号或明文内容，请仅当面分享"),
+    "qr-meta-note"
+  );
+  const actions = node("div", undefined, "qr-actions");
+  actions.append(
+    action("复制分享码", () => {
+      copyTextFallback(code).then(() => showToast("已复制分享码"));
+    }, "btn-primary"),
+    action("返回", () => (backFn ? backFn() : closePanel()), "btn-soft")
+  );
+  box.append(title, note, actions);
+  vaultBody.append(box);
+}
+
+async function importShareCode(raw) {
+  try {
+    const candidate = await parseCardShareCode(raw);
+    if (!candidate.theme || !CARD_THEMES.includes(candidate.theme)) {
+      candidate.theme = pickNextCardTheme();
+    }
+    if (candidate.kind === "wifi" && !candidate.wifiPass && candidate.ndefBase64) {
+      try { candidate.wifiPass = bridge?.extractWifiPass?.(candidate.ndefBase64) || ""; } catch (err) { logError("app", err); }
+    }
+    saveCandidate(candidate);
+  } catch (err) {
+    showToast(err?.message || "分享码无效");
+  }
+}
+
+async function decodeQrFromImageFile(file) {
+  if (!file) return;
+  if (typeof window.BarcodeDetector === "function") {
+    try {
+      const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+      const bmp = await createImageBitmap(file);
+      const codes = await detector.detect(bmp);
+      bmp.close?.();
+      if (codes && codes.length && codes[0].rawValue) {
+        await importShareCode(codes[0].rawValue);
+        return;
+      }
+      showToast("未在图片中识别到二维码");
+      return;
+    } catch (e) {
+      showToast("图片识别失败，可改用粘贴分享码");
+      return;
+    }
+  }
+  showToast("当前 WebView 不支持图片识码，请粘贴分享码");
+}
+
+function openQrImportPanel() {
+  sheet("导入分享卡片");
+  const box = node("div", undefined, "qr-import-box");
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.accept = "image/*";
+  fileInput.hidden = true;
+  fileInput.onchange = () => {
+    const f = fileInput.files?.[0];
+    fileInput.value = "";
+    if (f) decodeQrFromImageFile(f);
+  };
+  const pickBtn = action("从相册选择二维码图片", () => {
+    if (typeof bridge?.pickQrImage === "function") {
+      bridge.pickQrImage();
+    } else {
+      fileInput.click();
+    }
+  }, "btn-primary");
+  const tip = node("p", "或直接粘贴对方发来的 nfcvault:// 分享码：", "qr-meta-note");
+  const ta = document.createElement("textarea");
+  ta.placeholder = "nfcvault://c2/... 或 nfcvault://c1/...";
+  ta.autocapitalize = "none";
+  ta.spellcheck = false;
+  const parseBtn = action("解析并导入", () => {
+    if (!ta.value.trim()) return showToast("请先粘贴分享码");
+    importShareCode(ta.value);
+  }, "btn-soft");
+  box.append(fileInput, pickBtn, tip, ta, parseBtn);
+  vaultBody.append(box);
+}
+
+el("qr-import-open")?.addEventListener("click", openQrImportPanel);
+window.onQrCardScanned = (raw) => importShareCode(raw);
+
+// ---------------------------------------------------------------------------
+// Modular Controllers: Lab (#detail-5) & Sync/Security (AppLock, BgHCE, WebDAV)
+// ---------------------------------------------------------------------------
+const labCtrl = createLabController({
+  el,
+  rootEl,
+  showToast,
+  confirmTask,
+  commitCards,
+  renderWallet,
+  renderWriteSources,
+  openDetail,
+  selectWriteWithCard(cardId) {
+    selectedWriteSourceId = cardId;
+    renderWriteSources();
+    if (landscapeMedia.matches) selectSplitTab("write", true, true);
+    else selectTab("write", true, true);
+  },
+});
+
+function stopLabTools(silent = false) {
+  return labCtrl.stopLabTools(silent);
+}
+function handleLabTagScanned(info) {
+  return labCtrl.handleLabTagScanned(info);
+}
+function handleLabTagWritten(res) {
+  return labCtrl.handleLabTagWritten(res);
+}
+
+initSyncAndSecurity({
+  el,
+  showToast,
+  sheet,
+  row,
+  node,
+  action,
+  vaultBody,
+  closePanel,
+  reloadCards: loadCards,
+  renderWallet,
+  renderWriteSources,
+  syncWalletEmulationBadges: () => syncWalletBadges(),
+  renderFocusStage,
+  stopAllEmulationAndCloseFocus,
+  getFocusCardId: () => focusCardId,
+  clearInlineEmulation: () => { inlineCardId = ""; },
+  stopLabTools,
+});
+
+const DISCLAIMER_VERSION = "v1";
+const DISCLAIMER_KEY = "nfcvault-disclaimer-version";
+const GITHUB_REPO_URL = "https://github.com/qianci742624/NFCVault-Android";
+
+function openDisclaimerModal(mandatory) {
+  disclaimerMandatory = Boolean(mandatory);
+  disclaimerOpen = true;
+  el("disclaimer-actions-mandatory").hidden = !disclaimerMandatory;
+  el("disclaimer-actions-review").hidden = disclaimerMandatory;
+  el("disclaimer-backdrop").classList.add("is-open");
+  el("disclaimer-backdrop").setAttribute("aria-hidden", "false");
+  el("disclaimer-modal").classList.add("is-open");
+  el("disclaimer-modal").setAttribute("aria-hidden", "false");
+  syncBackInterceptor();
+}
+
+function closeDisclaimerModal() {
+  if (disclaimerMandatory) return;
+  disclaimerOpen = false;
+  el("disclaimer-backdrop").classList.remove("is-open");
+  el("disclaimer-backdrop").setAttribute("aria-hidden", "true");
+  el("disclaimer-modal").classList.remove("is-open");
+  el("disclaimer-modal").setAttribute("aria-hidden", "true");
+  syncBackInterceptor();
+}
+
+function checkFirstLaunchDisclaimer() {
+  let accepted = "";
+  try {
+    accepted = bridge?.getAcceptedDisclaimerVersion?.() || localStorage.getItem(DISCLAIMER_KEY) || "";
+  } catch {}
+  if (accepted !== DISCLAIMER_VERSION) {
+    openDisclaimerModal(true);
+  }
+}
+
+(() => {
+  const ghBtn = el("about-github");
+  if (ghBtn) {
+    ghBtn.addEventListener("click", () => {
+      const opened = bridge?.openExternalUrl?.(GITHUB_REPO_URL);
+      if (opened === false) {
+        bridge?.copyText?.(GITHUB_REPO_URL);
+        showToast("已复制 GitHub 仓库地址", false);
+      } else if (opened === undefined) {
+        window.open(GITHUB_REPO_URL, "_blank", "noopener");
+      }
+    });
+  }
+
+  el("about-disclaimer")?.addEventListener("click", () => openDisclaimerModal(false));
+
+  el("disclaimer-accept")?.addEventListener("click", () => {
+    try { bridge?.acceptDisclaimer?.(DISCLAIMER_VERSION); } catch {}
+    try { localStorage.setItem(DISCLAIMER_KEY, DISCLAIMER_VERSION); } catch {}
+    disclaimerMandatory = false;
+    closeDisclaimerModal();
+    emitHaptic(false);
+  });
+
+  el("disclaimer-decline")?.addEventListener("click", () => {
+    if (bridge?.exitApp) {
+      bridge.exitApp();
+    } else {
+      showToast("不同意免责协议无法使用本应用", true);
+    }
+  });
+
+  el("disclaimer-close")?.addEventListener("click", closeDisclaimerModal);
+  el("disclaimer-backdrop")?.addEventListener("click", () => {
+    if (!disclaimerMandatory) closeDisclaimerModal();
+  });
+
+  const verEl = el("about-version");
+  if (verEl && bridge?.getAppVersion) {
+    try {
+      const v = String(bridge.getAppVersion() || "").trim();
+      if (v) verEl.textContent = v.startsWith("v") ? v : "v" + v;
+    } catch {}
+  }
+
+  checkFirstLaunchDisclaimer();
+})();
+
+requestAnimationFrame(() =>
+  requestAnimationFrame(() => {
+    try {
+      bridge?.onAppReady?.();
+    } catch (err) {
+      logError("onAppReady", err);
+    }
+  })
+);

@@ -1,0 +1,601 @@
+/* NFCVault X — Multi-layout Wallet Views (stack / list / grid) */
+
+#layout-bar {
+  display: flex;
+  isolation: isolate;
+  position: relative;
+  padding: 4px;
+  border-radius: 40px;
+  background: var(--surface);
+  box-shadow: 0 3px 12px #10182a0c;
+  flex-shrink: 0;
+}
+
+#layout-bar::before {
+  content: "";
+  position: absolute;
+  inset: 4px auto 4px 4px;
+  width: calc((100% - 8px) / 3);
+  background: var(--accent);
+  border-radius: 40px;
+  transform: translateX(calc(var(--slot, 0) * 100%));
+  z-index: -1;
+  transition: transform 310ms cubic-bezier(.22, 1.18, .32, 1);
+}
+
+#layout-bar button {
+  border: none;
+  padding: 0;
+  background: none;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 36px;
+  border-radius: 30px;
+  cursor: pointer;
+  transition: color 170ms ease, scale 210ms cubic-bezier(.2, .9, .24, 1);
+}
+
+#layout-bar svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+}
+
+#layout-bar [aria-pressed="true"] {
+  color: var(--on-primary, #fff);
+}
+
+#layout-bar [aria-pressed="true"] svg {
+  animation: layoutArrive .32s ease-out;
+}
+
+@keyframes layoutArrive {
+  0% { transform: scale(.82); }
+  55% { transform: scale(1.09); }
+}
+
+html:not([data-motion="off"]) #layout-bar button.soft-down {
+  scale: .9;
+  transition-duration: 75ms;
+}
+
+.pane-primary .masthead {
+  display: block;
+  padding: 2px 2px 16px;
+}
+
+.pane-primary .masthead .header-line {
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#card-count {
+  display: none !important;
+}
+
+@media (max-width: 719.98px) and (orientation: portrait), (max-width: 559.98px) {
+  body > .topbar {
+    display: none;
+  }
+  .shell {
+    padding-top: calc(var(--safe-top) + 14px);
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: calc(var(--safe-top) + 8px);
+    background: linear-gradient(to bottom, var(--bg) calc(100% - 8px), transparent);
+    pointer-events: none;
+    z-index: 30;
+  }
+}
+
+@media (max-width: 359px) {
+  #layout-bar button {
+    width: 38px;
+  }
+}
+
+/* Container query anchor for responsive grid card height */
+#wallet-stack {
+  container-type: inline-size;
+}
+
+#wallet-stack:empty {
+  display: none !important;
+}
+
+#wallet-stack .wallet-card {
+  min-width: 0;
+}
+
+/* List & Grid shared reset */
+[data-layout="list"] #wallet-stack,
+[data-layout="grid"] #wallet-stack {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+[data-layout="grid"] #wallet-stack {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+html:not([data-layout="stack"]) #wallet-stack .wallet-card {
+  margin: 0;
+  min-height: 0;
+  aspect-ratio: auto;
+  padding: 14px 18px;
+  box-shadow: none !important;
+  justify-content: center;
+}
+
+html:not([data-layout="stack"]) .wallet-card-top {
+  gap: 5px;
+}
+
+html:not([data-layout="stack"]) #wallet-stack .wallet-card-name {
+  font-size: 1rem;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+/* Subtitle tag shown only in list view for non-UID cards */
+.layout-kind {
+  display: none;
+}
+
+html[data-layout="list"] .layout-kind {
+  display: block;
+  font-size: .72rem;
+  line-height: 1.3;
+  opacity: .8;
+  font-weight: 550;
+  letter-spacing: .035em;
+}
+
+html[data-layout="list"] .layout-kind[hidden] {
+  display: none;
+}
+
+/* Single-column list layout */
+[data-layout="list"] #wallet-stack .wallet-card {
+  height: max(80px, 4.9rem);
+}
+
+[data-layout="list"] .wallet-card-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 2px;
+  align-items: center;
+}
+
+[data-layout="list"] .wallet-card-right {
+  grid-column: 2;
+  grid-row: 1 / 3;
+}
+
+[data-layout="list"] .layout-kind[hidden] + .wallet-card-right {
+  grid-row: 1;
+}
+
+/* Two-column grid layout */
+[data-layout="grid"] #wallet-stack .wallet-card {
+  height: max(112px, 6.5rem, 30cqw);
+  padding: 10px 14px 13px;
+  border-radius: 18px;
+}
+
+[data-layout="grid"] .wallet-card-top {
+  display: grid;
+  height: 100%;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+[data-layout="grid"] .wallet-card-name {
+  grid-row: 1;
+  grid-column: 1;
+  margin-top: max(0px, 18px - .61rem);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.22;
+}
+
+[data-layout="grid"] #wallet-stack .is-pure-image .wallet-card-name {
+  display: none;
+}
+
+[data-layout="grid"] .wallet-card-right {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+/* Consistent right-hand NFC icon alignment across all layouts */
+#wallet-stack :is(.quick-emulate-btn, .card-wave-badge) {
+  height: 40px;
+  width: 40px;
+  margin: -2px -7px -2px 0;
+}
+
+/* Focus stage alignment and header fade */
+html:not([data-motion="off"]) body > .topbar,
+html:not([data-motion="off"]):not([data-layout="stack"]) .pane-primary > .masthead {
+  transition: opacity 120ms ease 100ms;
+}
+
+html.simulating:not([data-motion="off"]) body > .topbar,
+html.simulating:not([data-motion="off"]):not([data-layout="stack"]) .pane-primary > .masthead {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 75ms ease;
+}
+
+.focus-stage.is-open .focus-topbar {
+  transition-delay: 90ms;
+}
+
+html[data-layout="stack"] .focus-stage.is-closing::before {
+  opacity: 0;
+  transition: none;
+}
+
+html:not([data-layout="stack"]) .focus-stage.is-closing::before {
+  transition: opacity 90ms ease-out;
+}
+
+.focus-stage.is-closing .focus-meta,
+.focus-stage.is-closing .focus-beacon,
+.focus-stage.is-closing .focus-topbar {
+  transition: opacity 55ms ease, transform 55ms ease;
+}
+
+.focus-stage.is-closing .focus-circle-btn {
+  pointer-events: none;
+}
+
+#focus-card-wave svg {
+  transform-origin: center;
+  transform-box: border-box;
+}
+
+[data-layout="stack"] #focus-stage {
+  padding-inline: max(16px, var(--safe-left)) max(16px, var(--safe-right));
+}
+
+[data-layout="stack"] #focus-card-wave {
+  height: 40px;
+  width: 40px;
+  margin: -2px -7px -2px 0;
+}
+
+#focus-card.same-tone:not(.has-custom-bg) {
+  background: color-mix(in srgb, var(--card-color, #32618c) 91%, #000);
+}
+
+html.large-type[data-layout="stack"] #focus-card {
+  padding: 14px;
+}
+
+html.large-type[data-layout="stack"] #focus-card-name {
+  font-size: 1rem;
+}
+
+/* Reduced / disabled motion overrides */
+[data-motion="off"] #layout-bar::before,
+[data-motion="off"] #layout-bar button,
+[data-motion="off"] #wallet-stack .wallet-card,
+[data-motion="off"] .focus-topbar,
+[data-motion="off"] body > .topbar,
+[data-motion="off"] .pane-primary > .masthead,
+[data-motion="off"] .focus-stage::before {
+  transition: none !important;
+}
+
+[data-motion="off"] #layout-bar svg {
+  animation: none !important;
+}
+
+#focus-card { box-shadow: none !important; }
+
+/* Refined floating toast capsule */
+#app-toast.app-toast {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: max-content;
+  max-width: min(calc(100vw - 36px), 340px);
+  top: auto;
+  bottom: calc(var(--safe-bottom) + 92px);
+  transform: translate3d(-50%, 8px, 0) scale(0.96);
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 0.8125rem;
+  font-weight: 560;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: rgba(24, 26, 32, 0.90);
+  color: #ffffff;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+
+:root[data-effective="dark"] #app-toast.app-toast {
+  background: rgba(42, 44, 52, 0.94);
+  color: #f5f5f7;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+
+#app-toast.app-toast[data-error="true"] {
+  background: var(--warn);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+#app-toast.app-toast.is-visible {
+  transform: translate3d(-50%, 0, 0) scale(1);
+}
+
+/* Read history list alignment & compact action row */
+.history-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.log-entry,
+.log-entry.is-clickable {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.log-entry-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 2px;
+}
+
+.log-entry-act {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+/* === About & Open Source section in Settings === */
+.about-card {
+  margin-bottom: 12px;
+}
+.about-row {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 15px 18px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  transition: background-color 110ms ease;
+}
+.about-row:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 0;
+  height: 1px;
+  background: var(--hairline);
+  pointer-events: none;
+}
+button.about-row:active {
+  background: rgba(15, 23, 42, 0.08);
+}
+:root[data-effective="dark"] button.about-row:active {
+  background: rgba(255, 255, 255, 0.09);
+}
+.about-gh-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--well);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.about-gh-icon svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+.about-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.about-row-text strong {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+}
+.about-row-text small {
+  font-size: 0.8rem;
+  color: var(--muted);
+  line-height: 1.35;
+  word-break: break-word;
+}
+.about-arrow {
+  font: 400 22px/1 sans-serif;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.about-arrow-ext {
+  font-size: 18px;
+}
+.about-row-static {
+  min-height: 54px;
+  justify-content: space-between;
+}
+.about-ver-label {
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+.about-ver-value {
+  font-size: 0.94rem;
+  font-weight: 500;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+/* First-Launch Mandatory / Reviewable Disclaimer Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(12, 12, 16, 0.58);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.28s var(--ease-spring, ease), visibility 0.28s linear;
+}
+.modal-backdrop.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.disclaimer-modal {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  z-index: 125;
+  width: min(410px, calc(100vw - 32px));
+  max-height: min(82dvh, 640px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 20px 18px;
+  border-radius: 26px;
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.34);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(-50%, -46%, 0) scale(0.93);
+  transition:
+    transform 0.36s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity 0.24s ease,
+    visibility 0.36s linear;
+}
+.disclaimer-modal.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(-50%, -50%, 0) scale(1);
+}
+.disclaimer-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.disclaimer-head h3 {
+  margin: 3px 0 0;
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+.disclaimer-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.disclaimer-icon svg {
+  width: 22px;
+  height: 22px;
+}
+.disclaimer-body {
+  overflow-y: auto;
+  display: grid;
+  gap: 10px;
+  padding-right: 2px;
+  scrollbar-width: none;
+}
+.disclaimer-body::-webkit-scrollbar {
+  display: none;
+}
+.disclaimer-lead {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.disclaimer-clause {
+  padding: 11px 13px;
+  border-radius: 15px;
+  background: var(--well);
+  border: 1px solid var(--hairline);
+  display: grid;
+  gap: 4px;
+}
+.disclaimer-clause strong {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.disclaimer-clause p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.disclaimer-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr;
+  gap: 10px;
+  padding-top: 2px;
+}
+.disclaimer-actions[hidden] {
+  display: none !important;
+}
+.disclaimer-actions.single-col {
+  grid-template-columns: 1fr;
+}

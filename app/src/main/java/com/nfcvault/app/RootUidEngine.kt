@@ -176,6 +176,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             WORKDIR="/dev/.nfcvault"
             OUT="${'$'}WORKDIR/libnfc-patched.conf"
 
+            # Even an early exit must not strand the adapter in the off state.
+            trap 'svc nfc enable 2>/dev/null || true' EXIT
             svc nfc disable 2>/dev/null || true
             umount -l "${'$'}TARGET" 2>/dev/null || true
 
@@ -193,7 +195,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             pkill -f 'vendor\.nxp\.nfc' 2>/dev/null || true
             killall com.android.nfc 2>/dev/null || true
             sleep 1
-            svc nfc enable 2>/dev/null || true
+            svc nfc enable || exit 1
+            trap - EXIT
             echo "BIND_OK"
         """.trimIndent()
 
@@ -225,6 +228,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
 
         val target = prevTarget.ifEmpty { env.optString("selectedPath") }
         val script = """
+            # Even an early exit must not strand the adapter in the off state.
+            trap 'svc nfc enable 2>/dev/null || true' EXIT
             svc nfc disable 2>/dev/null || true
             if [ -n "$target" ]; then
               umount -l "$target" 2>/dev/null || true
@@ -235,7 +240,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             pkill -f 'vendor\.nxp\.nfc' 2>/dev/null || true
             killall com.android.nfc 2>/dev/null || true
             sleep 1
-            svc nfc enable 2>/dev/null || true
+            svc nfc enable || exit 1
+            trap - EXIT
             echo "RESTORE_OK"
         """.trimIndent()
 

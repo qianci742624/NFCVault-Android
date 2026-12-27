@@ -1,0 +1,275 @@
+package com.nfcvault.app
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import android.util.Log
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * WebDAV 加密云同步（支持坚果云等标准 WebDAV）：
+ * 1. 本地凭据（账号、密码、加密口令）使用 Android Keystore AES-256-GCM 加密存储，避免明文落盘；
+ * 2. 上传前在本地用 AES-256-GCM（PBKDF2 派生密钥）加密，服务器仅存密文；
+ * 3. 下载解密仅返回明文 JSON，由 VaultArchive 执行预览、去重与并发变动检测后再确认合并。
+ */
+class WebDavSyncManager(context: Context) {
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    data class Config(
+        val url: String,
+        val username: String,
+        val password: String,
+        val passphrase: String,
+        val autoSync: Boolean,
+    ) {
+        val isReady: Boolean
+            get() = url.startsWith("https://", ignoreCase = true) &&
+                username.isNotBlank() &&
+                password.isNotBlank() &&
+                passphrase.isNotBlank()
+    }
+
+    init {
+        migrateLegacyPlaintextIfNeeded()
+    }
+
+    private fun getOrCreateKeystoreKey(): SecretKey {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGen.init(spec)
+        return keyGen.generateKey()
+    }
+
+    private fun protectSecret(plain: String): String {
+        if (plain.isEmpty()) return ""
+        val key = getOrCreateKeystoreKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(1 + iv.size + ct.size)
+        combined[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, combined, 1, iv.size)
+        System.arraycopy(ct, 0, combined, 1 + iv.size, ct.size)
+        return Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    private fun unprotectSecret(encoded: String?): String {
+        if (encoded.isNullOrEmpty()) return ""
+        return try {
+            val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            if (combined.size < 2) return ""
+            val ivLen = combined[0].toInt() and 0xFF
+            if (ivLen <= 0 || combined.size <= 1 + ivLen) return ""
+            val iv = combined.copyOfRange(1, 1 + ivLen)
+            val ct = combined.copyOfRange(1 + ivLen, combined.size)
+            val key = getOrCreateKeystoreKey()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        } catch (e: Exception) {
+            Log.w(TAG, "Keystore secret decryption failed", e)
+            ""
+        }
+    }
+
+    private fun migrateLegacyPlaintextIfNeeded() {
+        val hasLegacy = prefs.contains("username") || prefs.contains("password") || prefs.contains("passphrase")
+        if (!hasLegacy) return
+        try {
+            val u = prefs.getString("username", "") ?: ""
+            val p = prefs.getString("password", "") ?: ""
+            val k = prefs.getString("passphrase", "") ?: ""
+            val editor = prefs.edit()
+            if (u.isNotEmpty() && !prefs.contains(KEY_ENC_USER)) editor.putString(KEY_ENC_USER, protectSecret(u))
+            if (p.isNotEmpty() && !prefs.contains(KEY_ENC_PASS)) editor.putString(KEY_ENC_PASS, protectSecret(p))
+            if (k.isNotEmpty() && !prefs.contains(KEY_ENC_KEY)) editor.putString(KEY_ENC_KEY, protectSecret(k))
+            editor.remove("username").remove("password").remove("passphrase").apply()
+        } catch (e: Exception) {
+            Log.e(TAG, "Legacy credential migration failed", e)
+        }
+    }
+
+    fun getConfig(): Config = Config(
+        url = prefs.getString("url", "") ?: "",
+        username = unprotectSecret(prefs.getString(KEY_ENC_USER, null)),
+        password = unprotectSecret(prefs.getString(KEY_ENC_PASS, null)),
+        passphrase = unprotectSecret(prefs.getString(KEY_ENC_KEY, null)),
+        autoSync = prefs.getBoolean("autoSync", false),
+    )
+
+    fun saveConfig(url: String, username: String, password: String, passphrase: String, autoSync: Boolean): Boolean {
+        return try {
+            val current = getConfig()
+            val finalPass = if (password.isNotEmpty()) password else current.password
+            val finalKey = if (passphrase.isNotEmpty()) passphrase else current.passphrase
+            val editor = prefs.edit()
+                .putString("url", url.trim())
+                .putString(KEY_ENC_USER, protectSecret(username.trim()))
+                .putString(KEY_ENC_PASS, protectSecret(finalPass))
+                .putString(KEY_ENC_KEY, protectSecret(finalKey))
+                .putBoolean("autoSync", autoSync)
+                .remove("username")
+                .remove("password")
+                .remove("passphrase")
+            editor.commit()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save encrypted WebDAV config", e)
+            false
+        }
+    }
+
+    fun getConfigJson(): String {
+        val c = getConfig()
+        return JSONObject().apply {
+            put("url", c.url)
+            put("username", c.username)
+            put("hasPassword", c.password.isNotEmpty())
+            put("hasPassphrase", c.passphrase.isNotEmpty())
+            put("autoSync", c.autoSync)
+        }.toString()
+    }
+
+    fun uploadEncrypted(cardsJson: String): JSONObject {
+        val cfg = getConfig()
+        if (!cfg.isReady) return resultJson(false, "请先完整填写 HTTPS WebDAV 地址、账号密码与加密口令")
+        return try {
+            val cipherBlob = encrypt(cardsJson.toByteArray(Charsets.UTF_8), cfg.passphrase)
+            val endpoint = normalizeBackupUrl(cfg.url)
+            val conn = openConn(endpoint, "PUT", cfg)
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/octet-stream")
+            conn.outputStream.use { it.write(cipherBlob) }
+            val code = conn.responseCode
+            conn.disconnect()
+            if (code in 200..299) {
+                resultJson(true, "已加密上传到 WebDAV（HTTP $code）")
+            } else {
+                resultJson(false, "上传失败（HTTP $code）")
+            }
+        } catch (e: Exception) {
+            resultJson(false, "上传异常：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * 仅从 WebDAV 拉取并解密出明文 JSON，绝不直接覆盖本地卡库。
+     */
+    fun downloadDecryptedJson(): Pair<String?, String> {
+        val cfg = getConfig()
+        if (!cfg.isReady) return null to "请先配置 WebDAV 与加密口令"
+        return try {
+            val endpoint = normalizeBackupUrl(cfg.url)
+            val conn = openConn(endpoint, "GET", cfg)
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                conn.disconnect()
+                return null to "下载失败（HTTP $code）"
+            }
+            val raw = conn.inputStream.use { it.readBytes() }
+            conn.disconnect()
+            val plain = String(decrypt(raw, cfg.passphrase), Charsets.UTF_8)
+            plain to ""
+        } catch (e: Exception) {
+            null to "下载或解密失败：${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private fun normalizeBackupUrl(base: String): String {
+        val clean = base.trim()
+        return if (clean.endsWith(".enc", ignoreCase = true)) {
+            clean
+        } else {
+            clean.trimEnd('/') + "/nfcvault_backup.enc"
+        }
+    }
+
+    private fun openConn(urlStr: String, method: String, cfg: Config): HttpURLConnection {
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = 12_000
+        conn.readTimeout = 15_000
+        val auth = Base64.encodeToString("${cfg.username}:${cfg.password}".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        conn.setRequestProperty("Authorization", "Basic $auth")
+        return conn
+    }
+
+    private fun deriveKey(passphrase: String, salt: ByteArray): SecretKeySpec {
+        val spec = PBEKeySpec(passphrase.toCharArray(), salt, 65_536, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val encoded = try {
+            factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+        return SecretKeySpec(encoded, "AES")
+    }
+
+    private fun encrypt(plain: ByteArray, passphrase: String): ByteArray {
+        val rng = SecureRandom()
+        val salt = ByteArray(16).also { rng.nextBytes(it) }
+        val iv = ByteArray(12).also { rng.nextBytes(it) }
+        val key = deriveKey(passphrase, salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val ct = cipher.doFinal(plain)
+        return ByteArrayOutputStream().apply {
+            write(MAGIC)
+            write(salt)
+            write(iv)
+            write(ct)
+        }.toByteArray()
+    }
+
+    private fun decrypt(blob: ByteArray, passphrase: String): ByteArray {
+        require(blob.size > MAGIC.size + 28) { "密文格式无效" }
+        for (i in MAGIC.indices) require(blob[i] == MAGIC[i]) { "不是 NFCVault 加密备份" }
+        val salt = blob.copyOfRange(MAGIC.size, MAGIC.size + 16)
+        val iv = blob.copyOfRange(MAGIC.size + 16, MAGIC.size + 28)
+        val ct = blob.copyOfRange(MAGIC.size + 28, blob.size)
+        val key = deriveKey(passphrase, salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return cipher.doFinal(ct)
+    }
+
+    private fun resultJson(ok: Boolean, message: String): JSONObject = JSONObject().apply {
+        put("ok", ok)
+        put("message", message)
+    }
+
+    companion object {
+        private const val TAG = "WebDavSyncManager"
+        private const val PREFS_NAME = "nfcvault_webdav"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "nfcvault_webdav_cred_v1"
+        private const val KEY_ENC_USER = "enc_username"
+        private const val KEY_ENC_PASS = "enc_password"
+        private const val KEY_ENC_KEY = "enc_passphrase"
+        private val MAGIC = byteArrayOf('N'.code.toByte(), 'F'.code.toByte(), 'V'.code.toByte(), 1)
+    }
+}
