@@ -352,12 +352,17 @@ export function createProToolsController(ctx) {
   }
 
   function applySceneGridExpanded(expanded, persist = false) {
+    const section = el("scene-tpl-section");
+    const wrap = el("scene-tpl-collapse");
     const grid = el("scene-tpl-grid");
     const btn = el("scene-tpl-toggle");
     if (!grid || !btn) return;
+    section?.classList.toggle("is-collapsed", !expanded);
+    wrap?.classList.toggle("is-collapsed", !expanded);
+    wrap?.setAttribute("aria-hidden", String(!expanded));
     grid.classList.toggle("is-collapsed", !expanded);
     btn.setAttribute("aria-expanded", String(expanded));
-    btn.textContent = expanded ? "收起 ▴" : "展开全部 (9) ▾";
+    btn.textContent = expanded ? "隐藏 ▴" : "展开 ▾";
     if (persist) {
       try { localStorage.setItem(SCENE_EXPANDED_KEY, expanded ? "1" : "0"); } catch {}
     }
@@ -1171,10 +1176,10 @@ export function createProToolsController(ctx) {
         i2.placeholder = rec.type === "wifi"
           ? "Wi-Fi 密码（开放网络留空）"
           : rec.type === "bluetooth"
-            ? "蓝牙设备名称（可选，如 Marshall）"
+            ? "蓝牙设备名称（如 Marshall）"
             : rec.type === "sms"
-              ? "短信正文（可选）"
-              : "邮件主题（可选）";
+              ? "短信正文"
+              : "邮件主题";
         i2.value = rec.value2 || "";
         i2.addEventListener("input", () => { multiRecords[idx].value2 = i2.value; });
         card.append(i2);

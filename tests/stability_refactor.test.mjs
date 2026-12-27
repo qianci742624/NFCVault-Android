@@ -309,7 +309,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 311 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 312 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -532,7 +532,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.0.0, versionCode 307
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 311"), true);
+  assert.equal(gradle.includes("versionCode = 312"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -652,4 +652,26 @@ test("24. Module import integrity (lab.mjs imports registerVaultEvents) and defa
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
   assert.equal(proSrc.includes('|| "chevron"'), false);
+});
+
+
+test("25. v3.1.0 (312) UI polish: scene collapse toggle (展开/隐藏), clean search focus, cold-start indicator guard, theme perf & concise labels", () => {
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('id="scene-tpl-collapse"'), true);
+  assert.equal(html.includes('>展开 ▾<'), true);
+  assert.equal(html.includes('展开全部'), false);
+  assert.equal(html.includes('（可选'), false, "Redundant （可选） labels should be cleaned up");
+
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes("#wallet-search:focus"), true);
+  assert.equal(css.includes("html.is-booting .floating-dock"), true);
+  assert.equal(css.includes(".scene-tpl-collapse.is-collapsed"), true);
+  assert.equal(css.includes("#indicator { height:100%; width:25%; border-radius:40px; background:var(--well); }"), true);
+
+  const acss = fs.readFileSync(path.resolve("app/src/main/assets/web/appearance.css"), "utf8");
+  assert.equal(acss.includes("content-visibility:auto"), true);
+  assert.equal(acss.includes("filter:drop-shadow"), false);
+
+  const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
+  assert.equal(proSrc.includes('expanded ? "隐藏 ▴" : "展开 ▾"'), true);
 });

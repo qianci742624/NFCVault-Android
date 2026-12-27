@@ -78,6 +78,11 @@ html.is-booting *::before,
 html.is-booting *::after {
   transition: none !important;
 }
+html.is-booting .floating-dock,
+html.is-booting #indicator {
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
 
 :root[data-effective="dark"] {
   color-scheme: dark;
@@ -1821,7 +1826,7 @@ body { background-image:none; }
 .topbar { background:var(--bg); border:0; backdrop-filter:none; -webkit-backdrop-filter:none; }
 #add-card { display:none; border:none; border-radius:50%; padding:0; cursor:pointer; transition:transform 160ms ease; }
 .dock-track { position:absolute; inset:4px; pointer-events:none; }
-#indicator { height:100%; width:25%; border-radius:40px; background:var(--well); will-change:transform; }
+#indicator { height:100%; width:25%; border-radius:40px; background:var(--well); }
 .dock-btn.is-active { color:var(--accent); background:transparent; }
 .dock-btn:active, #add-card:active { transform:scale(.94); }
 .dock-btn svg { width:23px; height:23px; fill:currentColor; fill-opacity:0; transition:fill-opacity 350ms cubic-bezier(.645,.045,.355,1),stroke-width 350ms; }
@@ -2102,8 +2107,9 @@ body { background-image:none; }
 #task-copy { line-height:1.7; margin:12px 0 22px; color:var(--text-secondary); }
 #confirm-task>div { display:flex; gap:12px; }
 #confirm-task button { flex:1; border-radius:28px; min-height:44px; }
-.detail:not([hidden]) { animation:detailOpen 220ms ease-in-out; }
-@keyframes detailOpen { from {opacity:0;transform:translateX(12px)} to {opacity:1;transform:none} }
+.detail { contain: layout style; }
+.detail:not([hidden]) { animation: detailOpen 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes detailOpen { from { opacity: 0; transform: translate3d(10px, 0, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
 #settings-sheet .settings-card { border-radius:22px; }
 #settings-sheet .sheet-head { margin-bottom:22px; }
 #batch-row { margin:4px 0; }
@@ -3430,8 +3436,31 @@ html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-c
   font-weight: 600;
   cursor: pointer;
 }
-.scene-tpl-grid.is-collapsed .scene-tile:nth-child(n + 3) {
-  display: none;
+.scene-tpl-section.is-collapsed {
+  gap: 0;
+}
+.scene-tpl-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+.scene-tpl-collapse.is-collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+.scene-tpl-collapse > .scene-tpl-grid {
+  overflow: hidden;
+  min-height: 0;
+  transform: translate3d(0, 0, 0) scale(1);
+  transform-origin: top center;
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.scene-tpl-collapse.is-collapsed > .scene-tpl-grid {
+  transform: translate3d(0, -8px, 0) scale(0.98);
 }
 
 /* Clean Unified Collapsible Accordion Cards (<details class="adv-fold">) */
@@ -3902,4 +3931,16 @@ html.simulating #wallet-filter-bar {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
+}
+
+/* Clean pill search input without clipped outer focus ring */
+#wallet-search {
+  border-radius: 999px !important;
+  box-shadow: none !important;
+}
+#wallet-search:focus {
+  outline: none !important;
+  box-shadow: none !important;
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--hairline-strong)) !important;
+  background: var(--well-focus);
 }

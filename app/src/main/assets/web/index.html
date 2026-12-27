@@ -138,7 +138,7 @@
               </div>
               <div class="radar-text">
                 <strong id="radar-title">万能一贴识别</strong>
-                <p id="radar-sub" class="micro-note">支持普通贴纸体检、交通卡/银行卡余额及 M1 门禁卡</p>
+                <p id="radar-sub" class="micro-note">贴卡读取 NDEF、交通/银行卡及 M1 信息</p>
               </div>
             </div>
 
@@ -216,12 +216,13 @@
 
             <div class="divider-line"></div>
 
-            <div class="scene-tpl-section" aria-label="高频场景建卡模板">
+            <div class="scene-tpl-section is-collapsed" id="scene-tpl-section" aria-label="高频场景建卡模板">
               <div class="scene-tpl-head">
                 <span class="create-tpl-label">常用场景建卡</span>
-                <button id="scene-tpl-toggle" type="button" class="scene-tpl-toggle" aria-expanded="false">展开全部 (9) ▾</button>
+                <button id="scene-tpl-toggle" type="button" class="scene-tpl-toggle" aria-expanded="false">展开 ▾</button>
               </div>
-              <div id="scene-tpl-grid" class="scene-tpl-grid is-collapsed">
+              <div id="scene-tpl-collapse" class="scene-tpl-collapse is-collapsed">
+                <div id="scene-tpl-grid" class="scene-tpl-grid is-collapsed">
                 <button type="button" class="scene-tile" data-open-tool="music-tpl">
                   <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
                   <strong>音乐唱片</strong>
@@ -267,6 +268,7 @@
                   <strong>组合任务</strong>
                   <small>一碰多步自动化</small>
                 </button>
+                </div>
               </div>
             </div>
 
@@ -307,7 +309,7 @@
               </div>
 
               <div class="field-group">
-                <label for="input-uid">UID（可选 · Root 模拟）</label>
+                <label for="input-uid">卡号 UID</label>
                 <input id="input-uid" placeholder="如 04:A1:B2:C3" spellcheck="false" autocomplete="off" autocapitalize="characters">
               </div>
 
@@ -337,7 +339,7 @@
               </div>
               <div class="radar-text">
                 <strong id="write-radar-title">选择下方要写入的 NFC 数据</strong>
-                <p id="write-radar-sub" class="micro-note">选中后将空白或可写实体贴纸贴在手机背面即可写入</p>
+                <p id="write-radar-sub" class="micro-note">选好卡片后，将贴纸贴近手机背面写入</p>
               </div>
             </div>
 
@@ -457,9 +459,9 @@
       </div>
 
       <div id="edit-group-url" class="field-group" hidden>
-        <label for="edit-url">链接 / 深链（可选）</label>
+        <label for="edit-url">链接 / 深链</label>
         <input id="edit-url" placeholder="https:// 或应用深链（纯启动 App 可留空）" spellcheck="false" autocomplete="off" autocapitalize="none">
-        <label for="edit-aar" class="sub-label">Android 应用包名 AAR（可选 · 强绑定直达）</label>
+        <label for="edit-aar" class="sub-label">应用包名 AAR</label>
         <input id="edit-aar" placeholder="如：com.eg.android.AlipayGphone" spellcheck="false" autocomplete="off" autocapitalize="none">
       </div>
 
@@ -478,7 +480,7 @@
       <div id="edit-group-bt" class="field-group" hidden>
         <label for="edit-bt-mac">蓝牙 MAC 地址</label>
         <input id="edit-bt-mac" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off" autocapitalize="characters">
-        <label for="edit-bt-name" class="sub-label">蓝牙广播名称（可选）</label>
+        <label for="edit-bt-name" class="sub-label">蓝牙设备名称</label>
         <input id="edit-bt-name" placeholder="如：Marshall Acton III" autocomplete="off">
       </div>
 
@@ -486,11 +488,11 @@
         <label for="edit-vc-name">姓名 / 昵称</label>
         <input id="edit-vc-name" placeholder="如：张三" autocomplete="off">
         <label for="edit-vc-phone" class="sub-label">手机号</label>
-        <input id="edit-vc-phone" type="tel" placeholder="可选" autocomplete="off">
+        <input id="edit-vc-phone" type="tel" placeholder="如：13800138000" autocomplete="off">
         <label for="edit-vc-email" class="sub-label">邮箱</label>
-        <input id="edit-vc-email" type="email" placeholder="可选" autocomplete="off">
+        <input id="edit-vc-email" type="email" placeholder="name@example.com" autocomplete="off">
         <label for="edit-vc-url" class="sub-label">个人主页 / 链接</label>
-        <input id="edit-vc-url" type="url" placeholder="https://（可选）" spellcheck="false" autocomplete="off">
+        <input id="edit-vc-url" type="url" placeholder="https://" spellcheck="false" autocomplete="off">
       </div>
 
       <div id="edit-group-multi" class="field-group" hidden>
@@ -510,7 +512,7 @@
       </div>
 
       <div class="field-group">
-        <label for="edit-group">分组标签（可选，融入搜索栏快捷筛选）</label>
+        <label for="edit-group">分组标签</label>
         <input id="edit-group" maxlength="12" placeholder="如：门禁、音乐、车载（留空不分组）" autocomplete="off">
         <div id="edit-group-chips" class="edit-group-chips" hidden></div>
       </div>
@@ -805,7 +807,7 @@
         <label class="switch-row setting-switch">
           <div>
             <span>应用锁</span>
-            <p class="micro-note">退后台超过 1 分钟自动锁，返回需验证身份</p>
+            <p class="micro-note">退后台 1 分钟自动锁定</p>
           </div>
           <input id="setting-applock" type="checkbox">
         </label>
@@ -821,7 +823,7 @@
         <label class="switch-row setting-switch">
           <div>
             <span>进入读取页自动开始读取</span>
-            <p class="micro-note">关闭时需手动点「开始读取」才拦截贴纸跳转</p>
+            <p class="micro-note">进入读取页自动待命读卡</p>
           </div>
           <input id="setting-auto-read" type="checkbox">
         </label>
@@ -829,7 +831,7 @@
         <label class="switch-row setting-switch">
           <div>
             <span>进入写入页自动开始写入</span>
-            <p class="micro-note">关闭时需手动点「开始写入」防误触；直达写入时自动就绪</p>
+            <p class="micro-note">进入写入页自动待命写卡</p>
           </div>
           <input id="setting-auto-write" type="checkbox">
         </label>
@@ -844,7 +846,7 @@
         <label class="switch-row setting-switch">
           <div>
             <span>允许后台运行</span>
-            <p class="micro-note">开启后退后台/锁屏继续模拟，并在通知栏显示一键停止</p>
+            <p class="micro-note">退后台与锁屏时保持模拟</p>
           </div>
           <input id="setting-bg-emulate" type="checkbox">
         </label>
@@ -853,7 +855,7 @@
         <label class="switch-row setting-switch">
           <div>
             <span>记住模板上次填写内容</span>
-            <p class="micro-note">关闭时每次保存卡片后自动清空表单，开启则保留上次输入</p>
+            <p class="micro-note">保存卡片后保留上次输入内容</p>
           </div>
           <input id="setting-remember-draft" type="checkbox">
         </label>
@@ -861,7 +863,7 @@
         <label class="switch-row setting-switch">
           <div>
             <span>触感震动反馈</span>
-            <p class="micro-note">仅在点按底栏、点按/切换卡片与长按卡片时震动</p>
+            <p class="micro-note">点击导航与操作卡片时提供轻震反馈</p>
           </div>
           <input id="setting-haptic" type="checkbox" checked>
         </label>
@@ -885,13 +887,13 @@
         <div class="settings-card qr-detail-card">
           <div class="qr-import-box">
             <input id="qr-file-input" type="file" accept="image/*" hidden>
-            <p class="micro-note">扫描对方展示的 NFCVault 分享二维码，或从相册读取二维码图片离线导入。</p>
+            <p class="micro-note">扫码或从相册读取 NFCVault 分享二维码导入。</p>
             <div class="qr-detail-actions">
               <button type="button" id="qr-scan-camera" class="btn-primary">摄像头扫一扫</button>
               <button type="button" id="qr-pick-image" class="btn-soft">从相册选择二维码</button>
             </div>
             <hr class="qr-divider">
-            <label for="qr-share-input" class="qr-meta-note qr-meta-left">或直接粘贴对方发来的 nfcvault:// 分享码：</label>
+            <label for="qr-share-input" class="qr-meta-note qr-meta-left">或粘贴 nfcvault:// 分享码：</label>
             <textarea id="qr-share-input" placeholder="nfcvault://c2/... 或 nfcvault://c1/..." autocapitalize="none" spellcheck="false"></textarea>
             <button type="button" id="qr-share-import" class="btn-soft">解析并导入</button>
           </div>
@@ -1134,7 +1136,7 @@
               <input id="root-rf-uid" type="text" placeholder="UID (如 04:A1:B2:C3)" spellcheck="false" autocomplete="off">
               <input id="root-rf-atqa" type="text" placeholder="ATQA (如 0004)" maxlength="6" spellcheck="false">
               <input id="root-rf-sak" type="text" placeholder="SAK (如 08)" maxlength="4" spellcheck="false">
-              <input id="root-rf-ats" type="text" placeholder="ATS 历史字节 (可选 Hex)" spellcheck="false">
+              <input id="root-rf-ats" type="text" placeholder="ATS 历史字节（Hex）" spellcheck="false">
             </div>
             <button id="root-rf-apply-btn" type="button" class="btn-soft compact-action">应用自定义全量 RF</button>
           </div>
@@ -1424,11 +1426,11 @@
             <label class="field"><span>卡片名称</span><input id="lab-tpl-name" type="text" placeholder="留空自动提取《歌名》"></label>
             <label class="field"><span>分享链接或整段分享口令</span><input id="lab-tpl-url" type="text" placeholder="直接粘贴整段分享文案或链接" spellcheck="false" autocomplete="off"></label>
           </div>
-          <p class="micro-note">自动识别平台并提取《歌名》：支持网易云、QQ 音乐、Spotify、Apple Music、B 站及通用链接（自动精简跟踪参数）。</p>
+          <p class="micro-note">支持网易云、QQ 音乐、Spotify、Apple Music、B 站链接，自动提取歌名。</p>
           <label class="switch-row compact-switch">
             <div>
-              <span>自动抓取封面设为卡背（可选）</span>
-              <p class="micro-note">勾选后联网提取歌曲/视频封面并裁切存入本地，离线自动跳过</p>
+              <span>自动抓取封面作卡背</span>
+              <p class="micro-note">联网提取封面存入本地，离线自动跳过</p>
             </div>
             <input id="lab-tpl-fetch-cover" type="checkbox">
           </label>
@@ -1446,7 +1448,7 @@
       <!-- Template 2: App Launcher & Alipay/WeChat Quick Actions (AAR + Deep Link) -->
       <div class="tool-pane" data-tool-pane="app-launch" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">内置支付宝 4 项与微信扫一扫（免 Root 一键直达），也可手动填写其他应用深链与 AAR 包名。</p>
+          <p class="micro-note">选择常用快捷项，或手动填写应用深链与包名。</p>
           <div class="uri-presets" id="tpl-app-presets">
             <button type="button" class="uri-chip" data-app-preset="alipay_scan">支付宝扫一扫</button>
             <button type="button" class="uri-chip" data-app-preset="alipay_pay">支付宝付款码</button>
@@ -1456,8 +1458,8 @@
           </div>
           <div class="lab-fields">
             <label class="field"><span>卡片名称</span><input id="tpl-app-name" type="text" maxlength="32" placeholder="如：支付宝扫一扫"></label>
-            <label class="field"><span>直达深链 URI（可选，仅打开 App 可留空）</span><input id="tpl-app-uri" type="text" placeholder="alipays:// 或 https://" spellcheck="false" autocomplete="off"></label>
-            <label class="field"><span>Android 应用包名 AAR（强绑定指定 App）</span><input id="tpl-app-pkg" type="text" placeholder="如：com.tencent.mm" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>直达深链 URI</span><input id="tpl-app-uri" type="text" placeholder="alipays:// 或 https://" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>应用包名 AAR</span><input id="tpl-app-pkg" type="text" placeholder="如：com.tencent.mm" spellcheck="false" autocomplete="off"></label>
           </div>
           <div class="lab-btn-row">
             <button type="button" class="btn-primary" id="tpl-app-write">去写入贴纸</button>
@@ -1469,7 +1471,7 @@
       <!-- Template 3: In-Car Navigation (Amap / Baidu / Generic Geo) -->
       <div class="tool-pane" data-tool-pane="car-nav" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">贴在车载磁吸支架上，上车一贴自动拉起地图导航回家或去公司。</p>
+          <p class="micro-note">一碰直接拉起地图导航至目标地点。</p>
           <div class="seg-control seg-4" id="tpl-nav-app-seg" role="tablist">
             <button type="button" class="seg-choice is-active" data-nav-app="amap_web" aria-pressed="true">高德通用</button>
             <button type="button" class="seg-choice" data-nav-app="amap" aria-pressed="false">高德直达</button>
@@ -1479,7 +1481,7 @@
           <div class="lab-fields">
             <label class="field"><span>卡片名称</span><input id="tpl-nav-name" type="text" maxlength="32" placeholder="如：导航回家 / 去公司"></label>
             <label class="field"><span>目的地名称或地址</span><input id="tpl-nav-dest" type="text" placeholder="如：天安门 / 某某小区南门"></label>
-            <label class="field"><span>经纬度坐标（可选，格式：纬度,经度）</span><input id="tpl-nav-coords" type="text" placeholder="如：39.9042,116.4074（填了更精准）" spellcheck="false"></label>
+            <label class="field"><span>经纬度坐标</span><input id="tpl-nav-coords" type="text" placeholder="纬度,经度，如 39.9042,116.4074" spellcheck="false"></label>
           </div>
           <div class="lab-btn-row">
             <button type="button" class="btn-primary" id="tpl-nav-write">去写入贴纸</button>
@@ -1491,11 +1493,11 @@
       <!-- Template 4: Bluetooth One-Tap OOB Pairing -->
       <div class="tool-pane" data-tool-pane="bt-oob" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">生成标准蓝牙 OOB 配对记录（application/vnd.bluetooth.ep.oob），贴在音箱或车载主机上一碰直连。</p>
+          <p class="micro-note">生成标准蓝牙 OOB 记录，贴在音箱或车机上一碰直连。</p>
           <div class="lab-fields">
             <label class="field"><span>卡片名称</span><input id="tpl-bt-name" type="text" maxlength="32" placeholder="如：书桌音箱 / 车载蓝牙"></label>
-            <label class="field"><span>蓝牙 MAC 地址（必填，12 位十六进制）</span><input id="tpl-bt-mac" type="text" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off"></label>
-            <label class="field"><span>蓝牙广播名称（可选）</span><input id="tpl-bt-devname" type="text" placeholder="如：Marshall Acton III"></label>
+            <label class="field"><span>蓝牙 MAC 地址</span><input id="tpl-bt-mac" type="text" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>蓝牙设备名称</span><input id="tpl-bt-devname" type="text" placeholder="如：Marshall Acton III"></label>
           </div>
           <div class="lab-btn-row">
             <button type="button" class="btn-primary" id="tpl-bt-write">去写入贴纸</button>
@@ -1507,16 +1509,16 @@
       <!-- Template 5: Electronic vCard / Guest Wi-Fi -->
       <div class="tool-pane" data-tool-pane="vcard-wifi" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">生成标准 vCard 电子名片或访客 Wi-Fi，可免贴纸反向 HCE 模拟或直接存入卡包。</p>
+          <p class="micro-note">生成电子名片或访客 Wi-Fi，支持直接 HCE 模拟或存入卡包。</p>
           <div class="seg-control" id="lab-hce-seg" role="tablist">
             <button type="button" class="seg-choice is-active" data-lab-hce="vcard" aria-pressed="true">电子名片</button>
             <button type="button" class="seg-choice" data-lab-hce="wifi" aria-pressed="false">访客 Wi-Fi</button>
           </div>
           <div id="lab-vcard-fields" class="lab-fields">
             <label class="field"><span>姓名 / 昵称</span><input id="lab-vc-name" type="text" placeholder="如：张三"></label>
-            <label class="field"><span>手机号</span><input id="lab-vc-phone" type="tel" placeholder="可选"></label>
-            <label class="field"><span>邮箱</span><input id="lab-vc-email" type="email" placeholder="可选"></label>
-            <label class="field"><span>个人主页 / 链接</span><input id="lab-vc-url" type="url" placeholder="https://（可选）"></label>
+            <label class="field"><span>手机号</span><input id="lab-vc-phone" type="tel" placeholder="如：13800138000"></label>
+            <label class="field"><span>邮箱</span><input id="lab-vc-email" type="email" placeholder="name@example.com"></label>
+            <label class="field"><span>个人主页 / 链接</span><input id="lab-vc-url" type="url" placeholder="https://"></label>
           </div>
           <div id="lab-wifi-fields" class="lab-fields" hidden>
             <label class="field"><span>Wi-Fi 名称 (SSID)</span><input id="lab-wf-ssid" type="text" placeholder="如：Home_5G"></label>
@@ -1533,7 +1535,7 @@
       <!-- Template 6: Move-Car / Emergency Contact Sticker -->
       <div class="tool-pane" data-tool-pane="move-car" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">写入电话或短信链接，他人手机一碰即可直接拨号或发送预设短信（适用于联系牌、挪车贴、行李牌、宠物项圈等）。</p>
+          <p class="micro-note">一碰直接拨号或发送预设短信，适合联系牌、挪车贴、行李牌等。</p>
           <div class="seg-control" id="tpl-move-seg" role="tablist">
             <button type="button" class="seg-choice is-active" data-move-mode="tel" aria-pressed="true">一键拨号</button>
             <button type="button" class="seg-choice" data-move-mode="sms" aria-pressed="false">预设短信</button>
@@ -1542,7 +1544,7 @@
             <label class="field"><span>卡片名称</span><input id="tpl-move-name" type="text" maxlength="32" placeholder="如：联系电话 / 挪车贴 / 行李牌"></label>
             <label class="field"><span>联系电话</span><input id="tpl-move-phone" type="tel" placeholder="如：13800138000"></label>
             <div id="tpl-move-sms-wrap" hidden>
-              <label class="field"><span>预设短信内容</span><input id="tpl-move-body" type="text" placeholder="可选，如：您好，请联系我一下"></label>
+              <label class="field"><span>预设短信内容</span><input id="tpl-move-body" type="text" placeholder="如：您好，请联系我一下"></label>
             </div>
           </div>
           <div class="lab-btn-row">
@@ -1555,7 +1557,7 @@
       <!-- Template 7: Smart Home / Webhook / iOS Shortcuts -->
       <div class="tool-pane" data-tool-pane="smart-home" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">贴在玄关或床头，一碰触发 Home Assistant Webhook、iOS 快捷指令或智能家居自动化。</p>
+          <p class="micro-note">一碰触发快捷指令或 Home Assistant Webhook。</p>
           <div class="seg-control" id="tpl-home-seg" role="tablist">
             <button type="button" class="seg-choice is-active" data-home-mode="shortcut" aria-pressed="true">快捷指令</button>
             <button type="button" class="seg-choice" data-home-mode="webhook" aria-pressed="false">Webhook / HA</button>
@@ -1589,7 +1591,7 @@
           <div class="lab-fields">
             <input id="multi-card-name" type="text" maxlength="32" placeholder="卡片名称（如：书桌蓝牙音箱 + 歌单）">
             <div id="multi-rec-list" class="multi-rec-list"></div>
-            <label class="field"><span>AAR 强绑定包名（可选）</span><input id="multi-aar-pkg" type="text" placeholder="如：com.eg.android.AlipayGphone" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>应用包名 AAR</span><input id="multi-aar-pkg" type="text" placeholder="如：com.eg.android.AlipayGphone" spellcheck="false" autocomplete="off"></label>
           </div>
           <div class="lab-btn-row">
             <button type="button" class="btn-primary" id="multi-write-btn">创建并写入贴纸</button>
@@ -1601,7 +1603,7 @@
       <!-- Workshop Tool: One-Tap Clone -->
       <div class="tool-pane" data-tool-pane="clone" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">原样复制贴纸 NDEF 数据，支持连续写入多张空白/可写贴纸（不含硬件门禁 UID）。</p>
+          <p class="micro-note">原样复制贴纸 NDEF 数据，支持连续写入（不含硬件 UID）。</p>
           <div class="lab-btn-row">
             <button type="button" class="btn-soft" id="lab-clone-read">1. 读取源贴纸</button>
             <button type="button" class="btn-primary" id="lab-clone-write" disabled>2. 写入目标贴纸</button>
@@ -1613,7 +1615,7 @@
       <!-- Workshop Tool: NTAG21x Reversible Password Protection -->
       <div class="tool-pane" data-tool-pane="ntag-pwd" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">为 NTAG213/215/216 设置 32-bit 硬件防篡改密码，随时可凭密码解除恢复自由读写。</p>
+          <p class="micro-note">为 NTAG213/215/216 设置 32-bit 密码保护，可随时解除。</p>
           <div class="lab-fields">
             <label class="field"><span>新密码（8 位十六进制）</span><input id="ntag-pwd-new" type="text" maxlength="11" placeholder="如：1234ABCD" spellcheck="false" autocomplete="off"></label>
             <label class="field"><span>当前密码（验证 / 改密 / 解除时填写）</span><input id="ntag-pwd-cur" type="text" maxlength="11" placeholder="无密码保护可留空" spellcheck="false" autocomplete="off"></label>
@@ -1646,7 +1648,7 @@
       <!-- Workshop Tool: Sticker Assets & One-Tap Sync -->
       <div class="tool-pane" data-tool-pane="assets" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">在「写入」页将卡包卡片写入实体贴纸后自动记录 UID；修改卡包内容后对应贴纸会标为「待同步」。</p>
+          <p class="micro-note">写卡后自动绑定贴纸 UID，改卡后可一键同步覆盖。</p>
           <div id="sticker-assets-list" class="asset-list"></div>
         </div>
       </div>
@@ -1662,7 +1664,7 @@
             <button type="button" class="mini-action accent-action" id="m1-read-btn">读取 M1 扇区</button>
           </div>
           <div class="lab-fields">
-            <label class="field"><span>补充自定义密钥（可选，每行 12 位十六进制）</span><textarea id="m1-extra-keys" rows="2" placeholder="默认已内置 FFFFFFFFFFFF / A0A1A2A3A4A5 / D3F7D3F7D3F7 等 24 组" spellcheck="false"></textarea></label>
+            <label class="field"><span>临时补充密钥</span><textarea id="m1-extra-keys" rows="2" placeholder="每行 12 位十六进制，优先于默认字典" spellcheck="false"></textarea></label>
             <details class="adv-fold m1-dict-fold" id="m1-dict-fold">
               <summary class="adv-fold-sum">
                 <div>
@@ -1782,7 +1784,7 @@
       <!-- Tool: Batch Serialized Writer -->
       <div class="tool-pane" data-tool-pane="batch-serial" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">按序列号或清单连续写入多张贴纸：每成功写入一张自动切到下一条并记录 UID。</p>
+          <p class="micro-note">按序列号或清单连续写卡，每张成功后自动跳下一条。</p>
           <div class="seg-control" id="serial-mode-seg" role="tablist">
             <button type="button" class="seg-choice is-active" data-serial-mode="pattern" aria-pressed="true">自增模板</button>
             <button type="button" class="seg-choice" data-serial-mode="list" aria-pressed="false">多行清单</button>
@@ -1814,7 +1816,7 @@
       <!-- Tool: Multi-step Local Automation Card -->
       <div class="tool-pane" data-tool-pane="auto-task" hidden>
         <div class="lab-card-plain">
-          <p class="micro-note">将多步本机动作打包为一张组合任务卡（写入紧凑 nfcvault://auto/ 贴纸），一碰或点桌面微件即可按序执行。</p>
+          <p class="micro-note">串联多步本机动作，碰贴纸或点桌面微件一键执行。</p>
           <div class="uri-presets" id="auto-presets">
             <button type="button" class="uri-chip" data-auto-preset="bedtime">睡前模式</button>
             <button type="button" class="uri-chip" data-auto-preset="car">车载模式</button>
