@@ -309,7 +309,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 314 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 315 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -532,7 +532,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.0.0, versionCode 307
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 314"), true);
+  assert.equal(gradle.includes("versionCode = 315"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -628,7 +628,7 @@ test("23. v3.1.0 checks: 3 UI polish fixes + wallet groups + optional music cove
   assert.equal(html.includes('id="scan-health-warn"'), true);
   assert.equal(html.includes('data-tool-pane="checkup"'), true);
   assert.equal(html.includes('data-tool-pane="batch-serial"'), true);
-  assert.equal(html.includes('auto-task'), true); // 314 moved to scene builder
+  assert.equal(html.includes('auto-task'), true);
   assert.equal(html.includes('id="m1-dict-fold"'), true);
 
   const manifest = fs.readFileSync(path.resolve("app/src/main/AndroidManifest.xml"), "utf8");
@@ -670,7 +670,7 @@ test("25. v3.1.0 (312) UI polish: scene collapse toggle (展开/隐藏), clean s
   assert.equal(css.includes("#indicator { height:100%; width:25%; border-radius:40px; background:var(--well); }"), true);
 
   const acss = fs.readFileSync(path.resolve("app/src/main/assets/web/appearance.css"), "utf8");
-  assert.equal(acss.includes("content-visibility:auto"), false); // 313 removed
+  assert.equal(acss.includes("content-visibility:auto"), false);
   assert.equal(acss.includes("filter:drop-shadow"), false);
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
@@ -725,4 +725,23 @@ test("27. v3.1.0 (314) Unified Read Builder: single scan health card, 2x4 inline
   assert.equal(appSrc.includes("function updateFormCapacityHint()"), true);
   assert.equal(appSrc.includes("function setScanPreviewCompact("), true);
   assert.equal(appSrc.includes('el("write-direct-btn")'), true);
+});
+
+
+test("28. v3.1.0 (315) Hotfix: zero duplicate top-level declarations (single bindSimpleGestures) across all web ES modules", async () => {
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  const bindMatches = appSrc.match(/\bfunction\s+bindSimpleGestures\s*\(/g) || [];
+  assert.equal(bindMatches.length, 1, "bindSimpleGestures must be declared exactly once in app.mjs");
+
+  const webDir = path.resolve("app/src/main/assets/web");
+  const vm = await import("node:vm");
+  for (const fn of fs.readdirSync(webDir).filter((f) => f.endsWith(".mjs") || f.endsWith(".js"))) {
+    const src = fs.readFileSync(path.join(webDir, fn), "utf8");
+    // Strip import/export keywords to verify full JS parse validity via vm.Script (catches duplicate top-level decls!)
+    const checkable = src
+      .replace(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];?/gm, "")
+      .replace(/^\s*export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, "")
+      .replace(/^\s*export\s*\{[^}]*\};?/gm, "");
+    new vm.Script(checkable, { filename: fn });
+  }
 });

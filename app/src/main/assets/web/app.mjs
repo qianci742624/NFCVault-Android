@@ -3096,49 +3096,6 @@ for (const id of READ_FORM_INPUT_IDS) {
 // ---------------------------------------------------------------------------
 // 10. Create / Scan Form + Direct Write (Way A)
 // ---------------------------------------------------------------------------
-function bindSimpleGestures(target, onTap, onLongPress) {
-  if (!target) return;
-  let timer = null;
-  let startX = 0;
-  let startY = 0;
-  let longTriggered = false;
-  let tracking = false;
-
-  const cancel = () => {
-    if (timer) { clearTimeout(timer); timer = null; }
-  };
-
-  target.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 && e.pointerType === "mouse") return;
-    startX = e.clientX;
-    startY = e.clientY;
-    longTriggered = false;
-    tracking = true;
-    cancel();
-    if (onLongPress) {
-      timer = setTimeout(() => {
-        longTriggered = true;
-        onLongPress();
-      }, 420);
-    }
-  });
-  target.addEventListener("pointermove", (e) => {
-    if (!tracking) return;
-    if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) {
-      cancel();
-      tracking = false;
-    }
-  });
-  target.addEventListener("pointerup", () => {
-    const wasTracking = tracking;
-    const wasLong = longTriggered;
-    cancel();
-    tracking = false;
-    if (wasTracking && !wasLong && onTap) onTap();
-  });
-  target.addEventListener("pointercancel", () => { cancel(); tracking = false; });
-}
-
 bindSimpleGestures(
   el("radar-box"),
   () => {
