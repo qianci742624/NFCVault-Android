@@ -16,7 +16,7 @@ const LAB_TEMPLATES = {
 };
 
 export function createLabController(ctx) {
-  const { el, rootEl, showToast, confirmTask, commitCards, renderWallet, renderWriteSources, openDetail, selectWriteWithCard, lookupStickerAsset } = ctx;
+  const { el, rootEl, showToast, confirmTask, commitCards, renderWallet, renderWriteSources, openDetail, selectWriteWithCard, lookupStickerAsset, closeToolSheet } = ctx;
 
   let labMode = null; // null | "inspect" | "clone-read" | "clone-write" | "lock"
   let labCloneBytes = "";
@@ -36,11 +36,6 @@ export function createLabController(ctx) {
   }
 
   function syncLabButtons() {
-    const inspBtn = el("lab-inspect-btn");
-    if (inspBtn) {
-      inspBtn.textContent = labMode === "inspect" ? "停止体检" : "开始体检";
-      inspBtn.classList.toggle("is-scanning", labMode === "inspect");
-    }
     const crBtn = el("lab-clone-read");
     if (crBtn) crBtn.textContent = labMode === "clone-read" ? "取消读取" : "1. 读取源贴纸";
     const cwBtn = el("lab-clone-write");
@@ -93,46 +88,7 @@ export function createLabController(ctx) {
     if (labMode === "inspect") {
       labMode = null;
       syncLabButtons();
-      const panelEl = el("lab-inspect-result");
-      if (panelEl) panelEl.hidden = false;
-      el("insp-chip").textContent = info.chipModel || "通用 NFC 标签";
-      el("insp-uid").textContent = info.uid || "—";
-      el("insp-atqa").textContent = [info.atqa || "—", info.sak || "—"].join(" / ");
-      el("insp-type").textContent = info.ndefType || info.techs || "—";
-      const recNum = info.recordCount ?? (info.hasNdef ? 1 : 0);
-      const cntTxt = typeof info.nfcCounter === "number" && info.nfcCounter >= 0 ? ` · 已扫 ${info.nfcCounter} 次` : "";
-      el("insp-records").textContent = `${recNum} 条${cntTxt}`;
-      el("insp-summary").textContent = info.summary || "空白或无 NDEF 内容";
-
-      const badges = el("insp-badges");
-      badges.innerHTML = "";
-      const addBadge = (txt, warn = false) => {
-        const s = document.createElement("span");
-        s.className = "lab-badge" + (warn ? " is-warn" : "");
-        s.textContent = txt;
-        badges.appendChild(s);
-      };
-      if (info.maxSize > 0) {
-        addBadge(info.writable ? "可写入" : "已只读锁死", !info.writable);
-        if (info.writable && info.canMakeReadOnly) addBadge("支持锁定");
-      } else {
-        addBadge("非 NDEF / 未格式化", true);
-      }
-
-      if (typeof lookupStickerAsset === "function" && info.uid) {
-        const asset = lookupStickerAsset(info.uid);
-        if (asset) {
-          addBadge(asset.outOfSync ? `关联「${asset.card?.name || asset.cardName}」· 待同步` : `已关联「${asset.card?.name || asset.cardName}」`, asset.outOfSync);
-        }
-      }
-      const used = Number(info.ndefSize) || 0;
-      const max = Number(info.maxSize) || 0;
-      const pct = max > 0 ? Math.min(100, Math.round((used / max) * 100)) : 0;
-      el("insp-cap-wrap").hidden = max <= 0;
-      el("insp-cap-text").textContent = max > 0 ? `${used} / ${max} B (${pct}%)` : "—";
-      el("insp-cap-fill").style.width = `${pct}%`;
-      setLabStatus("lab-inspect-status", "体检完成，可再次点击体检其他贴纸", "ok");
-      return true;
+      return false;
     }
 
     if (labMode === "clone-read") {
@@ -255,24 +211,6 @@ export function createLabController(ctx) {
   }
 
   // Bind UI events
-  el("lab-inspect-btn")?.addEventListener("click", () => {
-    if (labMode === "inspect") {
-      stopLabTools(true);
-      setLabStatus("lab-inspect-status", "");
-      return;
-    }
-    if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
-    stopLabTools(true);
-    labMode = "inspect";
-    syncLabButtons();
-    setLabStatus("lab-inspect-status", "请将 NFC 贴纸贴近手机背面…", "ok");
-    try {
-      bridge?.setScanMode?.(true);
-    } catch (err) {
-      logError("lab.startInspect", err);
-      showToast("无法启动读取模式", true);
-    }
-  });
 
   el("lab-clone-read")?.addEventListener("click", () => {
     if (labMode === "clone-read") {
@@ -394,6 +332,7 @@ export function createLabController(ctx) {
     if (!saved) return;
     renderWallet();
     renderWriteSources();
+    closeToolSheet?.();
     showToast(`已将「${newCard.name}」保存到卡包`, false);
   });
 
@@ -420,6 +359,7 @@ export function createLabController(ctx) {
     renderWallet();
     renderWriteSources();
     el("lab-tpl-url").value = "";
+    closeToolSheet?.();
     showToast(`已将「${card.name}」保存到卡包`, false);
   });
 
@@ -433,6 +373,7 @@ export function createLabController(ctx) {
     if (!saved) return;
     renderWallet();
     el("lab-tpl-url").value = "";
+    closeToolSheet?.();
     openDetail(null);
     selectWriteWithCard(card.id);
     showToast(`已创建并选中「${card.name}」，将贴纸贴近背面即可写入`, false);

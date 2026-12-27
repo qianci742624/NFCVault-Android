@@ -376,12 +376,10 @@ function openDetail(button) {
   const restoreY = detail === null ? settingsHomeScroll : 0;
   if (landscapeMedia.matches) el("settings-sheet").scrollTop = restoreY;
   else window.scrollTo(0, restoreY);
-  if (detail !== "5") {
-    if (typeof stopLabTools === "function") stopLabTools(true);
+  if (detail !== "3") {
     if (typeof stopProTools === "function") stopProTools(true);
   }
-  if (detail === "5" && typeof proToolsCtrl !== "undefined" && proToolsCtrl) {
-    proToolsCtrl.renderStickerAssets();
+  if (detail === "3" && typeof proToolsCtrl !== "undefined" && proToolsCtrl) {
     proToolsCtrl.refreshHceDebugUi();
   }
   if (detail === "3" && !rootProbedOnce) triggerRootProbe(false);
@@ -444,7 +442,7 @@ document.addEventListener("contextmenu", (e) => {
 // ---------------------------------------------------------------------------
 function syncBackInterceptor() {
   const inSubTab = !landscapeMedia.matches && currentTab !== "cards";
-  const shouldIntercept = disclaimerOpen || cardMenuOpen || bgEditorOpen || panel.open || compose.open || task.open || editSheetOpen || settingsSheetOpen || Boolean(focusCardId) || inSubTab;
+  const shouldIntercept = disclaimerOpen || cardMenuOpen || bgEditorOpen || Boolean(proToolsCtrl?.isToolSheetOpen?.()) || panel.open || compose.open || task.open || editSheetOpen || settingsSheetOpen || Boolean(focusCardId) || inSubTab;
   try {
     bridge?.setBackInterceptEnabled?.(shouldIntercept);
   } catch (err) { logError("app", err); }
@@ -454,6 +452,7 @@ function handleNativeBack() {
   if (disclaimerOpen) { if (!disclaimerMandatory) closeDisclaimerModal(); return; }
   if (cardMenuOpen) return closeCardMenu();
   if (bgEditorOpen) return closeBgEditor(true);
+  if (proToolsCtrl?.isToolSheetOpen?.()) return proToolsCtrl.closeToolSheet();
   if (panel.open) return closePanel();
   if (compose.open) return compose.close();
   if (task.open) return dismissTask();
@@ -2148,6 +2147,7 @@ el("write-toggle").onclick = () => {
   if (data) beginWrite("batch", data.ndefBase64);
 };
 function maintainTag(type) {
+  proToolsCtrl?.closeToolSheet?.();
   const format = type === "format";
   confirmTask(format ? "格式化空白贴纸" : "清空贴纸内容",
     format ? "仅用于未初始化的空白贴纸。格式化可能覆盖原有数据，已支持 NDEF 的贴纸会跳过。" :
@@ -3638,6 +3638,62 @@ function applyScannedInfoToForm(info, fromHistory = false) {
   if (!info) return;
   scannedData = info;
   syncReadHeroCard();
+
+  // 1. Smart Transit / Bank Card Auto-Recognition (Default Masked, Tap Eye to Reveal)
+  proToolsCtrl?.renderReadTransitCard?.(info.transitInfo?.ok ? info.transitInfo : null);
+
+  // 2. Unified Tag Health Header (Absorbs old「贴纸体检」directly into Read tab!)
+  const healthTop = el("scan-health-top");
+  const chipEl = el("scan-chip-name");
+  const badgesEl = el("scan-badges");
+  if (healthTop && chipEl && badgesEl) {
+    healthTop.hidden = false;
+    chipEl.textContent = info.chipModel || "NFC 标签";
+    badgesEl.replaceChildren();
+    const addBadge = (txt, warn = false) => {
+      const s = document.createElement("span");
+      s.className = "lab-badge" + (warn ? " is-warn" : "");
+      s.textContent = txt;
+      badgesEl.append(s);
+    };
+    if (info.maxSize > 0) {
+      addBadge(info.writable ? "可写入" : "已只读锁死", !info.writable);
+      if (info.writable && info.canMakeReadOnly) addBadge("支持锁定");
+    } else if (info.transitInfo?.ok) {
+      addBadge(info.transitInfo.cardKind === "bank" ? "芯片银行卡" : "交通卡");
+    } else if (info.isM1) {
+      addBadge("M1 门禁/扇区卡");
+    }
+    if (typeof info.nfcCounter === "number" && info.nfcCounter >= 0) {
+      addBadge(`已扫 ${info.nfcCounter} 次`);
+    }
+  }
+  const capWrap = el("scan-cap-wrap");
+  if (capWrap) {
+    const used = Number(info.ndefSize) || 0;
+    const max = Number(info.maxSize) || 0;
+    const pct = max > 0 ? Math.min(100, Math.round((used / max) * 100)) : 0;
+    capWrap.hidden = max <= 0;
+    if (max > 0) {
+      el("scan-cap-text").textContent = `${used} / ${max} B (${pct}%)`;
+      el("scan-cap-fill").style.width = `${pct}%`;
+    }
+  }
+
+  // 3. Contextual One-Tap Pro Shortcuts for M1 & NTAG
+  const ctxWrap = el("scan-ctx-actions");
+  const btnM1 = el("scan-ctx-m1");
+  const btnNtagPwd = el("scan-ctx-ntag-pwd");
+  const btnNtagPages = el("scan-ctx-ntag-pages");
+  if (ctxWrap && btnM1 && btnNtagPwd && btnNtagPages) {
+    const showM1 = Boolean(info.isM1);
+    const showNtag = Boolean(info.isNtag);
+    btnM1.hidden = !showM1;
+    btnNtagPwd.hidden = !showNtag;
+    btnNtagPages.hidden = !showNtag;
+    ctxWrap.hidden = !showM1 && !showNtag;
+  }
+
   el("scan-uid").textContent = info.uid || "未读取";
   const capText = info.maxSize > 0 ? `${info.maxSize} B${info.writable ? " 可写" : " 只读"}` : "";
   el("scan-tech").textContent = [info.techs, info.sak ? `SAK ${info.sak}` : "", capText].filter(Boolean).join(" · ") || "—";
@@ -4165,6 +4221,7 @@ const labCtrl = createLabController({
   renderWriteSources,
   openDetail,
   lookupStickerAsset: (uid) => proToolsCtrl?.lookupStickerAsset?.(uid) || null,
+  closeToolSheet: () => proToolsCtrl?.closeToolSheet?.(),
   selectWriteWithCard(cardId) {
     selectedWriteSourceId = cardId;
     renderWriteSources();
@@ -4195,6 +4252,21 @@ proToolsCtrl = createProToolsController({
   },
   stopLabTools: (silent) => labCtrl.stopLabTools(silent),
   emitHaptic,
+  syncBackInterceptor,
+});
+
+el("scan-ctx-m1")?.addEventListener("click", () => {
+  proToolsCtrl?.openToolSheet?.("m1");
+});
+el("scan-ctx-ntag-pwd")?.addEventListener("click", () => {
+  proToolsCtrl?.openToolSheet?.("ntag-pwd");
+});
+el("scan-ctx-ntag-pages")?.addEventListener("click", () => {
+  if (landscapeMedia.matches) setSettingsSheetOpen(true);
+  else selectTab("settings", false);
+  const btn = document.querySelector('[data-detail="3"]');
+  openDetail(btn);
+  proToolsCtrl?.switchGeekTab?.("raw");
 });
 
 function stopProTools(silent = false) {

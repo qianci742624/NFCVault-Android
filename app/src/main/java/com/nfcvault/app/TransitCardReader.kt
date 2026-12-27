@@ -8,7 +8,7 @@ import java.util.Locale
 
 /**
  * 交通卡 / 银行卡 (ISO-DEP / PBOC / EMV) 余额与刷卡流水读取器：
- * 支持交通联合 (T-Union)、北京一卡通、深圳通、岭南通/羊城通、武汉通、上海公交卡以及银联/Visa/Mastercard 脱敏卡号与电子现金余额读取。
+ * 同时返回脱敏值与分组完整值，前端默认脱敏隐藏，由用户手动点击眼睛图标切换明文。
  */
 object TransitCardReader {
 
@@ -62,10 +62,36 @@ object TransitCardReader {
         return String.format(Locale.US, "%s¥%d.%02d", sign, abs / 100, abs % 100)
     }
 
+    private fun groupCardNo(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        if (digits.isEmpty()) return ""
+        return digits.chunked(4).joinToString(" ")
+    }
+
     private fun maskCardNo(raw: String): String {
         val digits = raw.filter { it.isDigit() }
         if (digits.length <= 8) return digits
         return "${digits.take(4)} •••• •••• ${digits.takeLast(4)}"
+    }
+
+    private fun maskUid(uidHex: String): String {
+        val parts = uidHex.split(":").filter { it.isNotBlank() }
+        if (parts.size <= 2) return uidHex
+        return "••:••:${parts.takeLast(2).joinToString(":")}"
+    }
+
+    private fun maskExpiry(exp: String): String {
+        if (exp.isBlank() || exp == "—") return "—"
+        return if (exp.length >= 10) "••••-••-••" else "••••-••"
+    }
+
+    /**
+     * Lightweight auto-probe used by NdefCodec.inspectTag() on Read tab:
+     * returns JSONObject if a supported transit or bank card is recognized, null otherwise.
+     */
+    fun tryReadQuick(tag: Tag): JSONObject? {
+        val res = readCard(tag)
+        return if (res.optBoolean("ok")) res else null
     }
 
     fun readCard(tag: Tag): JSONObject {
@@ -88,7 +114,6 @@ object TransitCardReader {
                 }
             }
 
-            // Fallback: try classic PBOC 1001 DF for regional transit cards
             if (matched == null) {
                 val r1001 = try {
                     iso.transceive(byteArrayOf(0x00, 0xA4.toByte(), 0x00, 0x00, 0x02, 0x10, 0x01))
@@ -115,7 +140,6 @@ object TransitCardReader {
     }
 
     private fun parseTransitCard(iso: IsoDep, spec: CardAppSpec, uidHex: String): JSONObject {
-        // 1. Read balance: GET BALANCE (80 5C 00 02 04) -> fallback (80 5C 00 01 04)
         var balanceFen: Long? = null
         for (p2 in byteArrayOf(0x02, 0x01)) {
             val resp = try {
@@ -126,23 +150,20 @@ object TransitCardReader {
                     ((resp[1].toLong() and 0xFF) shl 16) or
                     ((resp[2].toLong() and 0xFF) shl 8) or
                     (resp[3].toLong() and 0xFF)
-                // Some cards (e.g. older SZ/BJ) offset signed balance by 0x80000000
                 balanceFen = if (raw >= 0x80000000L) raw - 0x80000000L else raw
                 break
             }
         }
 
-        // 2. Read card metadata file SFI 0x15 (00 B0 95 00 00)
-        var cardNoMasked = ""
+        var rawDigits = ""
         var expiryText = ""
         val f15 = try {
             iso.transceive(byteArrayOf(0x00, 0xB0.toByte(), 0x95.toByte(), 0x00, 0x00))
         } catch (_: Exception) { null }
         if (isOk(f15) && f15 != null && f15.size >= 22) {
             val hex = NdefCodec.bytesToHex(f15.copyOf(f15.size - 2), "")
-            // Standard PBOC/T-Union file 0x15: bytes 10..19 = 20-digit app serial number; bytes 24..27 = expiry YYYYMMDD
             if (hex.length >= 40) {
-                cardNoMasked = maskCardNo(hex.substring(20, 40))
+                rawDigits = hex.substring(20, 40).filter { it.isDigit() }
             }
             if (hex.length >= 56) {
                 val exp = hex.substring(48, 56)
@@ -152,14 +173,12 @@ object TransitCardReader {
             }
         }
 
-        // 3. Read up to 10 recent transaction logs from SFI 0x18 (00 B2 recNo C4 00)
         val logsArr = JSONArray()
         for (rec in 1..10) {
             val r = try {
                 iso.transceive(byteArrayOf(0x00, 0xB2.toByte(), rec.toByte(), 0xC4.toByte(), 0x00))
             } catch (_: Exception) { null }
             if (!isOk(r) || r == null || r.size < 25) break
-            // PBOC 23-byte log: [0..1]=ATC, [2..4]=Overdraw, [5..8]=Amount(fen), [9]=Type, [10..15]=Terminal, [16..19]=Date(YYYYMMDD), [20..22]=Time(HHMMSS)
             val amountFen = ((r[5].toLong() and 0xFF) shl 24) or
                 ((r[6].toLong() and 0xFF) shl 16) or
                 ((r[7].toLong() and 0xFF) shl 8) or
@@ -183,28 +202,37 @@ object TransitCardReader {
             })
         }
 
+        val maskedNo = if (rawDigits.isNotEmpty()) maskCardNo(rawDigits) else "未公开卡号"
+        val fullNo = if (rawDigits.isNotEmpty()) groupCardNo(rawDigits) else "未公开卡号"
+        val expFull = expiryText.ifEmpty { "—" }
+
         return JSONObject().apply {
             put("ok", true)
             put("tool", "transit_read")
             put("cardKind", "transit")
             put("cardName", spec.name)
             put("uid", uidHex)
-            put("cardNumber", cardNoMasked.ifEmpty { "未公开卡号" })
-            put("expiry", expiryText.ifEmpty { "—" })
-            put("balance", balanceFen?.let { formatYuan(it) } ?: "未能读取")
+            put("uidMasked", maskUid(uidHex))
+            put("cardNumber", maskedNo)
+            put("cardNumberMasked", maskedNo)
+            put("cardNumberFull", fullNo)
+            put("hasCardNumber", rawDigits.isNotEmpty())
+            put("expiry", expFull)
+            put("expiryMasked", maskExpiry(expFull))
+            put("hasOfflineBalance", balanceFen != null)
+            put("balance", balanceFen?.let { formatYuan(it) } ?: "")
+            put("balanceNote", if (balanceFen != null) "电子钱包实时余额" else "未能读取脱机余额")
             put("logs", logsArr)
-            put("message", "已读取「${spec.name}」${balanceFen?.let { " · 余额 ${formatYuan(it)}" } ?: ""}")
+            put("message", "已读取「${spec.name}」")
         }
     }
 
     private fun parseBankCard(iso: IsoDep, spec: CardAppSpec, fci: ByteArray, uidHex: String): JSONObject {
-        // Try reading PBOC Electronic Cash balance (80 CA 9F 79 00)
         var ecBalance: String? = null
         val ecResp = try {
             iso.transceive(byteArrayOf(0x80.toByte(), 0xCA.toByte(), 0x9F.toByte(), 0x79, 0x00))
         } catch (_: Exception) { null }
         if (isOk(ecResp) && ecResp != null && ecResp.size >= 11) {
-            // Tag 9F79 06 <6-byte BCD fen>
             val hex = NdefCodec.bytesToHex(ecResp.copyOf(ecResp.size - 2), "")
             val idx = hex.indexOf("9F7906")
             if (idx >= 0 && idx + 18 <= hex.length) {
@@ -213,8 +241,7 @@ object TransitCardReader {
             }
         }
 
-        // Probe SFI 1..3 records 1..4 to locate masked PAN (tag 5A) & expiry (tag 5F24)
-        var panMasked = ""
+        var rawPan = ""
         var expiry = ""
         outer@ for (sfi in 1..3) {
             val p2 = ((sfi shl 3) or 0x04).toByte()
@@ -224,12 +251,14 @@ object TransitCardReader {
                 } catch (_: Exception) { null }
                 if (!isOk(r) || r == null) continue
                 val hex = NdefCodec.bytesToHex(r.copyOf(r.size - 2), "")
-                if (panMasked.isEmpty()) {
+                if (rawPan.isEmpty()) {
                     val mPan = Regex("5A(0[89A])([0-9A-F]{16,20})").find(hex)
                     if (mPan != null) {
                         val lenBytes = mPan.groupValues[1].toInt(16)
-                        val rawPan = mPan.groupValues[2].take(lenBytes * 2).trimEnd('F')
-                        if (rawPan.length >= 12) panMasked = maskCardNo(rawPan)
+                        val candidate = mPan.groupValues[2].take(lenBytes * 2).trimEnd('F')
+                        if (candidate.length >= 12 && candidate.all { it.isDigit() }) {
+                            rawPan = candidate
+                        }
                     }
                 }
                 if (expiry.isEmpty()) {
@@ -239,9 +268,13 @@ object TransitCardReader {
                         expiry = "20${e6.substring(0, 2)}-${e6.substring(2, 4)}"
                     }
                 }
-                if (panMasked.isNotEmpty() && expiry.isNotEmpty()) break@outer
+                if (rawPan.isNotEmpty() && expiry.isNotEmpty()) break@outer
             }
         }
+
+        val maskedNo = if (rawPan.isNotEmpty()) maskCardNo(rawPan) else "银行卡脱敏保护中"
+        val fullNo = if (rawPan.isNotEmpty()) groupCardNo(rawPan) else "银行卡脱敏保护中"
+        val expFull = expiry.ifEmpty { "—" }
 
         return JSONObject().apply {
             put("ok", true)
@@ -249,11 +282,18 @@ object TransitCardReader {
             put("cardKind", "bank")
             put("cardName", spec.name)
             put("uid", uidHex)
-            put("cardNumber", panMasked.ifEmpty { "银行卡脱敏保护中" })
-            put("expiry", expiry.ifEmpty { "—" })
-            put("balance", ecBalance ?: "主账户余额需发卡行在线查询")
+            put("uidMasked", maskUid(uidHex))
+            put("cardNumber", maskedNo)
+            put("cardNumberMasked", maskedNo)
+            put("cardNumberFull", fullNo)
+            put("hasCardNumber", rawPan.isNotEmpty())
+            put("expiry", expFull)
+            put("expiryMasked", maskExpiry(expFull))
+            put("hasOfflineBalance", ecBalance != null)
+            put("balance", ecBalance ?: "")
+            put("balanceNote", if (ecBalance != null) "芯片电子现金余额" else "芯片银行卡 · 主账户余额需发卡行在线查询")
             put("logs", JSONArray())
-            put("message", "已识别「${spec.name}」${if (panMasked.isNotEmpty()) " · $panMasked" else ""}")
+            put("message", "已识别「${spec.name}」")
         }
     }
 

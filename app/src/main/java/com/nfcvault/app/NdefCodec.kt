@@ -398,6 +398,15 @@ object NdefCodec {
             }
         }
 
+        var transitInfo: JSONObject? = null
+        if (!hasNdef && "IsoDep" in techs) {
+            transitInfo = try {
+                TransitCardReader.tryReadQuick(tag)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         return JSONObject().apply {
             put("uid", uidHex)
             put("chipModel", chipModel)
@@ -409,6 +418,11 @@ object NdefCodec {
             put("atqa", atqaHex)
             put("ats", atsHex)
             put("nfcCounter", ntagCounter)
+            put("isM1", "MifareClassic" in techs || sakHex == "08" || sakHex == "18")
+            put("isNtag", sakHex == "00" && "NfcA" in techs)
+            if (transitInfo != null) {
+                put("transitInfo", transitInfo)
+            }
             put("techs", techs.joinToString(" · "))
             put("hasNdef", rawNdefBytes != null && rawNdefBytes.isNotEmpty())
             put("ndefSize", rawNdefBytes?.size ?: 0)
