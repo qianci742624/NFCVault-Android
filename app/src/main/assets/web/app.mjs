@@ -27,6 +27,8 @@ let cards = [];
 let currentTab = "cards";      // cards | read | write | settings
 let splitTab = "read";         // read | write (landscape right pane)
 let currentKind = "url";
+let labCtrl = null;
+let proToolsCtrl = null;
 const CARD_THEMES = ["copper", "glacier", "sage", "sand", "obsidian", "clay", "pearl"];
 const THEME_FAMILY = {
   copper: "warm",
@@ -377,10 +379,12 @@ function openDetail(button) {
   if (landscapeMedia.matches) el("settings-sheet").scrollTop = restoreY;
   else window.scrollTo(0, restoreY);
   if (detail !== "3") {
-    if (typeof stopProTools === "function") stopProTools(true);
+    labCtrl?.stopLabTools?.(true);
+    proToolsCtrl?.stopProTools?.(true);
+    proToolsCtrl?.clearVolatileTransit?.();
   }
-  if (detail === "3" && typeof proToolsCtrl !== "undefined" && proToolsCtrl) {
-    proToolsCtrl.refreshHceDebugUi();
+  if (detail === "3") {
+    proToolsCtrl?.refreshHceDebugUi?.();
   }
   if (detail === "3" && !rootProbedOnce) triggerRootProbe(false);
   syncBackInterceptor();
@@ -442,7 +446,7 @@ document.addEventListener("contextmenu", (e) => {
 // ---------------------------------------------------------------------------
 function syncBackInterceptor() {
   const inSubTab = !landscapeMedia.matches && currentTab !== "cards";
-  const shouldIntercept = disclaimerOpen || cardMenuOpen || bgEditorOpen || Boolean(proToolsCtrl?.isToolSheetOpen?.()) || panel.open || compose.open || task.open || editSheetOpen || settingsSheetOpen || Boolean(focusCardId) || inSubTab;
+  const shouldIntercept = disclaimerOpen || cardMenuOpen || bgEditorOpen || Boolean(proToolsCtrl?.isToolSheetOpen?.()) || panel.open || compose.open || task.open || editSheetOpen || settingsSheetOpen || detail !== null || Boolean(focusCardId) || inSubTab;
   try {
     bridge?.setBackInterceptEnabled?.(shouldIntercept);
   } catch (err) { logError("app", err); }
@@ -3934,7 +3938,7 @@ function diagnoseScannedTag(info) {
 }
 
 
-document.querySelectorAll(".uri-chip").forEach((chip) => {
+document.querySelectorAll("#group-url .uri-chip[data-prefix]").forEach((chip) => {
   chip.addEventListener("click", () => {
     const input = el("input-url");
     if (!input) return;
@@ -4209,9 +4213,16 @@ window.onQrCardScanned = (raw) => importShareCode(raw);
 // ---------------------------------------------------------------------------
 // Modular Controllers: Lab (#detail-5) & Sync/Security (AppLock, BgHCE, WebDAV)
 // ---------------------------------------------------------------------------
-let proToolsCtrl = null;
+function openAdvSection(subTab = "query") {
+  proToolsCtrl?.closeToolSheet?.();
+  if (landscapeMedia.matches) setSettingsSheetOpen(true);
+  else selectTab("settings", false);
+  const btn = document.querySelector('[data-detail="3"]');
+  openDetail(btn);
+  proToolsCtrl?.switchAdvTab?.(subTab);
+}
 
-const labCtrl = createLabController({
+labCtrl = createLabController({
   el,
   rootEl,
   showToast,
@@ -4240,6 +4251,7 @@ proToolsCtrl = createProToolsController({
   renderWallet,
   renderWriteSources,
   openDetail,
+  openAdvSection,
   selectWriteWithCard(cardId) {
     selectedWriteSourceId = cardId;
     renderWriteSources();
@@ -4250,7 +4262,7 @@ proToolsCtrl = createProToolsController({
     const c = cards.find((x) => x.id === cardId);
     if (c) triggerCardLocal(c);
   },
-  stopLabTools: (silent) => labCtrl.stopLabTools(silent),
+  stopLabTools: (silent) => labCtrl?.stopLabTools?.(silent),
   emitHaptic,
   syncBackInterceptor,
 });
@@ -4262,11 +4274,7 @@ el("scan-ctx-ntag-pwd")?.addEventListener("click", () => {
   proToolsCtrl?.openToolSheet?.("ntag-pwd");
 });
 el("scan-ctx-ntag-pages")?.addEventListener("click", () => {
-  if (landscapeMedia.matches) setSettingsSheetOpen(true);
-  else selectTab("settings", false);
-  const btn = document.querySelector('[data-detail="3"]');
-  openDetail(btn);
-  proToolsCtrl?.switchGeekTab?.("raw");
+  openAdvSection("geek");
 });
 
 function stopProTools(silent = false) {
@@ -4286,14 +4294,16 @@ window.__vaultEvents.onShortcutAction = (info) => {
 };
 
 function stopLabTools(silent = false) {
-  return labCtrl.stopLabTools(silent);
+  return labCtrl?.stopLabTools?.(silent);
 }
 function handleLabTagScanned(info) {
-  return labCtrl.handleLabTagScanned(info);
+  return labCtrl?.handleLabTagScanned?.(info) || false;
 }
 function handleLabTagWritten(res) {
-  return labCtrl.handleLabTagWritten(res);
+  return labCtrl?.handleLabTagWritten?.(res) || false;
 }
+
+syncBackInterceptor();
 
 initSyncAndSecurity({
   el,

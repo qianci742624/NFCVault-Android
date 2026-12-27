@@ -1,9 +1,8 @@
 /**
- * pro_tools.mjs — NFCVault X v3.0.0 专业 NFC 工具套件（方案 A 场景化整合版）：
- * - 统一底部工具抽屉 (#tool-sheet) 承载写入工坊与进阶建卡模板
- * - 极客实验室三页签 (#geek-subtabs)：Root 射频 / HCE 调试 / 底层调试
- * - 交通卡/银行卡结果卡：默认脱敏隐藏、点击眼睛查看完整明文、无底部冗余黑条
- * - 覆盖：NTAG 可逆密码、NTAG 底层页编辑、M1 & CUID 写卡、Raw APDU、多记录+AAR+蓝牙、UID 自动化、实体贴纸资产追踪、HCE 抓包与自定义 AID/APDU
+ * pro_tools.mjs — NFCVault X v3.0.0 专业 NFC 工具套件与 8 项高频场景模板：
+ * - 统一底部抽屉 (#tool-sheet) 承载 8 项场景模板 + 贴纸工坊 + 高级卡工具
+ * - 进阶玩法 4 分页 (#adv-subtabs)：卡片查询 / 贴纸工坊 / 高级工具 / 极客 Root
+ * - 银行卡 / 交通卡结果卡：默认脱敏隐藏、点击眼睛查看完整明文、无底部黑色冗余 Toast
  */
 
 import { bridge, hwState, registerVaultEvents } from "./nfc.mjs";
@@ -13,16 +12,31 @@ const ASSET_TRACK_KEY = "nfcvault-sticker-assets-v1";
 const UID_AUTO_KEY = "nfcvault-uid-automation-v1";
 
 const TOOL_TITLES = {
-  transit: "交通卡 / 银行卡查询",
+  "music-tpl": "音乐唱片 / 社交链接",
+  "app-launch": "App 启动 / 快捷页",
+  "car-nav": "车载导航贴纸",
+  "bt-oob": "蓝牙一碰直连",
+  "vcard-wifi": "电子名片 / 访客 Wi-Fi",
+  "move-car": "挪车 / 应急联系",
+  "smart-home": "智能家居 / 快捷指令",
+  "multi-ndef": "多记录复合卡",
   clone: "一碰克隆贴纸",
   "ntag-pwd": "NTAG 密码保护",
-  m1: "M1 & CUID 写卡",
-  maintain: "格式化 / 清空 / 锁定",
+  lock: "永久只读锁定",
   assets: "已写贴纸资产",
+  m1: "M1 & CUID 写卡",
   "uid-auto": "废卡 UID 自动化",
-  "vcard-wifi": "电子名片 / 访客 Wi-Fi",
-  "music-tpl": "音乐 / 快捷模板",
-  "multi-ndef": "多记录复合卡",
+};
+
+const APP_LAUNCH_PRESETS = {
+  alipay_scan: { name: "支付宝扫一扫", uri: "alipays://platformapi/startapp?saId=10000007", pkg: "com.eg.android.AlipayGphone", theme: "alipay" },
+  alipay_pay:  { name: "支付宝付款码", uri: "alipays://platformapi/startapp?saId=20000056", pkg: "com.eg.android.AlipayGphone", theme: "alipay" },
+  alipay_bus:  { name: "支付宝乘车码", uri: "alipays://platformapi/startapp?saId=200011235", pkg: "com.eg.android.AlipayGphone", theme: "alipay" },
+  alipay_recv: { name: "支付宝收款码", uri: "alipays://platformapi/startapp?saId=20000123", pkg: "com.eg.android.AlipayGphone", theme: "alipay" },
+  wechat:      { name: "打开微信",     uri: "", pkg: "com.tencent.mm", theme: "wechat" },
+  amap:        { name: "打开高德地图", uri: "", pkg: "com.autonavi.minimap", theme: "glacier" },
+  netease_app: { name: "打开网易云音乐", uri: "", pkg: "com.netease.cloudmusic", theme: "crimson" },
+  mijia:       { name: "打开米家",     uri: "", pkg: "com.xiaomi.smarthome", theme: "sage" },
 };
 
 function simpleHash(str) {
@@ -57,6 +71,7 @@ export function createProToolsController(ctx) {
     renderWallet,
     renderWriteSources,
     openDetail,
+    openAdvSection,
     selectWriteWithCard,
     triggerCardLocalById,
     stopLabTools,
@@ -67,6 +82,10 @@ export function createProToolsController(ctx) {
   let activeProTool = "";
   let toolSheetOpen = false;
   let currentToolKey = "";
+  let navAppKey = "amap";
+  let moveModeKey = "tel";
+  let homeModeKey = "shortcut";
+  let appPresetKey = "alipay_scan";
   let lastM1DumpB64 = "";
   let lastM1Uid = "";
   let lastNtagPages = [];
@@ -167,6 +186,50 @@ export function createProToolsController(ctx) {
     }
   }
 
+  function saveGeneratedCard(card, goWrite) {
+    if (!card) return;
+    const ok = commitCards((draft) => {
+      draft.unshift(card);
+      return draft;
+    });
+    if (!ok) return;
+    renderWallet();
+    renderWriteSources();
+    closeToolSheet();
+    if (goWrite) {
+      openDetail?.(null);
+      selectWriteWithCard(card.id);
+      showToast(`已创建「${card.name}」，将贴纸贴近背面即可写入`, false);
+    } else {
+      showToast(`已将「${card.name}」存入卡包`, false);
+    }
+  }
+
+  function makeCardShell({ name, kind = "url", summary, payloadText, ndefBase64, theme = "glacier" }) {
+    return {
+      id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      name,
+      kind,
+      summary: summary || payloadText || name,
+      payloadText: payloadText || "",
+      wifiPass: "",
+      ndefBase64,
+      uid: "",
+      sak: "",
+      atqa: "",
+      ats: "",
+      theme,
+      pattern: rootEl.dataset.defaultCardPattern || "chevron",
+      bgImage: "",
+      bgStyle: null,
+      hideInfo: false,
+      useCount: 0,
+      lastUsedAt: 0,
+      pinned: false,
+      createdAt: Date.now(),
+    };
+  }
+
   // -------------------------------------------------------------------------
   // 0A. Unified On-Demand Bottom Tool Sheet (#tool-sheet)
   // -------------------------------------------------------------------------
@@ -199,9 +262,6 @@ export function createProToolsController(ctx) {
     currentToolKey = "";
     stopLabTools?.(true);
     stopProTools(true);
-    // Scrub volatile full card numbers from dedicated transit sheet when closed
-    transitViews.transit.data = null;
-    transitViews.transit.revealed = false;
     el("tool-backdrop")?.classList.remove("is-open");
     el("tool-backdrop")?.setAttribute("aria-hidden", "true");
     el("tool-sheet")?.classList.remove("is-open");
@@ -212,7 +272,6 @@ export function createProToolsController(ctx) {
   el("tool-backdrop")?.addEventListener("click", closeToolSheet);
   el("tool-sheet-close")?.addEventListener("click", closeToolSheet);
 
-  // Delegate clicks on all [data-open-tool] buttons (Workshop 2x3 grid + Read create templates)
   document.addEventListener("click", (e) => {
     const trigger = e.target.closest("[data-open-tool]");
     if (!trigger) return;
@@ -220,41 +279,41 @@ export function createProToolsController(ctx) {
     if (toolKey) openToolSheet(toolKey);
   });
 
+  // Quick cross-tab navigation buttons
   el("read-open-transit")?.addEventListener("click", () => {
-    openToolSheet("transit");
-    // Auto-arm transit query right when opening dedicated query sheet if NFC is on
-    if (hwState.nfcEnabled && activeProTool !== "transit_read") {
-      armProTool("transit_read", {}, "transit-status", "请将交通卡或芯片银行卡贴近手机背面（保持 1 秒）…");
-    }
+    openAdvSection?.("query");
+  });
+
+  el("write-more-tools")?.addEventListener("click", () => {
+    openAdvSection?.("workshop");
   });
 
   // -------------------------------------------------------------------------
-  // 0B. Geek Lab 3-Subtab Switcher (#geek-subtabs inside #detail-3)
+  // 0B. 进阶玩法 4-Subtab Switcher (#adv-subtabs inside #detail-3)
   // -------------------------------------------------------------------------
-  function switchGeekTab(target) {
-    const bar = el("geek-subtabs");
+  function switchAdvTab(target) {
+    const bar = el("adv-subtabs");
     if (!bar) return;
-    for (const b of bar.querySelectorAll("button[data-geek-tab]")) {
-      const active = b.dataset.geekTab === target;
+    for (const b of bar.querySelectorAll("button[data-adv-tab]")) {
+      const active = b.dataset.advTab === target;
       b.classList.toggle("is-active", active);
       b.setAttribute("aria-pressed", String(active));
     }
-    for (const pane of document.querySelectorAll(".geek-subpane")) {
-      pane.hidden = pane.dataset.geekPane !== target;
+    for (const pane of document.querySelectorAll(".adv-subpane")) {
+      pane.hidden = pane.dataset.advPane !== target;
     }
-    if (target === "hce") refreshHceDebugUi();
+    if (target === "geek") refreshHceDebugUi();
   }
 
-  el("geek-subtabs")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-geek-tab]");
+  el("adv-subtabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-adv-tab]");
     if (!btn) return;
     emitHaptic?.(false);
-    switchGeekTab(btn.dataset.geekTab);
+    switchAdvTab(btn.dataset.advTab);
   });
 
   // -------------------------------------------------------------------------
-  // 1. Privacy-Controlled Transit / Bank Card Renderer (Default Masked + Eye Toggle)
-  //    Shared between Read tab (#read-transit-card, prefix="rt") and Tool Sheet (#transit-result, prefix="transit")
+  // 1. Privacy-Controlled Bank / Transit Card Renderer (Default Masked + Eye Toggle)
   // -------------------------------------------------------------------------
   function paintTransitView(prefix) {
     const state = transitViews[prefix];
@@ -284,7 +343,7 @@ export function createProToolsController(ctx) {
         noteEl.hidden = !res.balanceNote;
       } else {
         balEl.hidden = true;
-        noteEl.textContent = res.balanceNote || "主账户余额需发卡行在线查询";
+        noteEl.textContent = res.balanceNote || "无脱机电子现金（主账户余额仅存银行端，NFC 无法离线读取）";
         noteEl.hidden = false;
       }
     }
@@ -312,7 +371,7 @@ export function createProToolsController(ctx) {
     if (arr.length === 0) {
       const empty = document.createElement("p");
       empty.className = "micro-note";
-      empty.textContent = "该卡片未公开或暂无最近刷卡流水记录";
+      empty.textContent = "该卡片未公开或暂无最近脱机刷卡流水记录";
       logsEl.append(empty);
       return;
     }
@@ -364,7 +423,6 @@ export function createProToolsController(ctx) {
       box.hidden = true;
       return;
     }
-    // Always default to masked on each new scan!
     transitViews.rt.data = res;
     transitViews.rt.revealed = false;
     box.hidden = false;
@@ -372,7 +430,7 @@ export function createProToolsController(ctx) {
     renderTransitLogsInto("rt-logs", res.logs);
   }
 
-  function renderSheetTransitResult(res) {
+  function renderAdvTransitResult(res) {
     const panel = el("transit-result");
     if (!panel) return;
     transitViews.transit.data = res;
@@ -382,12 +440,250 @@ export function createProToolsController(ctx) {
     renderTransitLogsInto("transit-logs", res.logs);
   }
 
+  function clearVolatileTransit() {
+    transitViews.transit.data = null;
+    transitViews.transit.revealed = false;
+  }
+
   el("transit-read-btn")?.addEventListener("click", () => {
-    armProTool("transit_read", {}, "transit-status", "请将交通卡或芯片银行卡贴近手机背面（保持 1 秒）…");
+    armProTool("transit_read", {}, "transit-status", "请将银行卡或交通卡贴近手机背面（保持 1 秒）…");
   });
 
   // -------------------------------------------------------------------------
-  // 2. NTAG21x Reversible Password Protection
+  // 2. NEW SCENARIO TEMPLATES (App Launch, Car Nav, Bluetooth OOB, Move-Car, Smart Home)
+  // -------------------------------------------------------------------------
+
+  // 2A. App Launcher & Alipay/WeChat Quick Actions
+  el("tpl-app-presets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-app-preset]");
+    if (!btn) return;
+    const key = btn.dataset.appPreset;
+    const p = APP_LAUNCH_PRESETS[key];
+    if (!p) return;
+    appPresetKey = key;
+    for (const b of el("tpl-app-presets").querySelectorAll("button[data-app-preset]")) {
+      b.classList.toggle("is-active", b.dataset.appPreset === key);
+    }
+    if (el("tpl-app-name")) el("tpl-app-name").value = p.name;
+    if (el("tpl-app-uri")) el("tpl-app-uri").value = p.uri;
+    if (el("tpl-app-pkg")) el("tpl-app-pkg").value = p.pkg;
+    emitHaptic?.(false);
+  });
+
+  function buildAppLaunchCard() {
+    const name = (el("tpl-app-name")?.value || "").trim() || "App 快捷启动";
+    const uri = (el("tpl-app-uri")?.value || "").trim();
+    const pkg = (el("tpl-app-pkg")?.value || "").trim();
+    if (!uri && !pkg) {
+      showToast("请至少填写直达深链或 Android 应用包名", true);
+      return null;
+    }
+    const recs = uri ? [{ type: "url", value1: uri }] : [];
+    const b64 = bridge?.encodeMultiNdef?.(JSON.stringify(recs), pkg) || "";
+    if (!b64) {
+      showToast("编码失败，请检查深链或包名格式（包名需含小数点）", true);
+      return null;
+    }
+    const presetTheme = APP_LAUNCH_PRESETS[appPresetKey]?.theme || "alipay";
+    return makeCardShell({
+      name,
+      kind: uri ? "url" : "raw",
+      summary: uri ? (pkg ? `${uri} · AAR:${pkg}` : uri) : `启动应用 · ${pkg}`,
+      payloadText: uri || pkg,
+      ndefBase64: b64,
+      theme: presetTheme,
+    });
+  }
+  el("tpl-app-save")?.addEventListener("click", () => saveGeneratedCard(buildAppLaunchCard(), false));
+  el("tpl-app-write")?.addEventListener("click", () => saveGeneratedCard(buildAppLaunchCard(), true));
+
+  // 2B. In-Car Navigation (Amap / Baidu / Geo)
+  el("tpl-nav-app-seg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-nav-app]");
+    if (!btn) return;
+    navAppKey = btn.dataset.navApp;
+    for (const b of el("tpl-nav-app-seg").querySelectorAll("button[data-nav-app]")) {
+      const on = b.dataset.navApp === navAppKey;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+    emitHaptic?.(false);
+  });
+
+  function buildCarNavCard() {
+    const dest = (el("tpl-nav-dest")?.value || "").trim();
+    const coordsRaw = (el("tpl-nav-coords")?.value || "").trim().replace(/，/g, ",");
+    const parts = coordsRaw ? coordsRaw.split(",").map((s) => s.trim()) : [];
+    const hasCoords = parts.length === 2 && !Number.isNaN(Number(parts[0])) && !Number.isNaN(Number(parts[1]));
+    if (!dest && !hasCoords) {
+      showToast("请输入目的地名称或经纬度坐标", true);
+      return null;
+    }
+    let uri = "";
+    let aar = "";
+    if (navAppKey === "amap") {
+      aar = "com.autonavi.minimap";
+      if (hasCoords) {
+        uri = `androidamap://navi?sourceApplication=NFCVault&poiname=${encodeURIComponent(dest || "目的地")}&lat=${parts[0]}&lon=${parts[1]}&dev=0&style=2`;
+      } else {
+        uri = `androidamap://keywordNavi?sourceApplication=NFCVault&keyword=${encodeURIComponent(dest)}&style=2`;
+      }
+    } else if (navAppKey === "baidu") {
+      aar = "com.baidu.BaiduMap";
+      if (hasCoords) {
+        uri = `baidumap://map/navi?location=${parts[0]},${parts[1]}&query=${encodeURIComponent(dest || "目的地")}&coord_type=gcj02&src=NFCVault`;
+      } else {
+        uri = `baidumap://map/navi?query=${encodeURIComponent(dest)}&src=NFCVault`;
+      }
+    } else {
+      uri = hasCoords
+        ? `geo:${parts[0]},${parts[1]}${dest ? `?q=${parts[0]},${parts[1]}(${encodeURIComponent(dest)})` : ""}`
+        : `geo:0,0?q=${encodeURIComponent(dest)}`;
+    }
+    const b64 = aar
+      ? (bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "url", value1: uri }]), aar) || "")
+      : (bridge?.encodeNdef?.("url", uri, "") || "");
+    if (!b64) {
+      showToast("导航卡片编码失败", true);
+      return null;
+    }
+    const name = (el("tpl-nav-name")?.value || "").trim() || `导航 · ${dest || coordsRaw}`;
+    return makeCardShell({
+      name,
+      kind: "url",
+      summary: `${navAppKey === "amap" ? "高德导航" : navAppKey === "baidu" ? "百度导航" : "地图定位"} · ${dest || coordsRaw}`,
+      payloadText: uri,
+      ndefBase64: b64,
+      theme: "glacier",
+    });
+  }
+  el("tpl-nav-save")?.addEventListener("click", () => saveGeneratedCard(buildCarNavCard(), false));
+  el("tpl-nav-write")?.addEventListener("click", () => saveGeneratedCard(buildCarNavCard(), true));
+
+  // 2C. Bluetooth OOB One-Tap Pairing
+  function buildBtOobCard() {
+    const mac = (el("tpl-bt-mac")?.value || "").trim();
+    const clean = mac.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+    if (clean.length !== 12) {
+      showToast("请输入 12 位十六进制蓝牙 MAC 地址（如 AA:BB:CC:DD:EE:FF）", true);
+      return null;
+    }
+    const devName = (el("tpl-bt-devname")?.value || "").trim();
+    const b64 = bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "bluetooth", value1: clean, value2: devName }]), "") || "";
+    if (!b64) {
+      showToast("蓝牙 OOB 编码失败", true);
+      return null;
+    }
+    const formattedMac = clean.replace(/(..)(?=.)/g, "$1:");
+    const name = (el("tpl-bt-name")?.value || "").trim() || (devName ? `蓝牙 · ${devName}` : `蓝牙 ${formattedMac.slice(-5)}`);
+    return makeCardShell({
+      name,
+      kind: "raw",
+      summary: `蓝牙配对 · ${devName ? `${devName} (${formattedMac})` : formattedMac}`,
+      payloadText: formattedMac,
+      ndefBase64: b64,
+      theme: "indigo",
+    });
+  }
+  el("tpl-bt-save")?.addEventListener("click", () => saveGeneratedCard(buildBtOobCard(), false));
+  el("tpl-bt-write")?.addEventListener("click", () => saveGeneratedCard(buildBtOobCard(), true));
+
+  // 2D. Move-Car / Emergency Contact Sticker
+  el("tpl-move-seg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-move-mode]");
+    if (!btn) return;
+    moveModeKey = btn.dataset.moveMode;
+    for (const b of el("tpl-move-seg").querySelectorAll("button[data-move-mode]")) {
+      const on = b.dataset.moveMode === moveModeKey;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+    if (el("tpl-move-sms-wrap")) el("tpl-move-sms-wrap").hidden = moveModeKey !== "sms";
+    emitHaptic?.(false);
+  });
+
+  function buildMoveCarCard() {
+    const phone = (el("tpl-move-phone")?.value || "").trim();
+    if (!phone) {
+      showToast("请输入联系电话", true);
+      return null;
+    }
+    const body = (el("tpl-move-body")?.value || "").trim();
+    const uri = moveModeKey === "sms"
+      ? `sms:${phone}${body ? `?body=${encodeURIComponent(body)}` : ""}`
+      : `tel:${phone}`;
+    const b64 = bridge?.encodeNdef?.("url", uri, "") || "";
+    if (!b64) {
+      showToast("挪车贴编码失败", true);
+      return null;
+    }
+    const name = (el("tpl-move-name")?.value || "").trim() || (moveModeKey === "sms" ? "碰一碰发挪车短信" : "碰一碰挪车拨号");
+    return makeCardShell({
+      name,
+      kind: "url",
+      summary: moveModeKey === "sms" ? `挪车短信 · ${phone}` : `挪车拨号 · ${phone}`,
+      payloadText: uri,
+      ndefBase64: b64,
+      theme: "amber",
+    });
+  }
+  el("tpl-move-save")?.addEventListener("click", () => saveGeneratedCard(buildMoveCarCard(), false));
+  el("tpl-move-write")?.addEventListener("click", () => saveGeneratedCard(buildMoveCarCard(), true));
+
+  // 2E. Smart Home / Webhook / iOS Shortcuts
+  el("tpl-home-seg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-home-mode]");
+    if (!btn) return;
+    homeModeKey = btn.dataset.homeMode;
+    for (const b of el("tpl-home-seg").querySelectorAll("button[data-home-mode]")) {
+      const on = b.dataset.homeMode === homeModeKey;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+    if (el("tpl-home-sc-wrap")) el("tpl-home-sc-wrap").hidden = homeModeKey !== "shortcut";
+    if (el("tpl-home-wh-wrap")) el("tpl-home-wh-wrap").hidden = homeModeKey === "shortcut";
+    emitHaptic?.(false);
+  });
+
+  function buildSmartHomeCard() {
+    let uri = "";
+    let defaultName = "";
+    if (homeModeKey === "shortcut") {
+      const sc = (el("tpl-home-sc-name")?.value || "").trim();
+      if (!sc) {
+        showToast("请输入快捷指令名称", true);
+        return null;
+      }
+      uri = `shortcuts://run-shortcut?name=${encodeURIComponent(sc)}`;
+      defaultName = `指令 · ${sc}`;
+    } else {
+      uri = (el("tpl-home-wh-url")?.value || "").trim();
+      if (!uri) {
+        showToast("请输入 Webhook 或自动化链接", true);
+        return null;
+      }
+      defaultName = "智能家居场景";
+    }
+    const b64 = bridge?.encodeNdef?.("url", uri, "") || "";
+    if (!b64) {
+      showToast("智能家居卡片编码失败", true);
+      return null;
+    }
+    const name = (el("tpl-home-name")?.value || "").trim() || defaultName;
+    return makeCardShell({
+      name,
+      kind: "url",
+      summary: uri,
+      payloadText: uri,
+      ndefBase64: b64,
+      theme: "teal",
+    });
+  }
+  el("tpl-home-save")?.addEventListener("click", () => saveGeneratedCard(buildSmartHomeCard(), false));
+  el("tpl-home-write")?.addEventListener("click", () => saveGeneratedCard(buildSmartHomeCard(), true));
+
+  // -------------------------------------------------------------------------
+  // 3. NTAG21x Reversible Password Protection
   // -------------------------------------------------------------------------
   el("ntag-pwd-set-btn")?.addEventListener("click", () => {
     const newPassword = (el("ntag-pwd-new")?.value || "").trim();
@@ -421,7 +717,7 @@ export function createProToolsController(ctx) {
   });
 
   // -------------------------------------------------------------------------
-  // 3. NTAG Low-Level Memory Page Editor (Inside Geek Lab -> 底层调试)
+  // 4. NTAG Low-Level Memory Page Editor
   // -------------------------------------------------------------------------
   el("ntag-dump-btn")?.addEventListener("click", () => {
     const password = (el("ntag-page-pwd")?.value || "").trim();
@@ -474,7 +770,7 @@ export function createProToolsController(ctx) {
   }
 
   // -------------------------------------------------------------------------
-  // 4. MIFARE Classic (M1) Sector Read/Write, .mfd Dump & CUID Block-0 Write
+  // 5. MIFARE Classic (M1) Sector Read/Write, .mfd Dump & CUID Block-0 Write
   // -------------------------------------------------------------------------
   el("m1-read-btn")?.addEventListener("click", () => {
     const keys = el("m1-extra-keys")?.value || "";
@@ -546,7 +842,7 @@ export function createProToolsController(ctx) {
   }
 
   // -------------------------------------------------------------------------
-  // 5. Raw APDU / NfcA Debug Terminal (Inside Geek Lab -> 底层调试)
+  // 6. Raw APDU / NfcA Debug Terminal
   // -------------------------------------------------------------------------
   const APDU_PRESETS = {
     tunion: {
@@ -601,7 +897,7 @@ export function createProToolsController(ctx) {
   }
 
   // -------------------------------------------------------------------------
-  // 6. Multi-Record Composite NDEF + AAR + Bluetooth OOB Composer
+  // 7. Multi-Record Composite NDEF + AAR Composer
   // -------------------------------------------------------------------------
   function renderMultiRecords() {
     const box = el("multi-rec-list");
@@ -698,60 +994,23 @@ export function createProToolsController(ctx) {
     const name = (el("multi-card-name")?.value || "").trim() || `复合卡 (${valid.length}条${aar ? "+AAR" : ""})`;
     const summaryParts = valid.map((r) => `${r.type.toUpperCase()}:${r.value1.trim().slice(0, 24)}`);
     if (aar) summaryParts.push(`AAR:${aar}`);
-    return {
-      id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    const c = makeCardShell({
       name,
       kind: valid.length === 1 && !aar && valid[0].type === "url" ? "url" : "raw",
       summary: summaryParts.join(" · "),
       payloadText: valid[0]?.value1?.trim() || aar,
-      wifiPass: valid.find((r) => r.type === "wifi")?.value2 || "",
       ndefBase64: b64,
-      uid: "",
-      sak: "",
-      atqa: "",
-      ats: "",
       theme: "indigo",
-      pattern: rootEl.dataset.defaultCardPattern || "chevron",
-      bgImage: "",
-      bgStyle: null,
-      hideInfo: false,
-      useCount: 0,
-      lastUsedAt: 0,
-      pinned: false,
-      createdAt: Date.now(),
-    };
+    });
+    c.wifiPass = valid.find((r) => r.type === "wifi")?.value2 || "";
+    return c;
   }
 
-  el("multi-save-btn")?.addEventListener("click", () => {
-    const card = buildCompositeCardObject();
-    if (!card) return;
-    const ok = commitCards((draft) => {
-      draft.unshift(card);
-      return draft;
-    });
-    if (!ok) return;
-    renderWallet();
-    renderWriteSources();
-    closeToolSheet();
-    showToast(`已将复合卡「${card.name}」存入卡包`, false);
-  });
-
-  el("multi-write-btn")?.addEventListener("click", () => {
-    const card = buildCompositeCardObject();
-    if (!card) return;
-    const ok = commitCards((draft) => {
-      draft.unshift(card);
-      return draft;
-    });
-    if (!ok) return;
-    renderWallet();
-    closeToolSheet();
-    selectWriteWithCard(card.id);
-    showToast(`已创建复合卡「${card.name}」，贴近贴纸即可写入`, false);
-  });
+  el("multi-save-btn")?.addEventListener("click", () => saveGeneratedCard(buildCompositeCardObject(), false));
+  el("multi-write-btn")?.addEventListener("click", () => saveGeneratedCard(buildCompositeCardObject(), true));
 
   // -------------------------------------------------------------------------
-  // 7. Old Card UID Mini-Automation
+  // 8. Old Card UID Mini-Automation
   // -------------------------------------------------------------------------
   function renderUidAutoRules() {
     const list = el("uid-auto-list");
@@ -863,7 +1122,7 @@ export function createProToolsController(ctx) {
   }
 
   // -------------------------------------------------------------------------
-  // 8. Physical Sticker Asset Tracking & One-Tap Sync
+  // 9. Physical Sticker Asset Tracking & One-Tap Sync
   // -------------------------------------------------------------------------
   function recordStickerWrite(tagUid, card) {
     const uid = normalizeUid(tagUid);
@@ -928,6 +1187,7 @@ export function createProToolsController(ctx) {
         syncBtn.textContent = "一键同步";
         syncBtn.addEventListener("click", () => {
           closeToolSheet();
+          openDetail?.(null);
           selectWriteWithCard(card.id);
           showToast(`已选中「${card.name}」，贴近 UID ${rec.tagUid} 即可覆盖同步`, false);
         });
@@ -950,7 +1210,7 @@ export function createProToolsController(ctx) {
   }
 
   // -------------------------------------------------------------------------
-  // 9. HCE Live APDU Sniffer, Custom APDU Responder Rules & Custom AIDs
+  // 10. HCE Live APDU Sniffer, Custom APDU Rules & Custom AIDs
   // -------------------------------------------------------------------------
   function renderApduLogs() {
     const box = el("hce-sniffer-log");
@@ -1069,7 +1329,7 @@ export function createProToolsController(ctx) {
   });
 
   // -------------------------------------------------------------------------
-  // 10. Root Full RF Parameters (UID + ATQA + SAK + ATS) & Presets
+  // 11. Root Full RF Parameters (UID + ATQA + SAK + ATS) & Presets
   // -------------------------------------------------------------------------
   const RF_PRESETS = {
     m1_1k:   { label: "MIFARE Classic 1K", atqa: "0004", sak: "08", ats: "" },
@@ -1135,11 +1395,11 @@ export function createProToolsController(ctx) {
       const ok = Boolean(res?.ok);
       const msg = res?.message || (ok ? "操作成功" : "操作失败");
 
-      // Transit / Bank card query: NO bottom black toast on success; cleanly hide status text & show result card!
+      // Bank / Transit Card Query: ZERO bottom black toast on success; cleanly hide status text & show result card!
       if (tool === "transit_read") {
         if (ok) {
           setStatus("transit-status", "");
-          renderSheetTransitResult(res);
+          renderAdvTransitResult(res);
         } else {
           setStatus("transit-status", msg, "error");
         }
@@ -1203,8 +1463,9 @@ export function createProToolsController(ctx) {
     openToolSheet,
     closeToolSheet,
     isToolSheetOpen: () => toolSheetOpen,
-    switchGeekTab,
+    switchAdvTab,
     renderReadTransitCard,
+    clearVolatileTransit,
     recordStickerWrite,
     lookupStickerAsset,
     renderStickerAssets,

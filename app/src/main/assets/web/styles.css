@@ -3249,3 +3249,87 @@ html, body { overscroll-behavior: none; }
 .tool-pane[hidden] {
   display: none !important;
 }
+
+/* ==========================================================================
+   v3.0.0 Final — 2x4 Scene Templates Grid (Read Tab) & Clean Write More Link
+   ========================================================================== */
+.scene-tpl-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.scene-tpl-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.scene-tpl-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.scene-tile {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 9px;
+  row-gap: 1px;
+  align-items: center;
+  padding: 10px 11px;
+  border: 0;
+  border-radius: 15px;
+  background: var(--well);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, background-color 0.16s ease;
+}
+.scene-tile:active {
+  transform: scale(0.97);
+  background: color-mix(in srgb, var(--accent) 12%, var(--well));
+}
+.scene-ico {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+}
+.scene-ico svg {
+  width: 17px;
+  height: 17px;
+}
+.scene-tile strong {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: 0.84375rem;
+  font-weight: 640;
+  color: var(--text);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scene-tile small {
+  grid-column: 2;
+  grid-row: 2;
+  font-size: 0.6875rem;
+  color: var(--muted);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-icon-danger {
+  background: color-mix(in srgb, var(--danger, #d93b3b) 14%, transparent);
+  color: var(--danger, #d93b3b);
+}
+.write-more-link {
+  margin-top: 10px !important;
+}
