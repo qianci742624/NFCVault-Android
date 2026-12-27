@@ -100,6 +100,12 @@
             android:theme="@style/Theme.NFCVault" />
 
         <activity
+            android:name=".MrzScanActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.NFCVault" />
+
+        <activity
             android:name=".WidgetTriggerActivity"
             android:exported="false"
             android:excludeFromRecents="true"

@@ -209,9 +209,27 @@
               <button id="scan-direct-write" type="button" class="btn-soft compact-action preview-write-btn" hidden>直接写入到其他实体贴纸 →</button>
             </div>
 
-            <div class="read-quick-strip">
-              <button type="button" class="vault-link read-strip-link" id="read-history"><span>读取历史</span><span id="history-count"></span></button>
-              <button type="button" class="mini-action" id="read-open-transit">查银行/交通卡</button>
+            <div class="read-history-section is-collapsed" id="read-history-section" aria-label="读取历史">
+              <div class="scene-tpl-head">
+                <div class="read-history-title">
+                  <span class="create-tpl-label">读取历史</span>
+                  <span id="history-count" class="history-count-pill">0 条</span>
+                </div>
+                <button id="read-history-toggle" type="button" class="scene-tpl-toggle" aria-expanded="false">展开 ▾</button>
+              </div>
+              <div id="read-history-collapse" class="scene-tpl-collapse is-collapsed" aria-hidden="true">
+                <div class="read-history-inner">
+                  <div class="history-inline-bar">
+                    <span class="micro-note">仅记录摘要，本会话记录可点选回填</span>
+                    <div class="history-inline-actions">
+                      <button type="button" id="history-pause-btn" class="mini-action">暂停记录</button>
+                      <button type="button" id="history-clear-btn" class="mini-action" hidden>清空</button>
+                    </div>
+                  </div>
+                  <div id="read-history-list" class="fact-list"></div>
+                  <p id="read-history-empty" class="micro-note">还没有读取记录</p>
+                </div>
+              </div>
             </div>
 
             <div class="divider-line"></div>
@@ -971,6 +989,43 @@
             </div>
           </div>
         </div>
+
+        <p class="group-caption">电子证件离线读取（护照 / 身份证 / 社保卡）</p>
+        <div class="settings-card lab-card" id="identity-card-section">
+          <div class="lab-head">
+            <div>
+              <strong>电子证件芯片读取</strong>
+              <p class="micro-note">护照/港澳台通行证支持扫 MRZ 或手输离线 BAC 解密；二代身份证测芯片及物理号；三代社保卡直读</p>
+            </div>
+            <button type="button" class="mini-action accent-action" id="id-read-btn">贴卡读取</button>
+          </div>
+          <div class="id-mrz-bar">
+            <button type="button" class="btn-soft compact-action" id="id-scan-mrz-btn">扫 MRZ 自动填入</button>
+            <button type="button" class="btn-ghost compact-action" id="id-clear-mrz-btn">清空</button>
+          </div>
+          <div class="id-mrz-grid">
+            <label class="field"><span>证件号</span><input id="id-doc-no" type="text" maxlength="16" placeholder="如 E12345678" spellcheck="false" autocomplete="off" autocapitalize="characters"></label>
+            <label class="field"><span>出生日期</span><input id="id-dob" type="text" inputmode="numeric" maxlength="6" placeholder="YYMMDD" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>有效期至</span><input id="id-exp" type="text" inputmode="numeric" maxlength="6" placeholder="YYMMDD" spellcheck="false" autocomplete="off"></label>
+          </div>
+          <p class="micro-note">读取二代身份证或三代社保卡时以上三项留空直接贴卡即可。</p>
+          <p class="micro-note lab-status" id="id-status" hidden></p>
+          <div id="id-result" class="transit-card-box" hidden>
+            <div class="transit-head-row">
+              <div>
+                <strong id="id-res-title" class="transit-title">—</strong>
+                <p id="id-res-sub" class="micro-note"></p>
+              </div>
+              <button id="id-eye-btn" type="button" class="eye-toggle-btn" aria-label="显示敏感证件明文" aria-pressed="false" title="显示/隐藏敏感明文">
+                <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
+                <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+              </button>
+            </div>
+            <img id="id-res-photo" class="id-res-photo" alt="证件照片" hidden>
+            <div id="id-res-fields" class="fact-list"></div>
+            <p id="id-res-note" class="micro-note"></p>
+          </div>
+        </div>
       </div>
 
       <!-- Adv Pane 2: 贴纸工坊 (Clean 2x2 Bento Grid -> opens #tool-sheet) -->
@@ -1255,11 +1310,13 @@
     </section>
   </aside>
 
-  <dialog id="vault-panel" aria-labelledby="vault-title">
+  <dialog id="vault-panel" class="modal-sheet-dialog" aria-labelledby="vault-title">
+    <div class="sheet-handle modal-sheet-handle" aria-hidden="true"></div>
     <header><h3 id="vault-title"></h3><button type="button" id="vault-close" aria-label="关闭">×</button></header>
     <div id="vault-body"></div>
   </dialog>
-  <dialog id="compose" aria-labelledby="compose-title">
+  <dialog id="compose" class="modal-sheet-dialog" aria-labelledby="compose-title">
+    <div class="sheet-handle modal-sheet-handle" aria-hidden="true"></div>
     <form id="compose-form" autocomplete="off">
       <h3 id="compose-title">新建写入内容</h3>
       <div class="look-segments" id="compose-kinds">
@@ -1276,7 +1333,8 @@
       <div class="compose-actions"><button type="button" class="btn-soft" id="compose-cancel">取消</button><button type="submit" class="btn-primary">选用内容</button></div>
     </form>
   </dialog>
-  <dialog id="confirm-task" aria-labelledby="task-title">
+  <dialog id="confirm-task" class="modal-sheet-dialog" aria-labelledby="task-title">
+    <div class="sheet-handle modal-sheet-handle" aria-hidden="true"></div>
     <h3 id="task-title"></h3><p id="task-copy"></p>
     <div><button type="button" id="task-cancel" class="btn-soft">取消</button><button type="button" id="task-ok" class="btn-soft">确认</button></div>
   </dialog>
@@ -1317,6 +1375,7 @@
   <!-- First-Launch Mandatory / Reviewable Disclaimer Modal -->
   <div id="disclaimer-backdrop" class="modal-backdrop" aria-hidden="true"></div>
   <section id="disclaimer-modal" class="disclaimer-modal" role="dialog" aria-modal="true" aria-labelledby="disclaimer-title" aria-hidden="true">
+    <div class="sheet-handle modal-sheet-handle" aria-hidden="true"></div>
     <div class="disclaimer-head">
       <div class="disclaimer-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

@@ -4,3 +4,5 @@
 -keep class com.nfcvault.app.NdefHceService { *; }
 -keep class com.nfcvault.app.HceKeepAliveService { *; }
 -keep class com.nfcvault.app.NfcQuickTileService { *; }
+-keep class com.nfcvault.app.WalletWidgetProvider { *; }
+-keep class com.nfcvault.app.WidgetTriggerActivity { *; }

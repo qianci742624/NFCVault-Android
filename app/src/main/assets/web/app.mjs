@@ -412,11 +412,24 @@ el("task-ok").onclick = () => {
   run?.();
 };
 let settingsHomeScroll = 0;
-function openDetail(button) {
+let detailReturnTab = null;
+let detailReturnWasDrawer = false;
+
+function openDetail(button, opts = {}) {
   const nextDetail = button?.dataset.detail ?? null;
   if (detail === null && nextDetail !== null) {
     settingsHomeScroll = landscapeMedia.matches ? el("settings-sheet").scrollTop : window.scrollY;
   }
+  const returningToTab = nextDetail === null && !opts.skipReturn && detailReturnTab;
+  const returningFromDrawer = nextDetail === null && !opts.skipReturn && detailReturnWasDrawer;
+  if (nextDetail === null) {
+    detailReturnTab = null;
+    detailReturnWasDrawer = false;
+  } else if (!opts.preserveReturn) {
+    detailReturnTab = null;
+    detailReturnWasDrawer = false;
+  }
+
   detail = nextDetail;
   rootEl.classList.toggle("in-detail", detail !== null);
   el("settings-home").hidden = detail !== null;
@@ -433,9 +446,18 @@ function openDetail(button) {
     proToolsCtrl?.clearTransitQueryUi?.();
   }
   if (detail === "3") {
+    if (!opts.keepAdvTab) {
+      proToolsCtrl?.switchAdvTab?.("query");
+    }
     proToolsCtrl?.refreshHceDebugUi?.();
   }
   if (detail === "3" && !rootProbedOnce) triggerRootProbe(false);
+
+  if (returningFromDrawer && landscapeMedia.matches) {
+    setSettingsSheetOpen(false);
+  } else if (returningToTab && !landscapeMedia.matches) {
+    selectTab(returningToTab, false);
+  }
   syncBackInterceptor();
 }
 el("detail-back").onclick = () => openDetail(null);
@@ -998,7 +1020,7 @@ function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
 function selectTab(name, armHardware = true, forceArmWrite = false) {
   if (!names.includes(name)) return;
   const old = currentTab;
-  if (old === "settings" && detail !== null) openDetail(null);
+  if (old === "settings" && detail !== null) openDetail(null, { skipReturn: true });
   const finish = motion.begin(old, name, tabPanels, landscapeMedia.matches);
   currentTab = name;
   rootEl.dataset.page = name;
@@ -3823,7 +3845,7 @@ function setSettingsSheetOpen(open) {
   el("settings-sheet").classList.toggle("is-open", settingsSheetOpen);
   el("settings-sheet").setAttribute("aria-hidden", String(!settingsSheetOpen));
   el("settings-pill").setAttribute("aria-expanded", String(settingsSheetOpen));
-  if (!open && detail !== null) openDetail(null);
+  if (!open && detail !== null) openDetail(null, { skipReturn: true });
   syncBackInterceptor();
 }
 
@@ -4320,7 +4342,9 @@ function saveCandidate(card) {
 
 const historyStore = createHistoryStore();
 function paintCount() {
-  el("history-count").textContent = (historyStore.enabled ? historyStore.entries.length + " 条" : "已暂停") + "  ›";
+  const pill = el("history-count");
+  if (pill) pill.textContent = historyStore.enabled ? (historyStore.entries.length + " 条") : "已暂停";
+  renderInlineHistory();
 }
 function findExistingCardForScan(info) {
   const norm = (v) => (v || "").replace(/[: -]/g, "").toUpperCase();
@@ -4489,36 +4513,32 @@ function recordRead(info) {
   historyStore.record(info);
   paintCount();
 }
-function showHistory() {
-  sheet("读取历史");
-  const toggleBtn = action(historyStore.enabled ? "暂停记录" : "继续记录", () => {
-    historyStore.setEnabled(!historyStore.enabled);
-    paintCount();
-    showHistory();
-  });
-  const clearBtn = action("清空历史", () => {
-    sheet("清空读取历史？");
-    vaultBody.append(
-      node("p", "不会删除卡包中的卡片。", "micro-note"),
-      action("取消", showHistory),
-      action("确认清空", () => {
-        historyStore.clear();
-        paintCount();
-        showHistory();
-      }, "btn-danger")
-    );
-  }, "vault-text");
+let readHistoryExpanded = false;
 
-  const bar = node("div", undefined, "history-actions");
-  bar.append(toggleBtn);
-  if (historyStore.entries.length) bar.append(clearBtn);
+function applyReadHistoryExpanded(expanded) {
+  readHistoryExpanded = Boolean(expanded);
+  const sec = el("read-history-section");
+  const wrap = el("read-history-collapse");
+  const btn = el("read-history-toggle");
+  sec?.classList.toggle("is-collapsed", !readHistoryExpanded);
+  wrap?.classList.toggle("is-collapsed", !readHistoryExpanded);
+  wrap?.setAttribute("aria-hidden", String(!readHistoryExpanded));
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(readHistoryExpanded));
+    btn.textContent = readHistoryExpanded ? "隐藏 ▴" : "展开 ▾";
+  }
+}
 
-  vaultBody.append(
-    node("p", "本机仅持久化卡号尾号、时间与类型摘要；完整数据仅在当前会话内存中支持回填。", "micro-note"),
-    bar
-  );
-  if (!historyStore.entries.length) return vaultBody.append(node("p", "还没有读取记录", "micro-note"));
-  const list = node("div", undefined, "fact-list");
+function renderInlineHistory() {
+  const list = el("read-history-list");
+  const empty = el("read-history-empty");
+  const pauseBtn = el("history-pause-btn");
+  const clearBtn = el("history-clear-btn");
+  if (pauseBtn) pauseBtn.textContent = historyStore.enabled ? "暂停记录" : "继续记录";
+  if (clearBtn) clearBtn.hidden = historyStore.entries.length === 0;
+  if (!list) return;
+  list.replaceChildren();
+  if (empty) empty.hidden = historyStore.entries.length > 0;
   for (const item of historyStore.entries) {
     const snap = historyStore.getSessionSnapshot(item.id);
     const canRefill = Boolean(snap && (snap.uid || snap.hasNdef));
@@ -4533,16 +4553,30 @@ function showHistory() {
     if (canRefill) {
       entry.append(node("span", "回填 ›", "log-entry-act"));
       entry.onclick = () => {
-        closePanel();
         applyScannedInfoToForm(snap, true);
         showToast("已从当前会话历史回填到表单");
       };
     }
     list.append(entry);
   }
-  vaultBody.append(list);
 }
-el("read-history").onclick = showHistory;
+
+el("read-history-toggle")?.addEventListener("click", () => {
+  emitHaptic(false);
+  applyReadHistoryExpanded(!readHistoryExpanded);
+});
+el("history-pause-btn")?.addEventListener("click", () => {
+  historyStore.setEnabled(!historyStore.enabled);
+  paintCount();
+});
+el("history-clear-btn")?.addEventListener("click", () => {
+  confirmTask("清空读取历史", "不会删除卡包中的卡片。", "清空", () => {
+    historyStore.clear();
+    paintCount();
+    showToast("已清空读取历史", false);
+  }, true);
+});
+applyReadHistoryExpanded(false);
 paintCount();
 
 function waitArchive(message) {
@@ -4940,10 +4974,15 @@ window.onQrCardScanned = (raw) => importShareCode(raw);
 // ---------------------------------------------------------------------------
 function openAdvSection(subTab = "query") {
   proToolsCtrl?.closeToolSheet?.();
+  const originTab = currentTab;
+  const cameFromOtherTab = !landscapeMedia.matches && originTab !== "settings";
+  const cameFromLandscapeOutside = landscapeMedia.matches && !settingsSheetOpen;
   if (landscapeMedia.matches) setSettingsSheetOpen(true);
   else selectTab("settings", false);
+  detailReturnTab = cameFromOtherTab ? originTab : null;
+  detailReturnWasDrawer = cameFromLandscapeOutside;
   const btn = document.querySelector('[data-detail="3"]');
-  openDetail(btn);
+  openDetail(btn, { keepAdvTab: true, preserveReturn: true });
   proToolsCtrl?.switchAdvTab?.(subTab);
 }
 
@@ -5328,6 +5367,18 @@ requestAnimationFrame(() =>
     }
     requestAnimationFrame(() => {
       rootEl.classList.remove("is-booting");
+      setTimeout(() => {
+        if (detail !== null) return;
+        const themePage = el("detail-0");
+        if (!themePage || !themePage.hidden) return;
+        themePage.classList.add("is-prewarming");
+        themePage.hidden = false;
+        void themePage.offsetHeight;
+        requestAnimationFrame(() => {
+          themePage.classList.remove("is-prewarming");
+          if (detail !== "0") themePage.hidden = true;
+        });
+      }, 480);
     });
   })
 );

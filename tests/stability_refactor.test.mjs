@@ -309,7 +309,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 312 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 313 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -532,7 +532,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.0.0, versionCode 307
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 312"), true);
+  assert.equal(gradle.includes("versionCode = 313"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -669,9 +669,37 @@ test("25. v3.1.0 (312) UI polish: scene collapse toggle (展开/隐藏), clean s
   assert.equal(css.includes("#indicator { height:100%; width:25%; border-radius:40px; background:var(--well); }"), true);
 
   const acss = fs.readFileSync(path.resolve("app/src/main/assets/web/appearance.css"), "utf8");
-  assert.equal(acss.includes("content-visibility:auto"), true);
+  assert.equal(acss.includes("content-visibility:auto"), false); // 313 removed
   assert.equal(acss.includes("filter:drop-shadow"), false);
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
   assert.equal(proSrc.includes('expanded ? "隐藏 ▴" : "展开 ▾"'), true);
+});
+
+
+test("26. v3.1.0 (313): launchVeil cold-start fix, theme pre-warm, inline read history, cross-tab return, unified bottom-sheet modals & offline identity reader", () => {
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes("addOnPreDrawListener"), false, "Blocking OnPreDrawListener must be removed");
+  assert.equal(mainKt.includes("dismissLaunchVeil()"), true);
+  assert.equal(mainKt.includes("launchMrzScanner()"), true);
+
+  assert.equal(fs.existsSync(path.resolve("app/src/main/java/com/nfcvault/app/IdentityCardReader.kt")), true);
+  assert.equal(fs.existsSync(path.resolve("app/src/main/java/com/nfcvault/app/MrzScanActivity.kt")), true);
+
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('id="read-open-transit"'), false, "Redundant read-open-transit button must be removed");
+  assert.equal(html.includes('id="read-history-toggle"'), true);
+  assert.equal(html.includes('id="read-history-collapse"'), true);
+  assert.equal(html.includes('id="id-read-btn"'), true);
+  assert.equal(html.includes('id="id-scan-mrz-btn"'), true);
+  assert.equal(html.includes('class="modal-sheet-dialog"'), true);
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("let detailReturnTab = null;"), true);
+  assert.equal(appSrc.includes('proToolsCtrl?.switchAdvTab?.("query")'), true);
+  assert.equal(appSrc.includes('themePage.classList.add("is-prewarming")'), true);
+
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes("dialog.modal-sheet-dialog"), true);
+  assert.equal(css.includes("@keyframes modalSheetUp"), true);
 });

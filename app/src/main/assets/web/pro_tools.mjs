@@ -192,6 +192,7 @@ export function createProToolsController(ctx) {
       ["m1-cuid-btn", "m1_write_cuid", "写入 CUID 0块", "取消写入"],
       ["m1-write-dump-btn", "m1_write_dump", "回写整卡", "取消写入"],
       ["transit-read-btn", "transit_read", "贴卡查询", "取消查询"],
+      ["id-read-btn", "identity_read", "贴卡读取", "取消读取"],
       ["apdu-run-btn", "raw_apdu", "贴卡执行脚本", "取消执行"],
       ["checkup-run-btn", "tag_checkup", "贴卡体检", "取消体检"],
       ["uid-auto-listen-btn", "uid_auto", "开启 UID 自动化监听", "停止 UID 监听"],
@@ -455,7 +456,6 @@ export function createProToolsController(ctx) {
     if (toolKey) openToolSheet(toolKey);
   });
 
-  el("read-open-transit")?.addEventListener("click", () => { openAdvSection?.("query"); });
   el("write-more-tools")?.addEventListener("click", () => { openAdvSection?.("workshop"); });
 
   function switchAdvTab(target) {
@@ -625,6 +625,7 @@ export function createProToolsController(ctx) {
   }
 
   function clearTransitQueryUi() {
+    clearIdentityResultUi();
     transitViews.transit.data = null;
     transitViews.transit.revealed = false;
     transitViews.transit.logsExpanded = false;
@@ -1640,6 +1641,16 @@ export function createProToolsController(ctx) {
         return;
       }
 
+      if (tool === "identity_read") {
+        if (ok) {
+          setStatus("id-status", "");
+          renderIdentityResult(res);
+        } else {
+          setStatus("id-status", msg, "error");
+        }
+        return;
+      }
+
       if (tool === "ntag_set_pwd" || tool === "ntag_clear_pwd" || tool === "ntag_verify_pwd") {
         setStatus("ntag-pwd-status", msg, ok ? "ok" : "error");
       } else if (tool === "ntag_dump") {
@@ -1674,6 +1685,23 @@ export function createProToolsController(ctx) {
         renderM1Dict();
       }
       showToast(res.message || "密钥字典已更新", false);
+    },
+    onMrzScanned(res) {
+      if (!res) return;
+      if (!res.ok) {
+        if (res.error) showToast(res.error, true);
+        return;
+      }
+      if (el("id-doc-no")) el("id-doc-no").value = res.docNumber || "";
+      if (el("id-dob")) el("id-dob").value = res.birthDate || "";
+      if (el("id-exp")) el("id-exp").value = res.expiryDate || "";
+      showToast(`已识别 ${res.format || "MRZ"} 机读码，请将证件贴近背面`, false);
+      armProTool(
+        "identity_read",
+        { docNumber: res.docNumber || "", birthDate: res.birthDate || "", expiryDate: res.expiryDate || "" },
+        "id-status",
+        "已自动填入 MRZ 密钥，请将护照/通行证贴近手机背面 1–2 秒…"
+      );
     },
     onAutomationResult(res) {
       if (!res) return;
@@ -2150,6 +2178,114 @@ export function createProToolsController(ctx) {
   el("auto-save-btn")?.addEventListener("click", () => saveGeneratedCard(buildAutoTaskCard(), false, "auto-task"));
   el("auto-write-btn")?.addEventListener("click", () => saveGeneratedCard(buildAutoTaskCard(), true, "auto-task"));
   renderAutoSteps();
+
+
+  // =========================================================================
+  // v3.1.0 (313) Identity Card Offline Reader (ICAO 9303 BAC + CN ID + SSC)
+  // =========================================================================
+  let lastIdentityData = null;
+  let identityRevealed = false;
+
+  function clearIdentityResultUi() {
+    lastIdentityData = null;
+    identityRevealed = false;
+    if (el("id-result")) el("id-result").hidden = true;
+    if (el("id-res-photo")) {
+      el("id-res-photo").hidden = true;
+      el("id-res-photo").removeAttribute("src");
+    }
+    if (el("id-res-fields")) el("id-res-fields").replaceChildren();
+    setStatus("id-status", "");
+  }
+
+  function paintIdentityResult() {
+    const res = lastIdentityData;
+    const box = el("id-result");
+    if (!box || !res) return;
+    box.hidden = false;
+    if (el("id-res-title")) el("id-res-title").textContent = res.title || "电子证件";
+    if (el("id-res-sub")) el("id-res-sub").textContent = res.subtitle || "";
+    if (el("id-res-note")) el("id-res-note").textContent = res.note || "";
+
+    const eyeBtn = el("id-eye-btn");
+    if (eyeBtn) {
+      eyeBtn.setAttribute("aria-pressed", String(identityRevealed));
+      const offIco = eyeBtn.querySelector(".eye-icon-off");
+      const onIco = eyeBtn.querySelector(".eye-icon-on");
+      if (offIco) offIco.hidden = identityRevealed;
+      if (onIco) onIco.hidden = !identityRevealed;
+    }
+
+    const photoEl = el("id-res-photo");
+    if (photoEl) {
+      if (res.photoDataUrl && identityRevealed) {
+        photoEl.src = res.photoDataUrl;
+        photoEl.hidden = false;
+      } else {
+        photoEl.hidden = true;
+        photoEl.removeAttribute("src");
+      }
+    }
+
+    const list = el("id-res-fields");
+    if (list) {
+      list.replaceChildren();
+      const fields = Array.isArray(res.fields) ? res.fields : [];
+      for (const f of fields) {
+        const row = document.createElement("div");
+        row.className = "fact-row";
+        const k = document.createElement("span");
+        k.textContent = f.label || "";
+        const v = document.createElement("b");
+        v.textContent = identityRevealed ? (f.full || f.masked || "—") : (f.masked || "—");
+        row.append(k, v);
+        list.append(row);
+      }
+    }
+  }
+
+  function renderIdentityResult(res) {
+    lastIdentityData = res;
+    identityRevealed = false;
+    paintIdentityResult();
+  }
+
+  el("id-eye-btn")?.addEventListener("click", () => {
+    if (!lastIdentityData) return;
+    identityRevealed = !identityRevealed;
+    emitHaptic?.(false);
+    paintIdentityResult();
+  });
+
+  el("id-scan-mrz-btn")?.addEventListener("click", () => {
+    emitHaptic?.(false);
+    if (typeof bridge?.scanMrzCode === "function") {
+      bridge.scanMrzCode();
+    } else {
+      showToast("当前环境不支持相机扫描 MRZ，请手动输入三项", true);
+    }
+  });
+
+  el("id-clear-mrz-btn")?.addEventListener("click", () => {
+    for (const id of ["id-doc-no", "id-dob", "id-exp"]) {
+      if (el(id)) el(id).value = "";
+    }
+    clearIdentityResultUi();
+  });
+
+  el("id-read-btn")?.addEventListener("click", () => {
+    const docNumber = (el("id-doc-no")?.value || "").trim().toUpperCase();
+    const birthDate = (el("id-dob")?.value || "").trim();
+    const expiryDate = (el("id-exp")?.value || "").trim();
+    const hasPartial = Boolean(docNumber || birthDate || expiryDate);
+    if (hasPartial && (!docNumber || !/^\d{6}$/.test(birthDate) || !/^\d{6}$/.test(expiryDate))) {
+      return showToast("护照/通行证需填写完整证件号与 6 位 YYMMDD 生日和有效期（身份证/社保卡请留空）", true);
+    }
+    const prompt = docNumber
+      ? "请将电子护照/通行证紧贴手机背面 1–2 秒完成 BAC 解密…"
+      : "请将二代身份证或三代社保卡贴近手机背面…";
+    armProTool("identity_read", { docNumber, birthDate, expiryDate }, "id-status", prompt);
+  });
 
   return {
     stopProTools,
