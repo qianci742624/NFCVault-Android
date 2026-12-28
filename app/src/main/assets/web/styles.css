@@ -1782,7 +1782,7 @@ section.tab-panel.is-active {
   position: fixed;
   left: 50%;
   top: auto;
-  bottom: calc(var(--safe-bottom) + 84px);
+  bottom: calc(var(--safe-bottom) + 96px);
   z-index: 90;
   max-width: min(360px, calc(100vw - 32px));
   padding: 9px 16px;

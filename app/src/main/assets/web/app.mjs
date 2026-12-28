@@ -1757,8 +1757,6 @@ function settleTransition(timeout = false) {
       ? "Root 操作失败，详细日志见 NFC 工具"
       : `${shortLine}（日志见 NFC 工具）`;
     showToast(toastMsg, true);
-  } else {
-    showToast(rawMsg, false);
   }
 }
 
@@ -5038,8 +5036,6 @@ window.__vaultEvents = {
         if (logEl && !res?.log) logEl.textContent = `[${new Date().toLocaleTimeString()}] ${rawMsg}`;
         const shortLine = rawMsg.split(/\r?\n/)[0].trim();
         showToast(shortLine.length > 26 ? "Root 操作失败，详细日志见 NFC 工具" : `${shortLine}（日志见 NFC 工具）`, true);
-      } else {
-        showToast(rawMsg, false);
       }
     }
     bridge?.probeRootAsync();

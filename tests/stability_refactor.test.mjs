@@ -321,7 +321,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 327 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 328 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -544,7 +544,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 327"), true);
+  assert.equal(gradle.includes("versionCode = 328"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -999,7 +999,7 @@ test("36. v3.1.0 (323): restore lab clearTemplateForm/updateMusicPreview (fix do
   assert.equal(appSrc.includes("else if (delId === hwState.activeRootCardId || desiredEmulation.cardId === delId"), true);
 
   const lcss = fs.readFileSync(path.resolve("app/src/main/assets/web/layouts.css"), "utf8");
-  assert.equal(lcss.includes("bottom: calc(var(--safe-bottom) + 84px);"), true, "Toast must anchor at bottom above floating dock");
+  assert.equal(lcss.includes("bottom: calc(var(--safe-bottom) + 96px);"), true, "Toast must anchor cleanly above floating dock");
   assert.equal(lcss.includes("top: calc(var(--safe-top) + 12px);"), false, "Top toast rule must be removed");
 
   const stylesCss = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
@@ -1156,4 +1156,29 @@ test("40. v3.1.0 (327): Native hardening (WebDAV bounded stream + bg sync + opId
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("onExternalHceStopped:"), true);
+});
+
+
+test("41. v3.1.0 (328): Option A haptics (no delayed native Root completion buzz), silence routine Root start/restore success toasts & fix bottom toast cascade order/height", () => {
+  const bridgeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"), "utf8");
+  const s1 = bridgeKt.indexOf("fun applyRootUidAsync(");
+  const e1 = bridgeKt.indexOf("fun setSyncFullRf(", s1);
+  assert.ok(s1 > 0 && e1 > s1);
+  assert.equal(bridgeKt.slice(s1, e1).includes("hapticTickAsync"), false, "Native Root apply must not buzz asynchronously after user switched away");
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  const stStart = appSrc.indexOf("function settleTransition(");
+  const stEnd = appSrc.indexOf("function changeUid(", stStart);
+  assert.equal(appSrc.slice(stStart, stEnd).includes("showToast(rawMsg, false)"), false, "Routine Root start/restore success must not pop floating toast");
+
+  const oraStart = appSrc.indexOf("onRootAction(res)");
+  const oraEnd = appSrc.indexOf("onQrImage(res)", oraStart);
+  assert.equal(appSrc.slice(oraStart, oraEnd).includes("showToast(rawMsg, false)"), false, "onRootAction success must rely on inline status/animations without floating toast");
+
+  const lcss = fs.readFileSync(path.resolve("app/src/main/assets/web/layouts.css"), "utf8");
+  const baseIdx = lcss.indexOf("#app-toast.app-toast {");
+  const fixedIdx = lcss.indexOf('[data-dock="fixed"] #app-toast.app-toast {');
+  const detailIdx = lcss.indexOf(":is(.in-detail, .is-focus-open) #app-toast.app-toast {");
+  assert.ok(baseIdx > 0 && fixedIdx > baseIdx && detailIdx > baseIdx, "Override toast rules must come after base #app-toast.app-toast rule");
+  assert.equal(lcss.includes("bottom: calc(var(--safe-bottom) + 56px);"), true);
 });

@@ -275,7 +275,6 @@ internal class VaultWebBridge(
     fun applyRootUidAsync(cardId: String, uid: String, sak: String) {
         bgExecutor.execute {
             val result = rootEngine.applyStaticUid(cardId, uid, sak)
-            if (result.optBoolean("ok")) activity.hapticTickAsync(false)
             nfcController.pushHardwareStatus()
             activity.dispatchEvent("onRootAction", result.toString())
         }
@@ -285,7 +284,6 @@ internal class VaultWebBridge(
     fun applyRootUidFullAsync(cardId: String, uid: String, sak: String, atqa: String, ats: String) {
         bgExecutor.execute {
             val result = rootEngine.applyStaticUid(cardId, uid, sak, atqa, ats)
-            if (result.optBoolean("ok")) activity.hapticTickAsync(false)
             nfcController.pushHardwareStatus()
             activity.dispatchEvent("onRootAction", result.toString())
         }

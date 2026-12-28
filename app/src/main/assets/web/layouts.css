@@ -316,17 +316,6 @@ html.large-type[data-layout="stack"] #focus-card-name {
 #focus-card { box-shadow: none !important; }
 
 /* Bottom Floating Capsule Notification (clears dock & adapts to detail/focus/landscape) */
-[data-dock="fixed"] #app-toast.app-toast {
-  bottom: calc(var(--safe-bottom) + 76px);
-}
-:is(.in-detail, .is-focus-open) #app-toast.app-toast {
-  bottom: calc(var(--safe-bottom) + 28px);
-}
-@media (min-width: 720px), (orientation: landscape) and (min-width: 560px) {
-  #app-toast.app-toast {
-    bottom: calc(var(--safe-bottom) + 28px);
-  }
-}
 #app-toast.app-toast {
   display: inline-flex;
   align-items: center;
@@ -335,7 +324,7 @@ html.large-type[data-layout="stack"] #focus-card-name {
   width: max-content;
   max-width: min(calc(100vw - 32px), 356px);
   top: auto;
-  bottom: calc(var(--safe-bottom) + 84px);
+  bottom: calc(var(--safe-bottom) + 96px);
   z-index: 140;
   transform: translate3d(-50%, 10px, 0) scale(0.96);
   padding: 10px 16px;
@@ -354,6 +343,18 @@ html.large-type[data-layout="stack"] #focus-card-name {
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+
+[data-dock="fixed"] #app-toast.app-toast {
+  bottom: calc(var(--safe-bottom) + 88px);
+}
+:is(.in-detail, .is-focus-open) #app-toast.app-toast {
+  bottom: calc(var(--safe-bottom) + 56px);
+}
+@media (min-width: 720px), (orientation: landscape) and (min-width: 560px) {
+  #app-toast.app-toast {
+    bottom: calc(var(--safe-bottom) + 56px);
+  }
 }
 
 #app-toast.app-toast::before {
