@@ -137,6 +137,14 @@ internal class VaultCardStorage(
     internal val encFile = File(dir, "cards_v1.enc")
     internal val legacyPlainFile = File(dir, "cards_v1.json")
 
+    private fun safeLogWarn(msg: String, e: Throwable) {
+        try {
+            Log.w(TAG, msg, e)
+        } catch (_: Throwable) {
+            // Pure JVM unit test environment where android.util.Log is not mocked
+        }
+    }
+
     private fun writeBytesAtomically(target: File, bytes: ByteArray) {
         val temp = File(target.parentFile, "${target.name}.tmp")
         try {
@@ -175,7 +183,7 @@ internal class VaultCardStorage(
             if (legacyPlainFile.isFile) {
                 encFile.delete()
             }
-            Log.w(TAG, "Card vault encryption migration failed; keeping legacy plaintext", e)
+            safeLogWarn("Card vault encryption migration failed; keeping legacy plaintext", e)
             false
         }
     }
@@ -237,7 +245,7 @@ internal class VaultCardStorage(
             }
             true
         } catch (e: Throwable) {
-            Log.w(TAG, "Encrypted card vault write failed", e)
+            safeLogWarn("Encrypted card vault write failed", e)
             // Fail-closed: if vault is already encrypted, never silently downgrade to plaintext
             if (encFile.isFile) return false
             try {
@@ -325,15 +333,22 @@ class VaultStore(context: Context) {
     }
 
     fun isBackgroundEmulationEnabled(): Boolean = prefs.getBoolean(KEY_BG_EMULATION, false)
-
     fun setBackgroundEmulationEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_BG_EMULATION, enabled).apply()
     }
 
     fun isStopHceOnLockEnabled(): Boolean = prefs.getBoolean(KEY_STOP_HCE_ON_LOCK, false)
-
     fun setStopHceOnLockEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_STOP_HCE_ON_LOCK, enabled).apply()
+    }
+
+    fun isHapticEnabled(): Boolean = prefs.getBoolean(KEY_HAPTIC_ENABLED, true)
+    fun getHapticPreferenceState(): Int {
+        if (!prefs.contains(KEY_HAPTIC_ENABLED)) return -1
+        return if (prefs.getBoolean(KEY_HAPTIC_ENABLED, true)) 1 else 0
+    }
+    fun setHapticEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HAPTIC_ENABLED, enabled).apply()
     }
 
     fun getActiveHceNdefBytes(): ByteArray? {
@@ -346,134 +361,112 @@ class VaultStore(context: Context) {
         }
     }
 
-    fun getPreferredConfigPath(): String = prefs.getString(KEY_ROOT_CONF, "") ?: ""
-
-    fun setPreferredConfigPath(path: String) {
-        prefs.edit().putString(KEY_ROOT_CONF, path).apply()
-    }
-
-    fun isSyncSakEnabled(): Boolean = prefs.getBoolean(KEY_SYNC_SAK, false)
-
-    fun setSyncSakEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_SYNC_SAK, enabled).apply()
-    }
-
-    fun isSyncFullRfEnabled(): Boolean = prefs.getBoolean(KEY_SYNC_FULL_RF, false)
-
-    fun setSyncFullRfEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_SYNC_FULL_RF, enabled).apply()
-    }
-
-    fun getActiveRootCardId(): String = prefs.getString(KEY_ROOT_CARD_ID, "") ?: ""
-
-    fun getActiveRootUid(): String = prefs.getString(KEY_ROOT_UID, "") ?: ""
-
-    fun getActiveRootTargetPath(): String = prefs.getString(KEY_ROOT_TARGET_PATH, "") ?: ""
+    fun getActiveRootUid(): String = prefs.getString(KEY_ACTIVE_ROOT_UID, "") ?: ""
+    fun getActiveRootCardId(): String = prefs.getString(KEY_ACTIVE_ROOT_CARD_ID, "") ?: ""
+    fun getActiveRootTargetPath(): String = prefs.getString(KEY_ACTIVE_ROOT_PATH, "") ?: ""
 
     fun setActiveRootState(cardId: String, uid: String, targetPath: String) {
         prefs.edit()
-            .putString(KEY_ROOT_CARD_ID, cardId)
-            .putString(KEY_ROOT_UID, uid)
-            .putString(KEY_ROOT_TARGET_PATH, targetPath)
+            .putString(KEY_ACTIVE_ROOT_CARD_ID, cardId)
+            .putString(KEY_ACTIVE_ROOT_UID, uid)
+            .putString(KEY_ACTIVE_ROOT_PATH, targetPath)
             .apply()
     }
 
     fun clearActiveRootState() {
         prefs.edit()
-            .remove(KEY_ROOT_CARD_ID)
-            .remove(KEY_ROOT_UID)
-            .remove(KEY_ROOT_TARGET_PATH)
+            .remove(KEY_ACTIVE_ROOT_CARD_ID)
+            .remove(KEY_ACTIVE_ROOT_UID)
+            .remove(KEY_ACTIVE_ROOT_PATH)
             .apply()
     }
 
-    /** -1 = not set yet (use web default), 0 = off, 1 = on */
-    fun getHapticPreferenceState(): Int = prefs.getInt(KEY_HAPTIC_PREF, -1)
-
-    fun isHapticEnabled(): Boolean = prefs.getInt(KEY_HAPTIC_PREF, 1) != 0
-
-    fun setHapticEnabled(enabled: Boolean) {
-        prefs.edit().putInt(KEY_HAPTIC_PREF, if (enabled) 1 else 0).apply()
+    fun getPreferredConfigPath(): String = prefs.getString(KEY_PREFERRED_CONF, "") ?: ""
+    fun setPreferredConfigPath(path: String) {
+        prefs.edit().putString(KEY_PREFERRED_CONF, path.trim()).apply()
     }
 
-    fun getAcceptedDisclaimerVersion(): String = prefs.getString(KEY_DISCLAIMER_VER, "") ?: ""
+    fun getSyncSakEnabled(): Boolean = prefs.getBoolean(KEY_SYNC_SAK, false)
+    fun setSyncSakEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SYNC_SAK, enabled).apply()
+    }
 
+    fun getAcceptedDisclaimerVersion(): String = prefs.getString(KEY_DISCLAIMER_VERSION, "") ?: ""
     fun setAcceptedDisclaimerVersion(version: String) {
-        prefs.edit().putString(KEY_DISCLAIMER_VER, version).apply()
+        prefs.edit().putString(KEY_DISCLAIMER_VERSION, version.trim()).apply()
     }
 
-    fun getQuickTileCardId(): String = prefs.getString(KEY_QUICK_TILE_CARD, "") ?: ""
-
+    fun getQuickTileCardId(): String = prefs.getString(KEY_QUICK_TILE_CARD_ID, "") ?: ""
     fun setQuickTileCardId(cardId: String) {
-        prefs.edit().putString(KEY_QUICK_TILE_CARD, cardId.trim()).apply()
+        prefs.edit().putString(KEY_QUICK_TILE_CARD_ID, cardId.trim()).apply()
+    }
+
+    fun getSyncFullRfEnabled(): Boolean = prefs.getBoolean(KEY_SYNC_FULL_RF, false)
+    fun setSyncFullRfEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SYNC_FULL_RF, enabled).apply()
     }
 
     fun isCustomApduEnabled(): Boolean = prefs.getBoolean(KEY_CUSTOM_APDU_ENABLED, false)
-
     fun setCustomApduEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_CUSTOM_APDU_ENABLED, enabled).apply()
     }
 
     fun getCustomApduRulesJson(): String = prefs.getString(KEY_CUSTOM_APDU_RULES, "[]") ?: "[]"
-
     fun setCustomApduRulesJson(json: String) {
         prefs.edit().putString(KEY_CUSTOM_APDU_RULES, json).apply()
     }
 
     fun getCustomHceAidsJson(): String = prefs.getString(KEY_CUSTOM_HCE_AIDS, "[]") ?: "[]"
-
     fun setCustomHceAidsJson(json: String) {
         prefs.edit().putString(KEY_CUSTOM_HCE_AIDS, json).apply()
     }
 
+    fun getM1CustomKeysJson(): String = prefs.getString(KEY_M1_CUSTOM_KEYS, "[]") ?: "[]"
+
     fun getM1CustomKeysList(): List<String> {
-        val raw = prefs.getString(KEY_M1_CUSTOM_KEYS, "[]") ?: "[]"
-        return try {
-            val arr = JSONArray(raw)
-            val out = mutableListOf<String>()
-            for (i in 0 until arr.length()) {
-                val k = arr.optString(i, "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
-                if (k.length == 12 && !out.contains(k)) out.add(k)
-            }
-            out
-        } catch (_: Exception) {
-            emptyList()
+        val arr = try { JSONArray(getM1CustomKeysJson()) } catch (_: Exception) { return emptyList() }
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val k = arr.optString(i, "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
+            if (k.length == 12) out.add(k)
         }
+        return out.distinct()
     }
 
     fun setM1CustomKeys(keys: List<String>, useDefaults: Boolean): Boolean {
-        val clean = keys
-            .map { it.replace(Regex("[^0-9a-fA-F]"), "").uppercase() }
+        val clean = keys.map { it.replace(Regex("[^0-9a-fA-F]"), "").uppercase() }
             .filter { it.length == 12 }
             .distinct()
-            .take(500)
-        return prefs.edit()
+            .take(512)
+        prefs.edit()
             .putString(KEY_M1_CUSTOM_KEYS, JSONArray(clean).toString())
             .putBoolean(KEY_M1_USE_DEFAULTS, useDefaults)
-            .commit()
+            .apply()
+        return true
     }
 
     fun isM1UseDefaultKeys(): Boolean = prefs.getBoolean(KEY_M1_USE_DEFAULTS, true)
 
     companion object {
-        private const val KEY_VAULT_INITIALIZED = "vault_initialized"
         private const val KEY_ACTIVE_HCE_ID = "active_hce_id"
-        private const val KEY_ACTIVE_HCE_NAME = "active_hce_name"
         private const val KEY_ACTIVE_HCE_NDEF = "active_hce_ndef"
+        private const val KEY_ACTIVE_ROOT_CARD_ID = "active_root_card_id"
+        private const val KEY_ACTIVE_ROOT_UID = "active_root_uid"
+        private const val KEY_ACTIVE_ROOT_PATH = "active_root_path"
+        private const val KEY_PREFERRED_CONF = "preferred_conf_path"
+        private const val KEY_SYNC_SAK = "sync_sak_enabled"
+        private const val KEY_SYNC_FULL_RF = "sync_full_rf_enabled"
+        private const val KEY_ACTIVE_HCE_NAME = "active_hce_name"
         private const val KEY_BG_EMULATION = "bg_emulation_enabled"
         private const val KEY_STOP_HCE_ON_LOCK = "stop_hce_on_lock"
-        private const val KEY_ROOT_CONF = "root_conf_path"
-        private const val KEY_SYNC_SAK = "root_sync_sak"
-        private const val KEY_SYNC_FULL_RF = "root_sync_full_rf"
-        private const val KEY_ROOT_CARD_ID = "root_active_card_id"
-        private const val KEY_ROOT_UID = "root_active_uid"
-        private const val KEY_ROOT_TARGET_PATH = "root_active_target_path"
-        private const val KEY_HAPTIC_PREF = "haptic_pref_v1"
-        private const val KEY_DISCLAIMER_VER = "disclaimer_accepted_ver"
-        private const val KEY_QUICK_TILE_CARD = "quick_tile_card_id"
+        private const val KEY_HAPTIC_ENABLED = "haptic_enabled"
+        private const val KEY_DISCLAIMER_VERSION = "disclaimer_accepted_version"
+        private const val KEY_QUICK_TILE_CARD_ID = "quick_tile_card_id"
         private const val KEY_CUSTOM_APDU_ENABLED = "custom_apdu_enabled"
-        private const val KEY_CUSTOM_APDU_RULES = "custom_apdu_rules"
-        private const val KEY_CUSTOM_HCE_AIDS = "custom_hce_aids"
-        private const val KEY_M1_CUSTOM_KEYS = "m1_custom_keys_v1"
-        private const val KEY_M1_USE_DEFAULTS = "m1_use_default_keys_v1"
+        private const val KEY_CUSTOM_APDU_RULES = "custom_apdu_rules_json"
+        private const val KEY_CUSTOM_HCE_AIDS = "custom_hce_aids_json"
+        private const val KEY_M1_CUSTOM_KEYS = "m1_custom_keys_json"
+        private const val KEY_M1_USE_DEFAULTS = "m1_use_default_keys"
+        private const val KEY_VAULT_INITIALIZED = "vault_initialized"
     }
 }
