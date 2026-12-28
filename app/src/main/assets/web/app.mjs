@@ -360,6 +360,9 @@ let editSheetOpen = false;
 let settingsSheetOpen = false;
 let disclaimerOpen = false;
 let disclaimerMandatory = false;
+let selectSheetOpen = false;
+let activeCustomSelect = null;
+const customSelectMap = new WeakMap();
 let detail = null;
 const task = el("confirm-task");
 const panel = el("vault-panel");
@@ -6337,10 +6340,6 @@ function checkFirstLaunchDisclaimer() {
 // ---------------------------------------------------------------------------
 // 16. Unified Custom Select Bottom Sheet (eliminates ugly native WebView select)
 // ---------------------------------------------------------------------------
-let selectSheetOpen = false;
-let activeCustomSelect = null;
-const customSelectMap = new WeakMap();
-
 function syncCustomSelectButton(sel) {
   const rec = customSelectMap.get(sel);
   if (!rec) return;

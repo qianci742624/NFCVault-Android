@@ -331,7 +331,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 336 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 337 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -554,7 +554,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 336"), true);
+  assert.equal(gradle.includes("versionCode = 337"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -1593,6 +1593,10 @@ test("49. v3.1.0 (336): real payment URI protocols (PayPal currency, Venmo/Bitco
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("function enhanceSelectElement(sel)"), true);
   assert.equal(appSrc.includes("if (selectSheetOpen) { closeSelectSheet(); return; }"), true);
+  assert.ok(
+    appSrc.indexOf("let selectSheetOpen = false;") < appSrc.indexOf("function syncPageScrollLock()"),
+    "selectSheetOpen must be declared BEFORE syncPageScrollLock/syncBackInterceptor to prevent ESM TDZ startup crash"
+  );
 
   // 3. Android WebView Autofill suppression (eliminates unrelated nickname/account popups on inputs)
   const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
