@@ -10,23 +10,29 @@ const UID_AUTO_KEY = "nfcvault-uid-automation-v1";
 const SCENE_EXPANDED_KEY = "nfcvault-scene-expanded";
 
 const TOOL_TITLES = {
+  "transit-query": "银行卡 / 交通卡查询",
   "music-tpl": "影音链接",
   "app-launch": "App 快捷启动",
   "car-nav": "车载导航贴纸",
   "bt-oob": "蓝牙配对",
-  "vcard-wifi": "电子名片 / 访客 Wi-Fi",
+  "vcard-wifi": "HCE 临时广播",
   "move-car": "电话 / 短信",
   "smart-home": "智能家居 / 快捷指令",
   "multi-ndef": "多记录复合卡",
-  clone: "标签克隆",
+  clone: "NDEF 标签复制",
   "ntag-pwd": "NTAG 密码保护",
   lock: "永久只读锁定",
   assets: "已写贴纸资产",
-  m1: "M1 & CUID 写卡",
+  m1: "M1 卡工具",
   "uid-auto": "UID 触发规则",
   checkup: "标签体检与探测",
-  "batch-serial": "批量序列化写卡",
+  "batch-serial": "批量编号写入",
   "auto-task": "组合自动化任务",
+  "root-status": "Root 与射频状态",
+  "geek-rf": "Root 射频参数覆盖",
+  "geek-hce": "HCE 抓包与自定义 APDU",
+  "geek-ntag": "NTAG 底层内存页",
+  "geek-apdu": "Raw APDU / NfcA 调试",
 };
 
 const CLEARABLE_TOOLS = new Set([
@@ -97,9 +103,14 @@ export function createProToolsController(ctx) {
     syncBackInterceptor,
     syncPageScrollLock,
     onInlineFormMutated,
+    dismissTask,
+    onOpenRootStatus,
+    stopWriteAndScanBeforeTools,
   } = ctx;
 
   let activeProTool = "";
+  let activeProSessionId = "";
+  let proSessionSeq = 0;
   let serialActive = false;
   let toolSheetOpen = false;
   let currentToolKey = "";
@@ -155,6 +166,7 @@ export function createProToolsController(ctx) {
     if (serialActive) stopBatchSerial(true);
     const prev = activeProTool;
     activeProTool = "";
+    activeProSessionId = "";
     if (prev) {
       try { bridge?.stopProTool?.(); } catch (err) { logError("pro.stop", err); }
     }
@@ -169,14 +181,18 @@ export function createProToolsController(ctx) {
       return;
     }
     if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+    stopWriteAndScanBeforeTools?.();
     stopLabTools?.(true);
     stopProTools(true);
-    const ok = bridge?.startProTool?.(toolName, JSON.stringify(params || {}));
+    const sid = `pro_${++proSessionSeq}_${Date.now().toString(36)}`;
+    const payload = { ...(params || {}), __proSessionId: sid };
+    const ok = bridge?.startProTool?.(toolName, JSON.stringify(payload));
     if (!ok) {
       showToast("无法启动 NFC 工具，请检查系统 NFC", true);
       return;
     }
     activeProTool = toolName;
+    activeProSessionId = sid;
     syncProButtons();
     if (statusElId) setStatus(statusElId, promptText, "ok");
     emitHaptic?.(false);
@@ -377,6 +393,12 @@ export function createProToolsController(ctx) {
 
   function openToolSheet(toolKey) {
     if (!toolKey) return;
+    dismissTask?.();
+    stopWriteAndScanBeforeTools?.();
+    if (toolSheetOpen && currentToolKey && currentToolKey !== toolKey) {
+      stopLabTools?.(true);
+      stopProTools(true);
+    }
     currentToolKey = toolKey;
     toolSheetOpen = true;
     const titleEl = el("tool-sheet-title");
@@ -392,6 +414,8 @@ export function createProToolsController(ctx) {
     if (toolKey === "assets") renderStickerAssets();
     if (toolKey === "multi-ndef") renderMultiRecords();
     if (toolKey === "uid-auto") renderUidAutoRules();
+    if (toolKey === "geek-hce") refreshHceDebugUi();
+    if (toolKey === "root-status") onOpenRootStatus?.();
 
     el("tool-backdrop")?.classList.add("is-open");
     el("tool-backdrop")?.setAttribute("aria-hidden", "false");
@@ -405,6 +429,8 @@ export function createProToolsController(ctx) {
 
   function closeToolSheet() {
     if (!toolSheetOpen) return;
+    dismissTask?.();
+    const prevTool = currentToolKey;
     toolSheetOpen = false;
     currentToolKey = "";
     editingMultiCardId = "";
@@ -412,6 +438,8 @@ export function createProToolsController(ctx) {
     if (el("multi-write-btn")) el("multi-write-btn").textContent = "创建并写入贴纸";
     stopLabTools?.(true);
     stopProTools(true);
+    if (prevTool === "transit-query") clearTransitQueryUi();
+    if (prevTool === "checkup") clearLabInspectResult?.();
     el("tool-backdrop")?.classList.remove("is-open");
     el("tool-backdrop")?.setAttribute("aria-hidden", "true");
     el("tool-sheet")?.classList.remove("is-open");
@@ -453,29 +481,20 @@ export function createProToolsController(ctx) {
   el("write-more-tools")?.addEventListener("click", () => { openAdvSection?.("workshop"); });
 
   function switchAdvTab(target) {
-    const bar = el("adv-subtabs");
-    if (!bar) return;
+    stopLabTools?.(true);
+    stopProTools(true);
     if (target !== "query") {
       clearTransitQueryUi();
       clearLabInspectResult?.();
     }
-    for (const b of bar.querySelectorAll("button[data-adv-tab]")) {
-      const active = b.dataset.advTab === target;
-      b.classList.toggle("is-active", active);
-      b.setAttribute("aria-pressed", String(active));
-    }
-    for (const pane of document.querySelectorAll(".adv-subpane")) {
-      pane.hidden = pane.dataset.advPane !== target;
-    }
     if (target === "geek") refreshHceDebugUi();
+    if (target && target !== "query") {
+      requestAnimationFrame(() => {
+        const heading = document.querySelector(`#detail-3 [data-tool-group="${target}"]`);
+        if (heading) heading.scrollIntoView({ block: "start", behavior: "auto" });
+      });
+    }
   }
-
-  el("adv-subtabs")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-adv-tab]");
-    if (!btn) return;
-    emitHaptic?.(false);
-    switchAdvTab(btn.dataset.advTab);
-  });
 
   function paintTransitView(prefix) {
     const state = transitViews[prefix];
@@ -1370,14 +1389,28 @@ export function createProToolsController(ctx) {
     renderStickerAssets();
   }
 
-  function lookupStickerAsset(tagUid) {
+  function lookupStickerAsset(tagUid, liveInfo = null) {
     const uid = normalizeUid(tagUid);
     if (!uid) return null;
     const rec = stickerAssets[uid];
     if (!rec) return null;
     const card = getCards().find((c) => c.id === rec.cardId) || null;
-    const outOfSync = Boolean(card && card.ndefBase64 && simpleHash(card.ndefBase64) !== rec.ndefHash);
-    return { ...rec, card, outOfSync };
+    const cardHash = card?.ndefBase64 ? simpleHash(card.ndefBase64) : "";
+    let outOfSync = Boolean(cardHash && cardHash !== rec.ndefHash);
+    let syncReason = outOfSync ? "card_updated" : "history_only";
+    if (liveInfo && cardHash) {
+      if (!liveInfo.hasNdef || !liveInfo.ndefBase64) {
+        outOfSync = true;
+        syncReason = "tag_empty";
+      } else if (simpleHash(liveInfo.ndefBase64) !== cardHash) {
+        outOfSync = true;
+        syncReason = "tag_modified";
+      } else {
+        outOfSync = false;
+        syncReason = "verified_match";
+      }
+    }
+    return { ...rec, card, outOfSync, syncReason };
   }
 
   function renderStickerAssets() {
@@ -1609,8 +1642,13 @@ export function createProToolsController(ctx) {
 
   registerVaultEvents({
     onProToolResult(res) {
+      if (!activeProTool) return;
+      const resSid = String(res?.proSessionId || "");
+      if (resSid && activeProSessionId && resSid !== activeProSessionId) return;
+      if (res?.tool && res.tool !== activeProTool) return;
       const tool = res?.tool || activeProTool;
       activeProTool = "";
+      activeProSessionId = "";
       syncProButtons();
       const ok = Boolean(res?.ok);
       const msg = res?.message || (ok ? "操作成功" : "操作失败");
@@ -1768,6 +1806,24 @@ export function createProToolsController(ctx) {
     return items;
   }
 
+  let serialBatchSeq = 0;
+  let serialBatchId = "";
+  let serialAttemptSeq = 0;
+  let serialAttemptSessionId = "";
+  let serialAttemptIndex = -1;
+  let serialAttemptValue = "";
+  let serialAttemptConsumed = false;
+  let serialNextTimer = 0;
+  let serialStats = { verified: 0, skipped: 0, failed: 0, unverified: 0 };
+  const serialSeenOps = new Set();
+
+  function clearSerialTimer() {
+    if (serialNextTimer) {
+      clearTimeout(serialNextTimer);
+      serialNextTimer = 0;
+    }
+  }
+
   function syncSerialUi() {
     const startBtn = el("serial-start-btn");
     const skipBtn = el("serial-skip-btn");
@@ -1776,58 +1832,141 @@ export function createProToolsController(ctx) {
   }
 
   function stopBatchSerial(silent = false) {
-    if (!serialActive) return;
+    clearSerialTimer();
+    const wasActive = serialActive;
     serialActive = false;
-    try { bridge?.stopWriteMode?.(); } catch {}
+    serialBatchId = "";
+    serialAttemptSessionId = "";
+    serialAttemptIndex = -1;
+    serialAttemptValue = "";
+    serialAttemptConsumed = true;
+    if (wasActive) {
+      try { bridge?.stopWriteMode?.(); } catch {}
+    }
     syncSerialUi();
-    if (!silent) setStatus("serial-status", `已停止批量写入（已完成 ${serialIndex} / ${serialQueue.length} 张）`);
+    if (!silent && wasActive) {
+      setStatus(
+        "serial-status",
+        `已停止批量写入（成功 ${serialStats.verified} · 跳过 ${serialStats.skipped} · 共 ${serialQueue.length} 条）`
+      );
+    }
   }
 
-  function armCurrentSerialItem() {
-    if (!serialActive) return;
+  function armCurrentSerialItem(expectedBatchId = serialBatchId) {
+    clearSerialTimer();
+    if (!serialActive || !expectedBatchId || expectedBatchId !== serialBatchId) return;
     if (serialIndex >= serialQueue.length) {
       serialActive = false;
+      serialBatchId = "";
+      serialAttemptSessionId = "";
+      serialAttemptConsumed = true;
       try { bridge?.stopWriteMode?.(); } catch {}
       syncSerialUi();
-      setStatus("serial-status", `全部 ${serialQueue.length} 张序列化贴纸写入完成！`, "ok");
-      showToast(`批量序列化写入完成（共 ${serialQueue.length} 张）`, false);
+      const total = serialQueue.length;
+      if (serialStats.verified === total && total > 0) {
+        setStatus("serial-status", `全部 ${total} 张序列化标签写入完成！`, "ok");
+        showToast(`批量编号写入完成（共 ${total} 张）`, false);
+      } else {
+        const summary = `批量队列结束：成功 ${serialStats.verified} · 跳过 ${serialStats.skipped}` +
+          (serialStats.failed ? ` · 失败 ${serialStats.failed}` : "") +
+          (serialStats.unverified ? ` · 待核对 ${serialStats.unverified}` : "");
+        setStatus("serial-status", summary, serialStats.verified > 0 ? "ok" : "error");
+        showToast(summary, serialStats.verified === 0);
+      }
       return;
     }
-    const val = serialQueue[serialIndex];
+    const idx = serialIndex;
+    const val = serialQueue[idx];
     const b64 = bridge?.encodeNdef?.(serialKind, val, "") || "";
     if (!b64) {
-      setStatus("serial-status", `第 ${serialIndex + 1} 条编码失败（${val}），请修正或点击跳过`, "error");
+      serialAttemptSessionId = "";
+      serialAttemptConsumed = true;
+      setStatus("serial-status", `第 ${idx + 1} 条编码失败（${val}），请修正或点击跳过`, "error");
+      syncSerialUi();
       return;
     }
+    const attemptSid = `serial_${serialBatchId}_${++serialAttemptSeq}`;
+    serialAttemptSessionId = attemptSid;
+    serialAttemptIndex = idx;
+    serialAttemptValue = val;
+    serialAttemptConsumed = false;
     const started = typeof bridge?.startWriteModeWithGuard === "function"
-      ? bridge.startWriteModeWithGuard(b64, "write", `serial_${serialIndex + 1}_${Date.now()}`, "")
+      ? bridge.startWriteModeWithGuard(b64, "write", attemptSid, "")
       : bridge?.startWriteMode?.(b64, "write");
     if (!started) {
       serialActive = false;
+      serialBatchId = "";
+      serialAttemptSessionId = "";
+      serialAttemptConsumed = true;
       syncSerialUi();
       setStatus("serial-status", "无法开启写入模式，请检查系统 NFC 是否开启", "error");
       return;
     }
-    setStatus("serial-status", `待写入 [${serialIndex + 1}/${serialQueue.length}]：${val}（贴近下一张贴纸）`);
+    setStatus("serial-status", `待写入 [${idx + 1}/${serialQueue.length}]：${val}（靠近下一张标签）`);
     syncSerialUi();
   }
 
   function handleBatchSerialTagWritten(res) {
-    if (!serialActive) return false;
-    const val = serialQueue[serialIndex] || "";
-    if (res?.ok) {
-      const logEl = el("serial-log");
-      if (logEl) {
-        const row = document.createElement("div");
-        row.className = "asset-row";
-        row.innerHTML = `<div class="asset-meta"><strong>#${serialIndex + 1} · ${val.replace(/</g, "&lt;")}</strong><span class="micro-note">UID ${res.uid || "—"} · 已验证</span></div><span class="lab-badge">成功</span>`;
-        logEl.prepend(row);
+    const resSid = String(res?.sessionId || "");
+    if (!serialActive) {
+      return resSid.startsWith("serial_");
+    }
+    // Only claim callbacks belonging to the active serial attempt
+    if (resSid && resSid !== serialAttemptSessionId) {
+      return resSid.startsWith("serial_");
+    }
+    if (!serialAttemptSessionId || serialAttemptConsumed) {
+      return true;
+    }
+    const opId = res?.opId;
+    if (opId !== undefined && opId !== null && String(opId) !== "") {
+      const opKey = `${serialAttemptSessionId}:${opId}`;
+      if (serialSeenOps.has(opKey)) return true;
+      serialSeenOps.add(opKey);
+      if (serialSeenOps.size > 300) {
+        const first = serialSeenOps.values().next().value;
+        serialSeenOps.delete(first);
       }
-      serialIndex += 1;
-      setTimeout(() => armCurrentSerialItem(), 260);
+    }
+
+    const doneIdx = serialAttemptIndex;
+    const val = serialAttemptValue;
+    const batchSnap = serialBatchId;
+    serialAttemptConsumed = true;
+    clearSerialTimer();
+
+    const logEl = el("serial-log");
+    const appendLog = (note, badgeText, isWarn = false) => {
+      if (!logEl) return;
+      const row = document.createElement("div");
+      row.className = "asset-row";
+      row.innerHTML = `<div class="asset-meta"><strong>#${doneIdx + 1} · ${String(val).replace(/</g, "&lt;")}</strong><span class="micro-note">${note}</span></div><span class="lab-badge${isWarn ? " is-warn" : ""}">${badgeText}</span>`;
+      logEl.prepend(row);
+    };
+
+    if (res?.ok && res?.verified !== false) {
+      serialStats.verified += 1;
+      appendLog(`UID ${res.uid || "—"} · 已验证`, "成功", false);
+      serialIndex = doneIdx + 1;
+      serialNextTimer = setTimeout(() => armCurrentSerialItem(batchSnap), 260);
+    } else if (res?.written && res?.verified === false) {
+      // Written but readback verification failed: PAUSE and require manual check — NEVER auto-rewrite!
+      serialStats.unverified += 1;
+      serialActive = false;
+      serialBatchId = "";
+      serialAttemptSessionId = "";
+      try { bridge?.stopWriteMode?.(); } catch {}
+      syncSerialUi();
+      appendLog(`UID ${res.uid || "—"} · 已写入但回读未验证`, "待核对", true);
+      setStatus("serial-status", `第 ${doneIdx + 1} 张已写入但回读未通过，已暂停！请先读取核对后再决定继续`, "error");
     } else {
-      setStatus("serial-status", `第 ${serialIndex + 1} 张写入失败（${res?.message || "请重试"}），重新贴卡可继续`, "error");
-      setTimeout(() => armCurrentSerialItem(), 450);
+      serialStats.failed += 1;
+      serialActive = false;
+      serialBatchId = "";
+      serialAttemptSessionId = "";
+      try { bridge?.stopWriteMode?.(); } catch {}
+      syncSerialUi();
+      setStatus("serial-status", `第 ${doneIdx + 1} 张写入失败（${res?.message || "未写入"}），已暂停，请检查标签后重新开始`, "error");
     }
     return true;
   }
@@ -1863,17 +2002,30 @@ export function createProToolsController(ctx) {
     if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
     const q = buildSerialQueue();
     if (!q.length) return showToast("请先填写自增模板或多行写入清单", true);
+    stopWriteAndScanBeforeTools?.();
+    stopLabTools?.(true);
+    stopProTools(true);
+    clearSerialTimer();
     serialQueue = q;
     serialIndex = 0;
+    serialStats = { verified: 0, skipped: 0, failed: 0, unverified: 0 };
+    serialBatchId = `b${++serialBatchSeq}_${Date.now().toString(36)}`;
+    serialAttemptSessionId = "";
+    serialAttemptConsumed = true;
     serialActive = true;
     if (el("serial-log")) el("serial-log").replaceChildren();
-    armCurrentSerialItem();
+    armCurrentSerialItem(serialBatchId);
   });
 
   el("serial-skip-btn")?.addEventListener("click", () => {
     if (!serialActive) return;
+    clearSerialTimer();
+    try { bridge?.stopWriteMode?.(); } catch {}
+    serialAttemptSessionId = "";
+    serialAttemptConsumed = true;
+    serialStats.skipped += 1;
     serialIndex += 1;
-    armCurrentSerialItem();
+    armCurrentSerialItem(serialBatchId);
   });
 
   // =========================================================================

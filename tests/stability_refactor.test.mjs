@@ -315,7 +315,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 317 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 318 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -513,7 +513,7 @@ test("18. Encoding failure blocks saving empty cards and preserves existing card
   assert.equal(appSrc.includes('encodeNdef("wifi", ssid, pass) || newNdef'), false);
 });
 
-test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-only differs from session snapshot + versionCode 307 + hasNdef intact", () => {
+test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-only differs from session snapshot + versionCode 318 + hasNdef intact", () => {
   const snapshot = { uid: "04:11:22:33:44:55:66", maxSize: 504, writable: true };
 
   // Exact match (even with different UID separator/case) -> allowed
@@ -536,9 +536,9 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
   assert.equal(ndefKt.includes("val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()"), true, "NdefCodec.kt must keep hasNdef definition intact");
   assert.equal(ndefKt.includes("fun validateTargetTagSnapshot("), true);
 
-  // Version alignment check: versionName 3.0.0, versionCode 307
+  // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 317"), true);
+  assert.equal(gradle.includes("versionCode = 318"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -624,7 +624,7 @@ test("22. Anti-white-flash cold start (boot.js + is-booting + postVisualStateCal
 
 test("23. v3.1.0 checks: 3 UI polish fixes + wallet groups + optional music cover + desktop widget + sticker checkup + batch serial + M1 key dict + local automation", () => {
   const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
-  assert.equal(html.includes("<span>更多工具</span>"), true);
+  assert.equal(html.includes('id="write-more-tools"'), true);
   assert.equal(html.includes('class="qr-divider"'), true);
   assert.ok(html.indexOf('data-detail="2"') < html.indexOf('data-detail="4"'), "NFC 与交互 must appear before 备份与恢复");
   assert.equal(html.includes('id="edit-group"'), true);
@@ -634,7 +634,9 @@ test("23. v3.1.0 checks: 3 UI polish fixes + wallet groups + optional music cove
   assert.equal(html.includes('id="scan-health-warn"'), true);
   assert.equal(html.includes('data-tool-pane="checkup"'), true);
   assert.equal(html.includes('data-tool-pane="batch-serial"'), true);
-  assert.equal(html.includes('auto-task'), true);
+  assert.equal(html.includes('data-inline-scene="auto-task"'), true);
+  assert.equal(html.includes('id="group-scene-auto-task"'), true);
+  assert.equal(html.includes('id="auto-steps-list"'), true);
   assert.equal(html.includes('id="m1-dict-fold"'), true);
 
   const manifest = fs.readFileSync(path.resolve("app/src/main/AndroidManifest.xml"), "utf8");
@@ -676,7 +678,8 @@ test("25. v3.1.0 (312) UI polish: scene collapse toggle (展开/隐藏), clean s
   assert.equal(css.includes("#indicator { height:100%; width:25%; border-radius:40px; background:var(--well); }"), true);
 
   const acss = fs.readFileSync(path.resolve("app/src/main/assets/web/appearance.css"), "utf8");
-  assert.equal(acss.includes("content-visibility:auto"), false);
+  assert.equal(css.includes(".detail.is-prewarming"), true);
+  assert.equal(html.includes('id="detail-0"'), true);
   assert.equal(acss.includes("filter:drop-shadow"), false);
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
@@ -756,12 +759,12 @@ test("28. v3.1.0 (315) Hotfix: zero duplicate top-level declarations (single bin
 test("29. v3.1.0 (316): restore toggleScanMode/#scan-toggle, unify .detail transition with settings-visible theme prewarm, and annotate temporary write sources", () => {
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("function toggleScanMode()"), true, "toggleScanMode() must exist");
-  assert.equal(appSrc.includes('el("scan-toggle")?.addEventListener("click"'), true, "#scan-toggle click handler must be bound");
+  assert.equal(appSrc.includes("function toggleWriteMode()"), true, "toggleWriteMode() must exist for direct write radar control");
   assert.equal(appSrc.includes("function prewarmThemeDetailOnce()"), true, "Settings-visible theme prewarm must exist");
   assert.equal(appSrc.includes('activePage.classList.add("is-entering")'), true, "Unified layout-before-transition for detail pages");
   assert.equal(appSrc.includes("source-temp-badge"), true, "Temporary write source badge must be rendered");
   assert.equal(appSrc.includes("含临时卡片"), true, "Write source count must flag temporary items");
-  assert.equal(appSrc.includes("临时卡片（未保存至卡包）"), true, "Write radar subtitle must label temporary source");
+  assert.equal(appSrc.includes("等待写入 · "), true, "Write radar title must use symmetrical 等待写入 · 卡名 format");
 
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes(".detail.is-entering"), true);
@@ -771,7 +774,7 @@ test("29. v3.1.0 (316): restore toggleScanMode/#scan-toggle, unify .detail trans
 });
 
 
-test("30. v3.1.0 (317): haptic 60ms coalesce, QS tile live sync, unified swipeable temp card, #new-source->Read tab, Workshop/Pro reorder & aligned copy", () => {
+test("30. v3.1.0 (317->318): haptic 60ms coalesce, QS tile live sync, unified swipeable temp card, #new-source->Read tab, unified 4-group NFC 工具 & aligned copy", () => {
   const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
   assert.equal(mainKt.includes("onWindowFocusChanged"), true, "Window focus sync must catch QS tile changes");
   assert.equal(mainKt.includes("lastHapticAtMs"), true, "Native 60ms haptic coalescing must exist");
@@ -783,16 +786,60 @@ test("30. v3.1.0 (317): haptic 60ms coalesce, QS tile live sync, unified swipeab
   assert.equal(html.includes('id="compose"'), false, "Redundant #compose dialog must be removed");
   assert.equal(html.includes("刚读"), false, "Redundant 刚读 wording must be cleaned up");
   assert.equal(html.includes("快捷指令 / HA"), true, "Smart Home subtitle must match options and fit without ellipsis");
+  assert.equal(html.includes('id="adv-subtabs"'), false, "Old 4-tab bar must be replaced by unified 4-group menu");
 
-  const wsPane = html.slice(html.indexOf('data-adv-pane="workshop"'), html.indexOf('data-adv-pane="pro"'));
-  const wsTools = [...wsPane.matchAll(/data-open-tool="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(wsTools, ["clone", "batch-serial", "assets", "checkup", "ntag-pwd", "lock"]);
-
-  const proPane = html.slice(html.indexOf('data-adv-pane="pro"'), html.indexOf('data-adv-pane="geek"'));
-  const proTools = [...proPane.matchAll(/data-open-tool="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(proTools, ["multi-ndef", "m1", "vcard-wifi", "uid-auto"]);
+  const d3 = html.slice(html.indexOf('id="detail-3"'), html.indexOf('</section>\n  </aside>'));
+  const groups = [...d3.matchAll(/data-tool-group="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(groups, ["query", "workshop", "pro", "geek"]);
+  const tools = [...d3.matchAll(/data-open-tool="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(tools, [
+    "transit-query", "checkup",
+    "clone", "batch-serial", "assets", "ntag-pwd", "lock",
+    "multi-ndef", "vcard-wifi", "uid-auto",
+    "m1", "root-status", "geek-rf", "geek-hce", "geek-ntag", "geek-apdu"
+  ]);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("if (isTempItem) {"), true, "Both __draft__ and __scanned__ must support swipe-left delete");
-  assert.equal(appSrc.includes('el("radar-box")?.addEventListener("click"'), true, "Radar box must use clean tap without double-haptic long press");
+});
+
+test("31. v3.1.0 (318) Review P0/P1 & Minimalist Radars: out-of-order settling, targeted sync isolation, serial guard, confirm-task Back priority, live asset hash, group preserve & bounded .mfd", () => {
+  const ctrl = createWriteSessionController();
+  const started = ctrl.start({ sourceId: "c1", label: "Card A", ndefBase64: "AAAA", operation: "write" }, () => true);
+  assert.equal(started.ok, true);
+  ctrl.markHardwareIdle();
+  assert.equal(ctrl.isLocked(), false);
+  const cb1 = ctrl.resolveCallback({ sessionId: started.session.sessionId, opId: 1, ok: true });
+  assert.equal(cb1.matched, true, "Out-of-order result after hardware idle must still settle once");
+  assert.equal(cb1.session.sourceId, "c1");
+  const cbDup = ctrl.resolveCallback({ sessionId: started.session.sessionId, opId: 1, ok: true });
+  assert.equal(cbDup.matched, false, "Duplicate opId after settling must be rejected");
+
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('id="scan-toggle"'), false, "Redundant top-right scan-toggle must be removed");
+  assert.equal(html.includes('id="clear-form"'), false, "Redundant top-right clear-form must be removed");
+  assert.equal(html.includes('id="write-toggle"'), false, "Redundant top-right write-toggle must be removed");
+  assert.equal(html.includes('id="write-cancel-sync"'), true, "Write radar must expose explicit exit-sync control");
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.ok(
+    appSrc.indexOf("if (task.open) return dismissTask();") < appSrc.indexOf("if (proToolsCtrl?.isToolSheetOpen?.())"),
+    "Confirm dialog Back handling must run before closing tool sheet"
+  );
+  assert.equal(appSrc.includes("stopWriteAndScanBeforeTools()"), true);
+  assert.equal(appSrc.includes("writeSessionCtrl.markHardwareIdle()"), true);
+  assert.equal(appSrc.includes("group: next.group || c.group ||"), true, "Updating duplicate card must preserve group");
+  assert.equal(appSrc.includes("isTempItem && isGlobalInfoHidden()"), true, "Global privacy hide must mask temp write sources");
+  assert.equal(appSrc.includes("Math.hypot(dx, dy) > 10"), true, "Grid layout drag must support horizontal drag");
+
+  const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
+  assert.equal(proSrc.includes("serialAttemptSessionId"), true);
+  assert.equal(proSrc.includes("activeProSessionId"), true);
+  assert.equal(proSrc.includes('syncReason = "tag_modified"'), true);
+
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes("bytes.size !in setOf(1024, 2048, 4096)"), true, "Bounded .mfd import must accept only exact standard sizes");
+
+  const nfcKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NfcSessionController.kt"), "utf8");
+  assert.equal(nfcKt.includes("proToolSessionId"), true, "Native pro tool session token must exist");
 });

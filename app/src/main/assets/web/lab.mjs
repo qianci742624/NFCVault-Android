@@ -198,6 +198,7 @@ export function createLabController(ctx) {
     closeToolSheet,
     shouldRememberTemplateDraft,
     onInlineFormMutated,
+    stopProTools,
   } = ctx;
 
   let labMode = null;
@@ -505,7 +506,8 @@ export function createLabController(ctx) {
     }
     if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
     clearInspectResult();
-    stopLabTools(true);
+    stopProTools?.(true);
+        stopLabTools(true);
     labMode = "inspect";
     syncLabButtons();
     setLabStatus("lab-inspect-status", "请将 NFC 贴纸贴近手机背面…", "ok");
@@ -519,7 +521,8 @@ export function createLabController(ctx) {
       return;
     }
     if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
-    stopLabTools(true);
+    stopProTools?.(true);
+        stopLabTools(true);
     labMode = "clone-read";
     syncLabButtons();
     setLabStatus("lab-clone-status", "请将「源贴纸」贴近手机背面…", "ok");
@@ -534,7 +537,8 @@ export function createLabController(ctx) {
     }
     if (!labCloneBytes) return showToast("请先读取源贴纸", true);
     if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
-    stopLabTools(true);
+    stopProTools?.(true);
+        stopLabTools(true);
     const ok = bridge?.startWriteMode?.(labCloneBytes, "batch");
     if (!ok) return showToast("无法启动写入模式", true);
     labMode = "clone-write";
@@ -554,6 +558,7 @@ export function createLabController(ctx) {
       "此操作物理不可逆！锁死后该贴纸将永久变为只读，任何工具都无法再次修改或清空。请确认当前贴纸内容已无误。",
       "确认进入锁定",
       () => {
+        stopProTools?.(true);
         stopLabTools(true);
         const emptyB64 = bridge?.encodeNdef?.("empty", "", "") || "";
         if (!emptyB64) return showToast("初始化锁定指令失败", true);
@@ -591,7 +596,8 @@ export function createLabController(ctx) {
     if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
     const built = buildLabHcePayload();
     if (!built) return;
-    stopLabTools(true);
+    stopProTools?.(true);
+        stopLabTools(true);
     const ok = bridge?.activateHceCard?.("__lab_hce__", built.name || "NFC 贴纸", built.ndefBase64);
     if (!ok) return showToast("无法启动 HCE 模拟", true);
     labHceActive = true;

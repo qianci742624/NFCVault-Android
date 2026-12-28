@@ -120,15 +120,11 @@
           <header class="masthead panel-masthead">
             <div class="header-line">
               <h1>读取</h1>
-              <div class="head-actions">
-                <button id="clear-form" type="button" class="mini-action" disabled hidden>一键清除</button>
-                <button id="scan-toggle" type="button" class="mini-action accent-action">开始读取</button>
-              </div>
             </div>
           </header>
 
           <section class="surface read-main-card">
-            <div id="radar-box" class="radar-box">
+            <div id="radar-box" class="radar-box is-interactive" role="button" tabindex="0" aria-pressed="false">
               <div class="radar-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M6.5 9.5a7.5 7.5 0 0 1 0 5"></path>
@@ -462,12 +458,11 @@
           <header class="masthead panel-masthead">
             <div class="header-line">
               <h1>写入</h1>
-              <button id="write-toggle" type="button" class="mini-action accent-action" disabled>等待选卡</button>
             </div>
           </header>
           <section class="surface">
 
-            <div id="write-radar" class="radar-box">
+            <div id="write-radar" class="radar-box is-interactive" role="button" tabindex="0" aria-pressed="false" aria-disabled="true">
               <div class="radar-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 16V4"></path>
@@ -476,9 +471,10 @@
                 </svg>
               </div>
               <div class="radar-text">
-                <strong id="write-radar-title">选择下方要写入的 NFC 数据</strong>
-                <p id="write-radar-sub" class="micro-note">选择卡片后，将标签靠近设备背面写入</p>
+                <strong id="write-radar-title">等待选择写入卡片</strong>
+                <p id="write-radar-sub" class="micro-note">选择卡片后，轻点此处开始写入</p>
               </div>
+              <button id="write-cancel-sync" type="button" class="mini-action radar-aux-btn" hidden>退出同步</button>
             </div>
 
             <div id="write-result-bar" class="write-result-bar" hidden>
@@ -498,11 +494,8 @@
             <div class="menu-card tools">
               <button class="tool" type="button" id="write-format-btn"><strong>格式化空白贴纸</strong><small>初始化为 NDEF，已格式化的贴纸会跳过</small></button>
               <button class="tool" type="button" id="write-wipe-btn"><strong>清空贴纸内容</strong><small>清除已有 NDEF 记录，保留贴纸 UID</small></button>
+              <button class="tool tool-single" type="button" id="write-more-tools"><strong>NFC 工具</strong></button>
             </div>
-            <button type="button" class="vault-link write-more-link" id="write-more-tools">
-              <span>更多工具</span>
-              <span>进阶玩法 ›</span>
-            </button>
           </section>
           </div>
         </div>
@@ -830,7 +823,7 @@
 <button type="button" class="menu-row" data-detail="2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9q3 3 0 6M10 6q5 6 0 12M15 3q8 9 0 18"/></svg><span>NFC 与交互</span><b>›</b></button>
 <button type="button" class="menu-row" data-detail="6"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM16 16h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z"/></svg><span>导入分享卡片</span><b>›</b></button>
 <button type="button" class="menu-row" data-detail="4"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M12 16V3m-5 5 5-5 5 5"/></svg><span>备份与恢复</span><b>›</b></button>
-</div><p class="group-caption">专业与扩展</p><div class="menu-card"><button type="button" class="menu-row" data-detail="3"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 4.6L19 9.8l-3.6 3.5.9 5L12 16l-4.3 2.3.9-5L5 9.8l4.8-2.2z"/></svg><span>进阶玩法</span><em class="menu-hint" id="root-menu-hint"></em><b>›</b></button>
+</div><p class="group-caption">专业与扩展</p><div class="menu-card"><button type="button" class="menu-row" data-detail="3"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 4.6L19 9.8l-3.6 3.5.9 5L12 16l-4.3 2.3.9-5L5 9.8l4.8-2.2z"/></svg><span>NFC 工具</span><em class="menu-hint" id="root-menu-hint"></em><b>›</b></button>
 </div>
 <p class="group-caption">关于与开源</p>
 <div class="menu-card about-card">
@@ -1040,356 +1033,100 @@
     </section>
 
 <section class="detail" id="detail-3" hidden>
-      <div class="seg-control lab-subtabs" id="adv-subtabs" role="tablist" aria-label="进阶玩法分类">
-        <button type="button" class="seg-choice is-active" data-adv-tab="query" aria-pressed="true">卡片查询</button>
-        <button type="button" class="seg-choice" data-adv-tab="workshop" aria-pressed="false">贴纸工坊</button>
-        <button type="button" class="seg-choice" data-adv-tab="pro" aria-pressed="false">高级工具</button>
-        <button type="button" class="seg-choice" data-adv-tab="geek" aria-pressed="false">极客 Root</button>
+      <p class="group-caption nfc-tool-caption" data-tool-group="query">查询与诊断</p>
+      <div class="menu-card nfc-tool-group">
+        <button type="button" class="nfc-tool-row" data-open-tool="transit-query">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M2.5 10h19M7 15h4"/></svg>
+          <span class="row-copy"><strong>银行卡 / 交通卡查询</strong><small>余额与刷卡流水离线查询</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="checkup">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span class="row-copy"><strong>标签体检与探测</strong><small>芯片信息、容量占用、锁定与魔术卡探测</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
       </div>
 
-      <!-- Adv Pane 1: 卡片查询 (Dedicated Bank/Transit Card Query + Tag Deep Health Check) -->
-      <div class="adv-subpane" data-adv-pane="query">
-        <p class="group-caption">银行卡 / 交通卡查询（ISO-DEP）</p>
-        <div class="settings-card lab-card">
-          <div class="lab-head">
-            <div>
-              <strong>余额与刷卡流水查询</strong>
-              <p class="micro-note">支持全国交通联合、北上广深等公交卡，以及银联闪付电子现金、Visa / Mastercard / Amex / JCB</p>
-            </div>
-            <button type="button" class="mini-action accent-action" id="transit-read-btn">贴卡查询</button>
-          </div>
-          <p class="micro-note lab-status" id="transit-status" hidden></p>
-          <div id="transit-result" class="transit-card-box" hidden>
-            <div class="transit-head-row">
-              <strong id="transit-name" class="transit-title">—</strong>
-              <button id="transit-eye-btn" type="button" class="eye-toggle-btn" aria-label="显示完整卡号与隐私信息" aria-pressed="false" title="显示/隐藏隐私信息">
-                <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
-                <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
-              </button>
-            </div>
-            <button id="transit-no" type="button" class="transit-pan-btn" title="展开明文后轻点复制">—</button>
-            <div class="transit-bal-row">
-              <div id="transit-balance" class="transit-bal" hidden>—</div>
-              <p id="transit-balance-note" class="micro-note transit-bal-note"></p>
-            </div>
-            <div class="inspect-grid">
-              <div><span>UID</span><code id="transit-uid">—</code></div>
-              <div><span>有效期</span><span id="transit-exp">—</span></div>
-            </div>
-            <div id="transit-logs" class="transit-logs"></div>
-            <button id="transit-save-card" type="button" class="btn-soft compact-action" hidden>存入卡包（保留 UID / RF 参数）</button>
-          </div>
-        </div>
-
-        <p class="group-caption">贴纸深度体检</p>
-        <div class="settings-card lab-card">
-          <div class="lab-head">
-            <div>
-              <strong>芯片型号与状态体检</strong>
-              <p class="micro-note">识别 NTAG / M1 芯片、容量占用、硬件扫描计数、只读状态与卡包资产关联</p>
-            </div>
-            <button type="button" class="mini-action accent-action" id="lab-inspect-btn">开始体检</button>
-          </div>
-          <p class="micro-note lab-status" id="lab-inspect-status" hidden></p>
-          <div id="lab-inspect-result" class="inspect-panel" hidden>
-            <div class="inspect-top">
-              <strong id="insp-chip">—</strong>
-              <div class="lab-badges" id="insp-badges"></div>
-            </div>
-            <div class="cap-wrap" id="insp-cap-wrap">
-              <div class="cap-head"><span>容量占用</span><span id="insp-cap-text">0 / 0 B</span></div>
-              <div class="cap-bar"><div class="cap-fill" id="insp-cap-fill" style="width:0%"></div></div>
-            </div>
-            <div class="inspect-grid">
-              <div><span>UID</span><code id="insp-uid">—</code></div>
-              <div><span>ATQA / SAK</span><code id="insp-atqa">—</code></div>
-              <div><span>协议类型</span><span id="insp-type">—</span></div>
-              <div><span>记录数 / 计数</span><span id="insp-records">0</span></div>
-              <div class="inspect-wide"><span>当前内容</span><span id="insp-summary">—</span></div>
-            </div>
-          </div>
-        </div>
-
+      <p class="group-caption nfc-tool-caption" data-tool-group="workshop">读写与维护</p>
+      <div class="menu-card nfc-tool-group">
+        <button type="button" class="nfc-tool-row" data-open-tool="clone">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <span class="row-copy"><strong>NDEF 标签复制</strong><small>原样复制 NDEF 数据，支持连续写入</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="batch-serial">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/><path d="m17 16 2 2 4-4"/></svg>
+          <span class="row-copy"><strong>批量编号写入</strong><small>递增模板或清单连续写入</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="assets">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          <span class="row-copy"><strong>已写贴纸资产</strong><small>改卡后一键覆盖同步</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="ntag-pwd">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <span class="row-copy"><strong>NTAG 密码保护</strong><small>32-bit 可逆写保护与读写锁</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row is-danger" data-open-tool="lock">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>
+          <span class="row-copy"><strong>永久只读锁定</strong><small>物理不可逆防改写</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
       </div>
 
-      <!-- Adv Pane 2: 贴纸工坊 (Clean 2x2 Bento Grid -> opens #tool-sheet) -->
-      <div class="adv-subpane" data-adv-pane="workshop" hidden>
-        <p class="group-caption">实体标签安全与管理</p>
-        <div class="workshop-grid">
-          <button type="button" class="workshop-tile" data-open-tool="clone">
-            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></span>
-            <strong>标签克隆</strong>
-            <small>原样复制 NDEF 标签</small>
-          </button>
-          <button type="button" class="workshop-tile" data-open-tool="batch-serial">
-            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/><path d="m17 16 2 2 4-4"/></svg></span>
-            <strong>批量序列化写卡</strong>
-            <small>递增编号 / 清单连续写</small>
-          </button>
-          <button type="button" class="workshop-tile" data-open-tool="assets">
-            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></span>
-            <strong>已写贴纸资产</strong>
-            <small>改卡后一键覆盖同步</small>
-          </button>
-          <button type="button" class="workshop-tile" data-open-tool="checkup">
-            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span>
-            <strong>标签体检与探测</strong>
-            <small>容量、锁定与魔术卡探测</small>
-          </button>
-          <button type="button" class="workshop-tile" data-open-tool="ntag-pwd">
-            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
-            <strong>NTAG 密码保护</strong>
-            <small>32-bit 可逆防篡改</small>
-          </button>
-          <button type="button" class="workshop-tile" data-open-tool="lock">
-            <span class="ws-icon ws-icon-danger" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg></span>
-            <strong>永久只读锁定</strong>
-            <small>物理不可逆防改写</small>
-          </button>
-        </div>
+      <p class="group-caption nfc-tool-caption" data-tool-group="pro">卡片与自动化</p>
+      <div class="menu-card nfc-tool-group">
+        <button type="button" class="nfc-tool-row" data-open-tool="multi-ndef">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>
+          <span class="row-copy"><strong>多记录复合卡</strong><small>组合多条 NDEF 记录与 AAR</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="vcard-wifi">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1"/></svg>
+          <span class="row-copy"><strong>HCE 临时广播</strong><small>临时电子名片 / 访客 Wi-Fi</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="uid-auto">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-12h-7l0-8z"/></svg>
+          <span class="row-copy"><strong>UID 触发规则</strong><small>按物理卡号触发本机动作</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
       </div>
 
-      <!-- Adv Pane 3: 高级卡与自动化 (2x2 Bento Grid aligned with section caption) -->
-      <div class="adv-subpane" data-adv-pane="pro" hidden>
-        <p class="group-caption">进阶卡片读写与本机自动化</p>
-        <div class="workshop-grid">
-          <button type="button" class="workshop-tile" data-open-tool="multi-ndef">
-            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg></span>
-            <strong>多记录复合卡</strong>
-            <small>组合多条记录与 AAR</small>
-          </button>
-          <button type="button" class="workshop-tile" data-open-tool="m1">
-            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h3m4 0h3"/></svg></span>
-            <strong>M1 &amp; CUID 写卡</strong>
-            <small>扇区解密、.mfd 与 0 块</small>
-          </button>
-          <button type="button" class="workshop-tile" data-open-tool="vcard-wifi">
-            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1"/></svg></span>
-            <strong>反向 HCE 广播</strong>
-            <small>临时电子名片 / 访客 Wi-Fi</small>
-          </button>
-          <button type="button" class="workshop-tile" data-open-tool="uid-auto">
-            <span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 10-12h-7l0-8z"/></svg></span>
-            <strong>UID 触发规则</strong>
-            <small>按物理卡号触发动作</small>
-          </button>
-        </div>
-      </div>
-
-      <!-- Adv Pane 4: 极客与 Root (Compact Status Card + 4 Collapsible Pro Accordions) -->
-      <div class="adv-subpane" data-adv-pane="geek" hidden>
-        <div class="settings-section">
-          <div class="settings-group-head">
-            <p class="settings-group-title">Root 与射频状态</p>
-            <button id="root-refresh" type="button" class="mini-action">检测 Root</button>
-          </div>
-
-          <div class="settings-card settings-root-card">
-            <div class="kv-list">
-              <div class="kv-row">
-                <span>设备</span>
-                <strong id="dev-model">—</strong>
-              </div>
-              <div class="kv-row">
-                <span>Root 状态</span>
-                <span class="root-state-wrap">
-                  <span class="pill-dot" id="root-dot" aria-hidden="true"></span>
-                  <strong id="root-state">尚未检测</strong>
-                </span>
-              </div>
-              <div class="kv-row">
-                <span>当前 UID</span>
-                <code id="root-active-uid">系统默认</code>
-              </div>
-            </div>
-
-            <div class="field-group root-select-group">
-              <label for="conf-select">NFC 配置文件</label>
-              <select id="conf-select">
-                <option value="">尚未检测</option>
-              </select>
-            </div>
-
-            <label class="switch-row setting-switch">
-              <div>
-                <span>启动时主动检测 Root</span>
-                <p class="micro-note">打开应用或进入进阶玩法时自动检测 Root 与配置文件</p>
-              </div>
-              <input id="setting-auto-root" type="checkbox" checked>
-            </label>
-
-            <label class="switch-row setting-switch">
-              <div>
-                <span>同步写入 SAK</span>
-                <p class="micro-note">刷部分 MIFARE 门禁读卡器时开启</p>
-              </div>
-              <input id="sync-sak" type="checkbox">
-            </label>
-
-            <label class="switch-row setting-switch">
-              <div>
-                <span>全量射频参数模拟（ATQA + SAK + ATS）</span>
-                <p class="micro-note">连同卡片 ATQA 与 ATS 历史字节一起挂载</p>
-              </div>
-              <input id="sync-full-rf" type="checkbox">
-            </label>
-
-            <div class="root-actions root-actions-row">
-              <button id="restore-uid" type="button" class="btn-ghost">还原系统默认 UID</button>
-              <button id="copy-env-diag" type="button" class="btn-soft">复制环境诊断</button>
-            </div>
-
-            <p id="root-status" class="status-line" role="status" aria-live="polite"></p>
-
-            <details class="guide-disclosure">
-              <summary>
-                <span>执行日志与说明</span>
-                <span class="chevron" aria-hidden="true"></span>
-              </summary>
-              <div class="guide-body">
-                <p class="micro-note">本工具通过 mount --bind 临时覆盖配置文件，点「还原」或重启手机即彻底恢复原状。</p>
-                <pre id="root-log" class="log-box">等待检测…</pre>
-                <button id="copy-root-log" type="button" class="mini-action">复制日志</button>
-              </div>
-            </details>
-          </div>
-        </div>
-
-        <details class="adv-fold" id="geek-fold-rf">
-          <summary class="adv-fold-sum">
-            <div>
-              <strong>Root 全量射频手动覆盖</strong>
-              <small class="micro-note">M1 / NTAG / DESFire / CPU 门禁参数预设</small>
-            </div>
-            <span class="adv-fold-arrow" aria-hidden="true">▾</span>
-          </summary>
-          <div class="adv-fold-body">
-            <div class="uri-presets" id="root-rf-presets">
-              <button type="button" class="uri-chip" data-rf-preset="m1_1k">M1 1K</button>
-              <button type="button" class="uri-chip" data-rf-preset="m1_4k">M1 4K</button>
-              <button type="button" class="uri-chip" data-rf-preset="ntag215">NTAG215</button>
-              <button type="button" class="uri-chip" data-rf-preset="desfire">DESFire</button>
-              <button type="button" class="uri-chip" data-rf-preset="cpu">CPU 卡</button>
-            </div>
-            <div class="rf-inputs-grid">
-              <input id="root-rf-uid" type="text" placeholder="UID (如 04:A1:B2:C3)" spellcheck="false" autocomplete="off">
-              <input id="root-rf-atqa" type="text" placeholder="ATQA (如 0004)" maxlength="6" spellcheck="false">
-              <input id="root-rf-sak" type="text" placeholder="SAK (如 08)" maxlength="4" spellcheck="false">
-              <input id="root-rf-ats" type="text" placeholder="ATS 历史字节（Hex）" spellcheck="false">
-            </div>
-            <button id="root-rf-apply-btn" type="button" class="btn-soft compact-action">应用自定义全量 RF</button>
-          </div>
-        </details>
-
-        <details class="adv-fold" id="geek-fold-hce">
-          <summary class="adv-fold-sum">
-            <div>
-              <strong>HCE 抓包与自定义 APDU / AID</strong>
-              <small class="micro-note">实时指令流抓包、自定义应答规则与 AID 注册</small>
-            </div>
-            <span class="adv-fold-arrow" aria-hidden="true">▾</span>
-          </summary>
-          <div class="adv-fold-body">
-            <div class="lab-head">
-              <div>
-                <strong>HCE 实时握手抓包日志</strong>
-                <p class="micro-note">捕获读卡器发来的 SELECT / READ BINARY 指令流</p>
-              </div>
-              <div class="asset-actions">
-                <button type="button" class="mini-action" id="hce-sniffer-copy">复制</button>
-                <button type="button" class="mini-action" id="hce-sniffer-clear">清空</button>
-              </div>
-            </div>
-            <pre id="hce-sniffer-log" class="log-box hex-dump-box">暂无 APDU 通信记录</pre>
-
-            <label class="switch-row compact-switch">
-              <div>
-                <span>启用自定义 APDU 应答规则</span>
-                <p class="micro-note">匹配到十六进制前缀时优先返回自定义报文</p>
-              </div>
-              <input id="hce-custom-apdu-toggle" type="checkbox">
-            </label>
-            <div class="lab-fields">
-              <input id="hce-rule-label" type="text" placeholder="规则备注（如：测试门禁握手）">
-              <input id="hce-rule-match" type="text" placeholder="匹配 RX 前缀 Hex（如 00A4040007F0010203040506）" spellcheck="false">
-              <input id="hce-rule-resp" type="text" placeholder="返回 TX 报文 Hex（须含SW，如 4F4B9000）" spellcheck="false">
-              <button type="button" class="btn-soft compact-action" id="hce-rule-add">添加应答规则</button>
-            </div>
-            <div id="hce-rule-list" class="asset-list"></div>
-
-            <div class="lab-fields">
-              <label class="field"><span>动态注册自定义 AID（每行 5–16 字节 Hex，自动保留默认 NDEF）</span><textarea id="hce-custom-aids-input" rows="2" placeholder="例如：F0010203040506" spellcheck="false"></textarea></label>
-              <button type="button" class="btn-primary compact-action" id="hce-aid-apply">应用自定义 AID</button>
-            </div>
-            <p class="micro-note lab-status" id="hce-aid-status" hidden></p>
-          </div>
-        </details>
-
-        <details class="adv-fold" id="geek-fold-ntag">
-          <summary class="adv-fold-sum">
-            <div>
-              <strong>NTAG 底层内存页编辑器</strong>
-              <small class="micro-note">Pages 0–N 十六进制读取、硬件计数与单页安全写</small>
-            </div>
-            <span class="adv-fold-arrow" aria-hidden="true">▾</span>
-          </summary>
-          <div class="adv-fold-body">
-            <div class="lab-head">
-              <div>
-                <strong>读取或修改用户页</strong>
-                <p class="micro-note">自动拦截第 0–3 页与锁定位，防止误砖卡</p>
-              </div>
-              <button type="button" class="mini-action accent-action" id="ntag-dump-btn">读取全部页</button>
-            </div>
-            <div class="lab-fields">
-              <input id="ntag-page-pwd" type="text" maxlength="11" placeholder="若贴纸已设密码，在此填 8 位十六进制密码" spellcheck="false">
-              <div class="inline-field-btn">
-                <input id="ntag-write-page-num" type="number" min="4" max="225" placeholder="页号(≥4)" class="narrow-input">
-                <input id="ntag-write-page-hex" type="text" maxlength="11" placeholder="4 字节 Hex（如 00 00 00 00）" spellcheck="false">
-                <button type="button" class="btn-soft compact-action" id="ntag-write-page-btn">写入该页</button>
-              </div>
-            </div>
-            <p class="micro-note lab-status" id="ntag-page-status" hidden></p>
-            <div id="ntag-pages-wrap" hidden>
-              <p id="ntag-pages-meta" class="micro-note"></p>
-              <div id="ntag-pages-list" class="hex-pages-list"></div>
-            </div>
-          </div>
-        </details>
-
-        <details class="adv-fold" id="geek-fold-apdu">
-          <summary class="adv-fold-sum">
-            <div>
-              <strong>Raw APDU / NfcA 调试台</strong>
-              <small class="micro-note">按行透传十六进制报文，统计 SW 与毫秒耗时</small>
-            </div>
-            <span class="adv-fold-arrow" aria-hidden="true">▾</span>
-          </summary>
-          <div class="adv-fold-body">
-            <div class="lab-head">
-              <div>
-                <strong>底层报文收发终端</strong>
-                <p class="micro-note">支持 ISO-DEP 与 NfcA 双协议及预设脚本</p>
-              </div>
-              <button type="button" class="mini-action accent-action" id="apdu-run-btn">贴卡执行脚本</button>
-            </div>
-            <div class="uri-presets" id="apdu-presets">
-              <button type="button" class="uri-chip" data-apdu-preset="tunion">交通联合余额</button>
-              <button type="button" class="uri-chip" data-apdu-preset="ndef">NDEF 握手</button>
-              <button type="button" class="uri-chip" data-apdu-preset="pse">银行卡 PPSE</button>
-              <button type="button" class="uri-chip" data-apdu-preset="ntag_ver">NTAG 版本/计数</button>
-            </div>
-            <div class="lab-fields">
-              <select id="apdu-proto">
-                <option value="isodep">ISO-DEP (ISO 14443-4 APDU)</option>
-                <option value="nfca">NfcA (ISO 14443-3A 底层帧)</option>
-              </select>
-              <textarea id="apdu-script" rows="4" placeholder="每行一条十六进制指令（支持 # 注释）" spellcheck="false"></textarea>
-            </div>
-            <p class="micro-note lab-status" id="apdu-status" hidden></p>
-            <pre id="apdu-output" class="log-box hex-dump-box" hidden></pre>
-          </div>
-        </details>
+      <p class="group-caption nfc-tool-caption" data-tool-group="geek">底层与 Root</p>
+      <div class="menu-card nfc-tool-group">
+        <button type="button" class="nfc-tool-row" data-open-tool="m1">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h3m4 0h3"/></svg>
+          <span class="row-copy"><strong>M1 卡工具</strong><small>扇区解密、密钥字典、.mfd 与 CUID 写 0 块</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="root-status">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7v5c0 4.8 3.4 8.5 8 10 4.6-1.5 8-5.2 8-10V7l-8-4Z"/><path d="M9.5 12.2 11.3 14l3.5-3.8"/></svg>
+          <span class="row-copy"><strong>Root 与射频状态</strong><small>设备检测、NFC 配置文件与 UID 还原（需 Root）</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="geek-rf">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4l2-5 4 10 2-5h4"/></svg>
+          <span class="row-copy"><strong>Root 射频参数覆盖</strong><small>手动配置 UID / ATQA / SAK / ATS（需 Root）</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="geek-hce">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9h10M7 13h6"/></svg>
+          <span class="row-copy"><strong>HCE 抓包与自定义 APDU</strong><small>实时指令抓包、自定义应答规则与 AID 注册</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="geek-ntag">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 10h16M10 4v16"/></svg>
+          <span class="row-copy"><strong>NTAG 底层内存页</strong><small>Pages 0–N 读取、计数与单页安全写</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="geek-apdu">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 10 12 6 15"/><line x1="12" y1="15" x2="18" y2="15"/><rect x="3" y="4" width="18" height="16" rx="3"/></svg>
+          <span class="row-copy"><strong>Raw APDU / NfcA 调试</strong><small>按行透传十六进制报文与毫秒耗时统计</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
       </div>
     </section>
   </aside>
@@ -1533,13 +1270,16 @@
 
   <!-- Unified On-Demand Scenario Template & Workshop Tool Sheet -->
   <div id="tool-backdrop" class="sheet-backdrop tool-backdrop" aria-hidden="true"></div>
-  <aside id="tool-sheet" class="bottom-sheet tool-sheet" aria-hidden="true" aria-label="NFC 工具">
-    <div class="sheet-handle" aria-hidden="true"></div>
-    <div class="sheet-head">
-      <h3 id="tool-sheet-title">NFC 工具</h3>
+  <aside id="tool-sheet" class="bottom-sheet tool-sheet tool-detail-page" aria-hidden="true" aria-label="NFC 工具">
+    <div class="sheet-head tool-detail-head">
+      <div class="tool-detail-lead">
+        <button id="tool-sheet-close" type="button" class="tool-back-btn" aria-label="返回">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg>
+        </button>
+        <h3 id="tool-sheet-title">NFC 工具</h3>
+      </div>
       <div class="sheet-head-actions">
         <button id="tool-sheet-clear" type="button" class="mini-action" hidden>清空</button>
-        <button id="tool-sheet-close" type="button" class="icon-close" aria-label="关闭">×</button>
       </div>
     </div>
 
@@ -1741,9 +1481,69 @@
         </div>
       </div>
 
-      <!-- Tool: Sticker Health Check & Magic Card Probe -->
+      <!-- Tool: Bank / Transit Card Query -->
+      <div class="tool-pane" data-tool-pane="transit-query" hidden>
+        <div class="lab-card-plain">
+          <div class="lab-head">
+            <div>
+              <strong>余额与刷卡流水查询</strong>
+              <p class="micro-note">支持全国交通联合、北上广深等公交卡，以及银联闪付电子现金、Visa / Mastercard / Amex / JCB</p>
+            </div>
+            <button type="button" class="mini-action accent-action" id="transit-read-btn">贴卡查询</button>
+          </div>
+          <p class="micro-note lab-status" id="transit-status" hidden></p>
+          <div id="transit-result" class="transit-card-box" hidden>
+            <div class="transit-head-row">
+              <strong id="transit-name" class="transit-title">—</strong>
+              <button id="transit-eye-btn" type="button" class="eye-toggle-btn" aria-label="显示完整卡号与隐私信息" aria-pressed="false" title="显示/隐藏隐私信息">
+                <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
+                <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+              </button>
+            </div>
+            <button id="transit-no" type="button" class="transit-pan-btn" title="展开明文后轻点复制">—</button>
+            <div class="transit-bal-row">
+              <div id="transit-balance" class="transit-bal" hidden>—</div>
+              <p id="transit-balance-note" class="micro-note transit-bal-note"></p>
+            </div>
+            <div class="inspect-grid">
+              <div><span>UID</span><code id="transit-uid">—</code></div>
+              <div><span>有效期</span><span id="transit-exp">—</span></div>
+            </div>
+            <div id="transit-logs" class="transit-logs"></div>
+            <button id="transit-save-card" type="button" class="btn-soft compact-action" hidden>存入卡包（保留 UID / RF 参数）</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tool: Unified Tag Health Check & Magic Card Probe -->
       <div class="tool-pane" data-tool-pane="checkup" hidden>
         <div class="lab-card-plain">
+          <div class="lab-head">
+            <div>
+              <strong>芯片型号与状态体检</strong>
+              <p class="micro-note">识别 NTAG / M1 芯片、容量占用、硬件扫描计数、只读状态与卡包资产关联</p>
+            </div>
+            <button type="button" class="mini-action accent-action" id="lab-inspect-btn">开始体检</button>
+          </div>
+          <p class="micro-note lab-status" id="lab-inspect-status" hidden></p>
+          <div id="lab-inspect-result" class="inspect-panel" hidden>
+            <div class="inspect-top">
+              <strong id="insp-chip">—</strong>
+              <div class="lab-badges" id="insp-badges"></div>
+            </div>
+            <div class="cap-wrap" id="insp-cap-wrap">
+              <div class="cap-head"><span>容量占用</span><span id="insp-cap-text">0 / 0 B</span></div>
+              <div class="cap-bar"><div class="cap-fill" id="insp-cap-fill" style="width:0%"></div></div>
+            </div>
+            <div class="inspect-grid">
+              <div><span>UID</span><code id="insp-uid">—</code></div>
+              <div><span>ATQA / SAK</span><code id="insp-atqa">—</code></div>
+              <div><span>协议类型</span><span id="insp-type">—</span></div>
+              <div><span>记录数 / 计数</span><span id="insp-records">0</span></div>
+              <div class="inspect-wide"><span>当前内容</span><span id="insp-summary">—</span></div>
+            </div>
+          </div>
+          <div class="divider-line"></div>
           <div class="lab-head">
             <div>
               <strong>无损贴纸体检 &amp; 魔术卡探测</strong>
@@ -1805,6 +1605,201 @@
         </div>
       </div>
 
+
+      <!-- Tool: Root & RF Status -->
+      <div class="tool-pane" data-tool-pane="root-status" hidden>
+        <div class="lab-card-plain">
+          <div class="settings-section">
+          <div class="settings-group-head">
+            <p class="settings-group-title">Root 与射频状态</p>
+            <button id="root-refresh" type="button" class="mini-action">检测 Root</button>
+          </div>
+
+          <div class="settings-card settings-root-card">
+            <div class="kv-list">
+              <div class="kv-row">
+                <span>设备</span>
+                <strong id="dev-model">—</strong>
+              </div>
+              <div class="kv-row">
+                <span>Root 状态</span>
+                <span class="root-state-wrap">
+                  <span class="pill-dot" id="root-dot" aria-hidden="true"></span>
+                  <strong id="root-state">尚未检测</strong>
+                </span>
+              </div>
+              <div class="kv-row">
+                <span>当前 UID</span>
+                <code id="root-active-uid">系统默认</code>
+              </div>
+            </div>
+
+            <div class="field-group root-select-group">
+              <label for="conf-select">NFC 配置文件</label>
+              <select id="conf-select">
+                <option value="">尚未检测</option>
+              </select>
+            </div>
+
+            <label class="switch-row setting-switch">
+              <div>
+                <span>启动时主动检测 Root</span>
+                <p class="micro-note">打开应用或进入 Root 状态页时自动检测 Root 与配置文件</p>
+              </div>
+              <input id="setting-auto-root" type="checkbox" checked>
+            </label>
+
+            <label class="switch-row setting-switch">
+              <div>
+                <span>同步写入 SAK</span>
+                <p class="micro-note">刷部分 MIFARE 门禁读卡器时开启</p>
+              </div>
+              <input id="sync-sak" type="checkbox">
+            </label>
+
+            <label class="switch-row setting-switch">
+              <div>
+                <span>全量射频参数模拟（ATQA + SAK + ATS）</span>
+                <p class="micro-note">连同卡片 ATQA 与 ATS 历史字节一起挂载</p>
+              </div>
+              <input id="sync-full-rf" type="checkbox">
+            </label>
+
+            <div class="root-actions root-actions-row">
+              <button id="restore-uid" type="button" class="btn-ghost">还原系统默认 UID</button>
+              <button id="copy-env-diag" type="button" class="btn-soft">复制环境诊断</button>
+            </div>
+
+            <p id="root-status" class="status-line" role="status" aria-live="polite"></p>
+
+            <details class="guide-disclosure">
+              <summary>
+                <span>执行日志与说明</span>
+                <span class="chevron" aria-hidden="true"></span>
+              </summary>
+              <div class="guide-body">
+                <p class="micro-note">本工具通过 mount --bind 临时覆盖配置文件，点「还原」或重启手机即彻底恢复原状。</p>
+                <pre id="root-log" class="log-box">等待检测…</pre>
+                <button id="copy-root-log" type="button" class="mini-action">复制日志</button>
+              </div>
+            </details>
+          </div>
+        </div>
+        </div>
+      </div>
+
+      <!-- Tool: Root Full RF Manual Override -->
+      <div class="tool-pane" data-tool-pane="geek-rf" hidden>
+        <div class="lab-card-plain">
+          <p class="micro-note">需要 Root 权限。一键应用 M1 / NTAG / DESFire / CPU 门禁射频参数。</p>
+          <div class="uri-presets" id="root-rf-presets">
+              <button type="button" class="uri-chip" data-rf-preset="m1_1k">M1 1K</button>
+              <button type="button" class="uri-chip" data-rf-preset="m1_4k">M1 4K</button>
+              <button type="button" class="uri-chip" data-rf-preset="ntag215">NTAG215</button>
+              <button type="button" class="uri-chip" data-rf-preset="desfire">DESFire</button>
+              <button type="button" class="uri-chip" data-rf-preset="cpu">CPU 卡</button>
+            </div>
+            <div class="rf-inputs-grid">
+              <input id="root-rf-uid" type="text" placeholder="UID (如 04:A1:B2:C3)" spellcheck="false" autocomplete="off">
+              <input id="root-rf-atqa" type="text" placeholder="ATQA (如 0004)" maxlength="6" spellcheck="false">
+              <input id="root-rf-sak" type="text" placeholder="SAK (如 08)" maxlength="4" spellcheck="false">
+              <input id="root-rf-ats" type="text" placeholder="ATS 历史字节（Hex）" spellcheck="false">
+            </div>
+            <button id="root-rf-apply-btn" type="button" class="btn-soft compact-action">应用自定义全量 RF</button>
+        </div>
+      </div>
+
+      <!-- Tool: HCE Sniffer & Custom APDU / AID -->
+      <div class="tool-pane" data-tool-pane="geek-hce" hidden>
+        <div class="lab-card-plain">
+          <div class="lab-head">
+              <div>
+                <strong>HCE 实时握手抓包日志</strong>
+                <p class="micro-note">捕获读卡器发来的 SELECT / READ BINARY 指令流</p>
+              </div>
+              <div class="asset-actions">
+                <button type="button" class="mini-action" id="hce-sniffer-copy">复制</button>
+                <button type="button" class="mini-action" id="hce-sniffer-clear">清空</button>
+              </div>
+            </div>
+            <pre id="hce-sniffer-log" class="log-box hex-dump-box">暂无 APDU 通信记录</pre>
+
+            <label class="switch-row compact-switch">
+              <div>
+                <span>启用自定义 APDU 应答规则</span>
+                <p class="micro-note">匹配到十六进制前缀时优先返回自定义报文</p>
+              </div>
+              <input id="hce-custom-apdu-toggle" type="checkbox">
+            </label>
+            <div class="lab-fields">
+              <input id="hce-rule-label" type="text" placeholder="规则备注（如：测试门禁握手）">
+              <input id="hce-rule-match" type="text" placeholder="匹配 RX 前缀 Hex（如 00A4040007F0010203040506）" spellcheck="false">
+              <input id="hce-rule-resp" type="text" placeholder="返回 TX 报文 Hex（须含SW，如 4F4B9000）" spellcheck="false">
+              <button type="button" class="btn-soft compact-action" id="hce-rule-add">添加应答规则</button>
+            </div>
+            <div id="hce-rule-list" class="asset-list"></div>
+
+            <div class="lab-fields">
+              <label class="field"><span>动态注册自定义 AID（每行 5–16 字节 Hex，自动保留默认 NDEF）</span><textarea id="hce-custom-aids-input" rows="2" placeholder="例如：F0010203040506" spellcheck="false"></textarea></label>
+              <button type="button" class="btn-primary compact-action" id="hce-aid-apply">应用自定义 AID</button>
+            </div>
+            <p class="micro-note lab-status" id="hce-aid-status" hidden></p>
+        </div>
+      </div>
+
+      <!-- Tool: NTAG Memory Page Editor -->
+      <div class="tool-pane" data-tool-pane="geek-ntag" hidden>
+        <div class="lab-card-plain">
+          <div class="lab-head">
+              <div>
+                <strong>读取或修改用户页</strong>
+                <p class="micro-note">自动拦截第 0–3 页与锁定位，防止误砖卡</p>
+              </div>
+              <button type="button" class="mini-action accent-action" id="ntag-dump-btn">读取全部页</button>
+            </div>
+            <div class="lab-fields">
+              <input id="ntag-page-pwd" type="text" maxlength="11" placeholder="若贴纸已设密码，在此填 8 位十六进制密码" spellcheck="false">
+              <div class="inline-field-btn">
+                <input id="ntag-write-page-num" type="number" min="4" max="225" placeholder="页号(≥4)" class="narrow-input">
+                <input id="ntag-write-page-hex" type="text" maxlength="11" placeholder="4 字节 Hex（如 00 00 00 00）" spellcheck="false">
+                <button type="button" class="btn-soft compact-action" id="ntag-write-page-btn">写入该页</button>
+              </div>
+            </div>
+            <p class="micro-note lab-status" id="ntag-page-status" hidden></p>
+            <div id="ntag-pages-wrap" hidden>
+              <p id="ntag-pages-meta" class="micro-note"></p>
+              <div id="ntag-pages-list" class="hex-pages-list"></div>
+            </div>
+        </div>
+      </div>
+
+      <!-- Tool: Raw APDU / NfcA Console -->
+      <div class="tool-pane" data-tool-pane="geek-apdu" hidden>
+        <div class="lab-card-plain">
+          <div class="lab-head">
+              <div>
+                <strong>底层报文收发终端</strong>
+                <p class="micro-note">支持 ISO-DEP 与 NfcA 双协议及预设脚本</p>
+              </div>
+              <button type="button" class="mini-action accent-action" id="apdu-run-btn">贴卡执行脚本</button>
+            </div>
+            <div class="uri-presets" id="apdu-presets">
+              <button type="button" class="uri-chip" data-apdu-preset="tunion">交通联合余额</button>
+              <button type="button" class="uri-chip" data-apdu-preset="ndef">NDEF 握手</button>
+              <button type="button" class="uri-chip" data-apdu-preset="pse">银行卡 PPSE</button>
+              <button type="button" class="uri-chip" data-apdu-preset="ntag_ver">NTAG 版本/计数</button>
+            </div>
+            <div class="lab-fields">
+              <select id="apdu-proto">
+                <option value="isodep">ISO-DEP (ISO 14443-4 APDU)</option>
+                <option value="nfca">NfcA (ISO 14443-3A 底层帧)</option>
+              </select>
+              <textarea id="apdu-script" rows="4" placeholder="每行一条十六进制指令（支持 # 注释）" spellcheck="false"></textarea>
+            </div>
+            <p class="micro-note lab-status" id="apdu-status" hidden></p>
+            <pre id="apdu-output" class="log-box hex-dump-box" hidden></pre>
+        </div>
+      </div>
     </div>
   </aside>
 

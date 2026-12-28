@@ -258,10 +258,23 @@ class MainActivity : AppCompatActivity() {
             }
             bgExecutor.execute {
                 val res = try {
-                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IOException("无法读取文件")
-                    if (bytes.size < 1024 || bytes.size > 4096 || bytes.size % 16 != 0) {
-                        throw IllegalArgumentException("文件大小 ${bytes.size} B 非标准 M1 Dump（应为 1024B/2048B/4096B）")
+                    val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(1024)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > 4096) {
+                                throw IllegalArgumentException("文件体积超过 4096 B，非标准 M1 Dump（仅支持 1024B / 2048B / 4096B）")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: throw IOException("无法读取文件")
+                    if (bytes.size !in setOf(1024, 2048, 4096)) {
+                        throw IllegalArgumentException("文件大小 ${bytes.size} B 非标准 M1 Dump（仅支持 1024B / 2048B / 4096B）")
                     }
                     val uidHex = NdefCodec.bytesToHex(bytes.copyOfRange(0, 4), ":")
                     JSONObject().apply {

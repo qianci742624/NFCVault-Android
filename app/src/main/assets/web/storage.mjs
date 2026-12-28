@@ -257,11 +257,15 @@ export function validateTargetTagSnapshot(liveTag, expectedSnapshot) {
 export function createWriteSessionController() {
   let seq = 0;
   let active = null;
+  let settling = null;
   const seenOps = new Set();
 
   return {
     getActive() {
       return active;
+    },
+    getSettling() {
+      return settling;
     },
     isLocked() {
       return Boolean(active);
@@ -281,6 +285,7 @@ export function createWriteSessionController() {
         operation: String(operation || "batch"),
         targetSnapshot: targetSnapshot ? Object.freeze({ ...targetSnapshot }) : null,
       });
+      settling = null;
       active = snapshot;
       let started = false;
       try {
@@ -295,19 +300,29 @@ export function createWriteSessionController() {
       }
       return { ok: true, session: snapshot };
     },
+    markHardwareIdle() {
+      if (active) {
+        settling = active;
+        active = null;
+      }
+    },
     resolveCallback(res) {
       const resSid = String(res?.sessionId || "");
-      if (!active) {
+      let target = null;
+      let fromSettling = false;
+      if (active && (!resSid || resSid === active.sessionId)) {
+        target = active;
+      } else if (settling && resSid && resSid === settling.sessionId) {
+        target = settling;
+        fromSettling = true;
+      } else {
         return { matched: false, stale: Boolean(resSid), duplicate: false, session: null };
-      }
-      if (resSid && resSid !== active.sessionId) {
-        return { matched: false, stale: true, duplicate: false, session: null };
       }
       const opId = res?.opId;
       if (opId !== undefined && opId !== null && String(opId) !== "") {
-        const key = `${active.sessionId}:${opId}`;
+        const key = `${target.sessionId}:${opId}`;
         if (seenOps.has(key)) {
-          return { matched: false, stale: false, duplicate: true, session: active };
+          return { matched: false, stale: false, duplicate: true, session: target };
         }
         seenOps.add(key);
         if (seenOps.size > 200) {
@@ -315,10 +330,14 @@ export function createWriteSessionController() {
           seenOps.delete(first);
         }
       }
-      return { matched: true, stale: false, duplicate: false, session: active };
+      if (fromSettling) {
+        settling = null;
+      }
+      return { matched: true, stale: false, duplicate: false, session: target };
     },
     stop() {
       active = null;
+      settling = null;
     },
   };
 }

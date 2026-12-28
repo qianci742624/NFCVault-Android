@@ -348,7 +348,12 @@ export function initSyncAndSecurity(ctx) {
         renderWallet();
         renderWriteSources();
       } else if (!ok) {
+        const wasRestoring = webdavRestoring;
         webdavRestoring = false;
+        if (wasRestoring) {
+          restoreDecisionSent = true;
+          closePanel();
+        }
       }
       const wasSilent = webdavSilentUpload;
       webdavSilentUpload = false;

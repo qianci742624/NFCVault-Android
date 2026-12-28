@@ -14,8 +14,12 @@ import org.json.JSONObject
 class WalletWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        if (appWidgetIds.isEmpty()) return
+        val store = VaultStore(context.applicationContext)
+        val activeHceId = store.getActiveHceCardId()
+        val activeHceName = store.getActiveHceCardName()
         for (widgetId in appWidgetIds) {
-            updateSingleWidget(context, appWidgetManager, widgetId)
+            updateSingleWidget(context, appWidgetManager, widgetId, activeHceId, activeHceName, topCards)
         }
     }
 
@@ -30,11 +34,15 @@ class WalletWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private fun updateSingleWidget(context: Context, mgr: AppWidgetManager, widgetId: Int) {
-        val store = VaultStore(context.applicationContext)
+    private fun updateSingleWidget(
+        context: Context,
+        mgr: AppWidgetManager,
+        widgetId: Int,
+        activeHceId: String,
+        activeHceName: String,
+        topCards: List<JSONObject>
+    ) {
         val views = RemoteViews(context.packageName, R.layout.widget_wallet)
-        val activeHceId = store.getActiveHceCardId()
-        val activeHceName = store.getActiveHceCardName()
 
         val openAppPi = PendingIntent.getActivity(
             context,

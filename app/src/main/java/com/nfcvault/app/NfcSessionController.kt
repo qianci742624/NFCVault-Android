@@ -47,6 +47,8 @@ internal class NfcSessionController(
     private var writeOpSeq: Long = 0L
     @Volatile private var proToolMode: String = ""
     @Volatile private var proToolParamsJson: String = "{}"
+    @Volatile private var proToolSessionId: String = ""
+    private var proToolSeq: Long = 0L
     @Volatile private var readerModeActive: Boolean = false
     @Volatile private var listenOnlyActive: Boolean = false
     @Volatile private var preferredServiceActive: Boolean = false
@@ -268,11 +270,17 @@ internal class NfcSessionController(
         lastTagAtMs = now
 
         if (mode == MODE_PRO_TOOL) {
-            val (toolName, paramsStr) = synchronized(this) {
+            val opToolName: String
+            val opParamsStr: String
+            val opProSessionId: String
+            synchronized(this) {
                 if (!foreground || nfcMode != MODE_PRO_TOOL) return
-                proToolMode to proToolParamsJson
+                opToolName = proToolMode
+                opParamsStr = proToolParamsJson
+                opProSessionId = proToolSessionId
             }
-            val params = try { JSONObject(paramsStr) } catch (_: Exception) { JSONObject() }
+            val toolName = opToolName
+            val params = try { JSONObject(opParamsStr) } catch (_: Exception) { JSONObject() }
 
             // Continuous UID automation listener stays armed until user toggles it off
             if (toolName == "uid_auto") {
@@ -336,6 +344,7 @@ internal class NfcSessionController(
                 else -> JSONObject().put("ok", false).put("message", "未知工具模式：$toolName")
             }
             result.put("tool", toolName)
+            if (opProSessionId.isNotEmpty()) result.put("proSessionId", opProSessionId)
 
             val ok = result.optBoolean("ok")
             if (!ok) lastTagAtMs = 0L
@@ -343,18 +352,18 @@ internal class NfcSessionController(
             ignoreUntil = SystemClock.elapsedRealtime() + READ_DEBOUNCE_MS
             postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
 
-            // Auto-disarm one-shot hardware tools after execution
+            // Auto-disarm one-shot hardware tools ONLY if the same session token is still active
             synchronized(this) {
-                if (nfcMode == MODE_PRO_TOOL && proToolMode == toolName) {
+                if (nfcMode == MODE_PRO_TOOL && proToolMode == toolName && proToolSessionId == opProSessionId) {
                     clearProToolInternal()
                 }
             }
+            dispatchEvent("onProToolResult", result.toString())
             nfcExecutor.execute {
                 hapticTick(ok)
                 syncNfcRoutingInternal()
                 pushHardwareStatus()
             }
-            dispatchEvent("onProToolResult", result.toString())
             return
         }
 
@@ -392,12 +401,12 @@ internal class NfcSessionController(
                 }
             }
             val ok = result.optBoolean("ok")
+            dispatchEvent("onTagWritten", result.toString())
             nfcExecutor.execute {
                 hapticTick(ok)
                 if (nfcMode != MODE_WRITE) syncNfcRoutingInternal()
                 pushHardwareStatus()
             }
-            dispatchEvent("onTagWritten", result.toString())
             return
         }
 
@@ -424,6 +433,7 @@ internal class NfcSessionController(
         if (nfcMode == MODE_PRO_TOOL) nfcMode = MODE_IDLE
         proToolMode = ""
         proToolParamsJson = "{}"
+        proToolSessionId = ""
     }
 
     fun startProToolMode(toolName: String, paramsJson: String): Boolean {
@@ -431,6 +441,11 @@ internal class NfcSessionController(
         if (toolName.isBlank()) return false
         mainHandler.removeCallbacks(releaseShieldRunnable)
         postScanShieldUntil = 0L
+        val incomingSid = try {
+            JSONObject(paramsJson.ifBlank { "{}" }).optString("__proSessionId", "")
+        } catch (_: Exception) {
+            ""
+        }
         synchronized(this) {
             if (!foreground) return false
             lastTagUid = ""
@@ -438,6 +453,7 @@ internal class NfcSessionController(
             cancelWrite()
             proToolMode = toolName
             proToolParamsJson = paramsJson.ifBlank { "{}" }
+            proToolSessionId = incomingSid.ifBlank { "nat_pro_${++proToolSeq}" }
             nfcMode = MODE_PRO_TOOL
         }
         nfcExecutor.execute {
