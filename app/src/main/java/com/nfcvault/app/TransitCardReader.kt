@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.util.Log
 import android.nfc.Tag
 import android.nfc.tech.IsoDep
 import android.nfc.tech.NfcA
@@ -15,6 +16,8 @@ import java.util.Locale
  * 4. 覆盖交通联合 (T-Union) 及国内常见城市 PBOC 公交卡；同时返回脱敏与分组明文字段供前端按眼睛图标切换。
  */
 object TransitCardReader {
+
+    private const val TAG = "TransitCardReader"
 
     private data class CardAppSpec(
         val name: String,
@@ -257,11 +260,15 @@ object TransitCardReader {
                 sakHex = String.format("%02X", nfcA.sak.toInt() and 0xFF)
                 atqaHex = NdefCodec.bytesToHex(nfcA.atqa, "")
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "Read transit NfcA SAK/ATQA failed", e)
+        }
         try {
             val hist = iso.historicalBytes ?: iso.hiLayerResponse
             if (hist != null && hist.isNotEmpty()) atsHex = NdefCodec.bytesToHex(hist, "")
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "Read transit IsoDep ATS failed", e)
+        }
 
         fun attachRf(obj: JSONObject): JSONObject = obj.apply {
             if (sakHex.isNotEmpty()) put("sak", sakHex)
@@ -326,7 +333,7 @@ object TransitCardReader {
         } catch (e: Exception) {
             fail("读取卡片失败：${e.message ?: "请保持卡片贴合 1 秒"}")
         } finally {
-            try { iso.close() } catch (_: Exception) {}
+            try { iso.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 

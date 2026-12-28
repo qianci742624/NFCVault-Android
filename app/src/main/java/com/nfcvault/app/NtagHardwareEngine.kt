@@ -167,7 +167,7 @@ object NtagHardwareEngine {
         } catch (e: Exception) {
             fail("读取 NTAG 内存页失败：${e.message ?: "贴纸移开过快"}")
         } finally {
-            try { nfcA.close() } catch (_: Exception) {}
+            try { nfcA.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 
@@ -200,7 +200,7 @@ object NtagHardwareEngine {
         } catch (e: Exception) {
             fail("写入第 $pageIndex 页失败：${e.message ?: "可能已设密码或只读"}")
         } finally {
-            try { nfcA.close() } catch (_: Exception) {}
+            try { nfcA.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 
@@ -255,7 +255,7 @@ object NtagHardwareEngine {
         } catch (e: Exception) {
             fail("回写 NTAG .bin 失败：${e.message ?: "贴纸移开过快或已设密码"}")
         } finally {
-            try { nfcA.close() } catch (_: Exception) {}
+            try { nfcA.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 
@@ -303,7 +303,7 @@ object NtagHardwareEngine {
         } catch (e: Exception) {
             fail("设置密码失败：${e.message ?: "若此前已有密码请先填写原密码"}")
         } finally {
-            try { nfcA.close() } catch (_: Exception) {}
+            try { nfcA.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 
@@ -338,7 +338,7 @@ object NtagHardwareEngine {
         } catch (e: Exception) {
             fail("解除密码失败：${e.message ?: "密码不正确或贴纸移开过快"}")
         } finally {
-            try { nfcA.close() } catch (_: Exception) {}
+            try { nfcA.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 
@@ -361,7 +361,7 @@ object NtagHardwareEngine {
         } catch (e: Exception) {
             fail("密码验证失败：${e.message ?: "认证拒绝"}")
         } finally {
-            try { nfcA.close() } catch (_: Exception) {}
+            try { nfcA.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 

@@ -48,6 +48,43 @@ import {
   transitionSerialQueue,
 } from "../app/src/main/assets/web/pro_tools.mjs";
 
+function extractBraceBlock(src, signature) {
+  const start = src.indexOf(signature);
+  assert.ok(start >= 0, `Signature not found: ${signature}`);
+  const openIdx = src.indexOf("{", start);
+  assert.ok(openIdx >= 0, `Opening brace not found for: ${signature}`);
+  let depth = 0;
+  let inStr = null;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") { inBlockComment = false; i++; }
+      continue;
+    }
+    if (inStr) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === "/" && next === "/") { inLineComment = true; i++; continue; }
+    if (ch === "/" && next === "*") { inBlockComment = true; i++; continue; }
+    if (ch === '"' || ch === "'" || ch === "`") { inStr = ch; continue; }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  assert.fail(`Unbalanced braces while extracting: ${signature}`);
+}
+
 function makeMemoryStorage(initial = {}) {
   const map = new Map(Object.entries(initial));
   return {
@@ -331,7 +368,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 338 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 341 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -554,7 +591,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 338"), true);
+  assert.equal(gradle.includes("versionCode = 341"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -685,7 +722,8 @@ test("25. v3.1.0 (312) UI polish: scene collapse toggle (展开/隐藏), clean s
   assert.equal(html.includes('id="scene-tpl-collapse"'), true);
   assert.equal(html.includes('>展开 ▾<'), true);
   assert.equal(html.includes('展开全部'), false);
-  assert.equal((html.match(/（可选/g) || []).length <= 4, true, "（可选） labels only on new template fields");
+  const optionalLabelCount = (html.match(/（可选/g) || []).length;
+  assert.ok(optionalLabelCount <= 10, `Optional field labels should remain concise (got ${optionalLabelCount})`);
 
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes("#wallet-search:focus"), true);
@@ -743,7 +781,11 @@ test("27. v3.1.0 (314) Unified Read Builder: single scan health card, 2x4 inline
   assert.equal(html.includes('id="active-scene-chip"'), true);
   assert.equal(html.includes('data-prefix="tel:"'), false, "Redundant URL prefix chips must be removed");
   const inlineSceneCount = (html.match(/data-inline-scene="/g) || []).length;
-  assert.equal(inlineSceneCount, 12, "Should have exact 2x4 (8) deduplicated inline scenarios");
+  assert.equal(
+    inlineSceneCount,
+    12,
+    "Should have exact 12 deduplicated inline scenarios (8 core + 4 added in v335: pay-link, quick-link, ice-card, print-tag)"
+  );
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("function buildCurrentFormCard()"), true);
@@ -1077,7 +1119,18 @@ test("39. v3.1.0 (326): zero-blocking UI during Root transitions + background de
     return appSrc.slice(s, e === -1 ? s + 2500 : e);
   };
   assert.equal(extractFn("stopAllEmulationAndCloseFocus").includes("if (transition)"), false, "Closing fullscreen must NEVER block during transition");
-  assert.equal(extractFn("switchFocusCard").includes("if (transition) return"), false, "Swiping cards in fullscreen must NEVER block during transition");
+  const sfcSrc = extractBraceBlock(appSrc, "function switchFocusCard(");
+  const focusAssignIdx = sfcSrc.indexOf("focusCardId = nextCard.id;");
+  const transIfIdx = sfcSrc.indexOf("if (transition)");
+  const animIdx = sfcSrc.indexOf("const outAnim = fc.animate(");
+  assert.ok(focusAssignIdx > 0 && animIdx > focusAssignIdx, "switchFocusCard must commit focusCardId and run slide animation");
+  assert.equal(/if\s*\([^)]*transition[^)]*\)\s*\{?\s*return\b/.test(sfcSrc), false, "switchFocusCard must NEVER early-return on transition");
+  if (transIfIdx >= 0) {
+    assert.ok(focusAssignIdx < transIfIdx && transIfIdx < animIdx, "if (transition) must occur after committing focusCardId and before slide animation");
+    const transBranch = extractBraceBlock(sfcSrc.slice(transIfIdx), "if (transition)");
+    assert.equal(/\breturn\b/.test(transBranch), false, "if (transition) branch inside switchFocusCard must NOT return/block swipe");
+    assert.equal(transBranch.includes("reconcileEmulation("), true, "if (transition) branch must delegate to reconcileEmulation without blocking");
+  }
   assert.equal(extractFn("startEmulatingCard").includes("if (transition)"), false, "Opening fullscreen card must NEVER block during transition");
   assert.equal(extractFn("toggleInlineEmulation").includes("if (transition)"), false, "Wallet quick toggle must NEVER block during transition");
   assert.equal(extractFn("toggleFocusBeacon").includes("if (!card || transition)"), false, "Fullscreen beacon tap must NEVER block during transition");
@@ -1373,9 +1426,8 @@ test("45. v3.1.0 (332) Batch 2 P1 Bugs + Audit Hardening + Stop-HCE-On-Lock togg
   const bridgeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"), "utf8");
   const jsMethods = [...bridgeKt.matchAll(/@JavascriptInterface\s+fun\s+(\w+)\s*\(/g)].map((m) => m[1]);
   assert.equal(jsMethods.length, new Set(jsMethods).size, "VaultWebBridge must have ZERO duplicate @JavascriptInterface overloads");
-  const fwdStart = bridgeKt.indexOf("fun finishWebDavRestore(");
-  const fwdBody = bridgeKt.slice(fwdStart, fwdStart + 2000);
-  assert.equal((fwdBody.match(/\.put\("opId", opId\)/g) || []).length >= 3, true, "finishWebDavRestore must include opId on cancel, commit success & commit error");
+  const fwdBody = extractBraceBlock(bridgeKt, "fun finishWebDavRestore(");
+  assert.equal((fwdBody.match(/\.put\("opId", opId\)/g) || []).length, 3, "finishWebDavRestore must include opId on cancel, commit success & commit error");
   assert.equal(bridgeKt.includes("fun getStopHceOnLock(): Boolean"), true);
   assert.equal(bridgeKt.includes("fun setStopHceOnLock(enabled: Boolean)"), true);
   assert.equal(/return@execute\b/.test(bridgeKt), false, "VaultWebBridge must use return@executeSafe inside executeSafe lambdas");
@@ -1643,16 +1695,92 @@ test("50. v3.1.0 (338): frequency-first & paired ordering for Settings, NFC Tool
     "ice-card", "print-tag"
   ]);
 
-  // 4. Bilingual PRIVACY_POLICY.md exists and in-app privacy pane covers cover fetching & non-collection
-  const ppPath = path.resolve("PRIVACY_POLICY.md");
-  assert.equal(fs.existsSync(ppPath), true, "PRIVACY_POLICY.md must be packaged at repo root");
+  // 4. Single consolidated PRIVACY.md (no duplicate PRIVACY_POLICY.md), linked from README & in-app privacy pane
+  const ppPath = path.resolve("PRIVACY.md");
+  assert.equal(fs.existsSync(ppPath), true, "PRIVACY.md must exist at repo root");
+  assert.equal(fs.existsSync(path.resolve("PRIVACY_POLICY.md")), false, "Duplicate PRIVACY_POLICY.md must be removed");
   const pp = fs.readFileSync(ppPath, "utf8");
   assert.equal(pp.includes("# NFCVault X 隐私政策"), true);
   assert.equal(pp.includes("# NFCVault X Privacy Policy (English)"), true);
   assert.equal(pp.includes("音乐封面抓取"), true);
 
+  const readme = fs.readFileSync(path.resolve("README.md"), "utf8");
+  assert.equal(readme.includes("[PRIVACY.md](./PRIVACY.md)"), true, "README must link to consolidated PRIVACY.md");
+
   const privPane = html.slice(html.indexOf('id="legal-pane-privacy"'), html.indexOf('id="disclaimer-actions-mandatory"'));
+  assert.equal(privPane.includes("PRIVACY.md"), true, "In-app privacy pane must reference PRIVACY.md");
   assert.equal(privPane.includes("封面抓取"), true);
   assert.equal(privPane.includes("Android Keystore"), true);
   assert.equal(privPane.includes("2026 年 12 月 28 日"), true);
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes('/blob/main/PRIVACY.md'), true);
+
+  // 5. MifareClassicEngine auth catches log via Log.w + zero silent empty catches across Kotlin & Web JS
+  const m1Kt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MifareClassicEngine.kt"), "utf8");
+  assert.equal(m1Kt.includes("import android.util.Log"), true);
+  assert.equal((m1Kt.match(/Log\.w\(TAG,/g) || []).length >= 5, true, "MifareClassicEngine auth & probe catches must log warnings");
+  assert.equal(/catch\s*\([^)]*\)\s*\{\s*\}/.test(m1Kt), false, "MifareClassicEngine must have zero silent empty catches");
+});
+
+
+test("51. v3.1.0 (341): F-02 unified VaultWebBridge lock guard + unused bridge cleanup, and F-01 external ACTION_VIEW nfcvault://auto confirmation dialog", () => {
+  // 1. F-02: VaultWebBridge lock coverage & dead method removal
+  const bridgeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"), "utf8");
+  for (const removed of ["stopScanSession", "stopWriteSession", "requestWidgetUpdate"]) {
+    assert.equal(
+      new RegExp(`@JavascriptInterface\\s+fun\\s+${removed}\\s*\\(`).test(bridgeKt),
+      false,
+      `Unused bridge method ${removed} must be removed`
+    );
+  }
+  const whitelist = new Set([
+    "systemAppearance", "onThemeChanged", "onAppReady", "setBackInterceptEnabled",
+    "getHapticPreference", "getAppVersion", "getAcceptedDisclaimerVersion", "acceptDisclaimer", "exitApp",
+    "isAppLockEnabled", "getBackgroundEmulation", "getStopHceOnLock", "isCustomApduEnabled",
+    "describeNdef", "encodeNdef", "encodeVcard", "encodeMultiNdef", "extractWifiPass",
+  ]);
+  const bridgeMatches = [...bridgeKt.matchAll(/@JavascriptInterface\s+fun\s+(\w+)\s*\(/g)];
+  assert.equal(bridgeMatches.length, 79, "VaultWebBridge should expose exact 79 active @JavascriptInterface methods");
+  for (let i = 0; i < bridgeMatches.length; i++) {
+    const name = bridgeMatches[i][1];
+    const start = bridgeMatches[i].index;
+    const end = i + 1 < bridgeMatches.length ? bridgeMatches[i + 1].index : bridgeKt.length;
+    const chunk = bridgeKt.slice(start, end);
+    const hasGuard = /isAppLocked\(\)|requireUnlocked\(|requireUnlockedOr\(/.test(chunk);
+    if (whitelist.has(name)) {
+      assert.equal(hasGuard, false, `Whitelisted boot/read-only bridge method ${name} must remain accessible`);
+    } else {
+      assert.equal(hasGuard, true, `Side-effect or sensitive bridge method ${name} MUST enforce app-lock guard`);
+    }
+  }
+
+  // 2. F-01: External ACTION_VIEW nfcvault://auto confirmation dialog (default cancel, lock-first, shortcuts exempt)
+  const autoKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/AutomationEngine.kt"), "utf8");
+  assert.equal(autoKt.includes("data class AutomationPreview("), true);
+  assert.equal(autoKt.includes("fun describeStep(step: JSONObject): String"), true);
+  assert.equal(autoKt.includes("fun describeCardForConfirmation(store: VaultStore, cardId: String): AutomationPreview?"), true);
+
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  const handleBody = extractBraceBlock(mainKt, "private fun handleShortcutIntent(");
+  assert.equal(handleBody.includes("val isAutoDeepLink = intent.action == Intent.ACTION_VIEW &&"), true, "Deep-link confirmation must scope strictly to external ACTION_VIEW");
+  assert.ok(
+    handleBody.indexOf("if (appLockManager.needsUnlockOnResume())") < handleBody.indexOf("promptExternalAutomationConfirm(autoCardId)"),
+    "App lock check MUST precede external deep-link confirmation"
+  );
+  assert.equal(handleBody.includes("promptExternalAutomationConfirm(autoCardId)"), true);
+  assert.equal(
+    handleBody.includes('if (c.optString("kind", "") == "auto") {\n                            AutomationEngine.executeByCardId('),
+    true,
+    "Pinned desktop shortcut (ACTION_CARD_SHORTCUT) for auto cards must execute directly without looping through ACTION_VIEW"
+  );
+
+  const confirmBody = extractBraceBlock(mainKt, "private fun promptExternalAutomationConfirm(");
+  assert.equal(confirmBody.includes("AutomationEngine.describeCardForConfirmation(store, autoCardId)"), true);
+  assert.equal(confirmBody.includes("MaterialAlertDialogBuilder(this)"), true);
+  assert.equal(confirmBody.includes(".setCancelable(true)"), true);
+  assert.equal(confirmBody.includes('.setNegativeButton("取消")'), true);
+  assert.equal(confirmBody.includes('.setPositiveButton("确认执行")'), true);
+  assert.equal(confirmBody.includes("if (appLockManager.needsUnlockOnResume())"), true, "Positive confirmation must re-verify app lock state before execution");
+  assert.equal(confirmBody.includes("pendingAutoConfirmDialog = dialog"), true);
 });

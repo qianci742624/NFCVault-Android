@@ -6226,6 +6226,7 @@ syncCtrl = initSyncAndSecurity({
 const DISCLAIMER_VERSION = "v1";
 const DISCLAIMER_KEY = "nfcvault-disclaimer-version";
 const GITHUB_REPO_URL = "https://github.com/qianci742624/NFCVault-Android";
+const PRIVACY_DOC_URL = `${GITHUB_REPO_URL}/blob/main/PRIVACY.md`;
 
 function switchLegalTab(tab = "disclaimer") {
   const isPrivacy = tab === "privacy";
@@ -6276,7 +6277,9 @@ function checkFirstLaunchDisclaimer() {
   let accepted = "";
   try {
     accepted = bridge?.getAcceptedDisclaimerVersion?.() || localStorage.getItem(DISCLAIMER_KEY) || "";
-  } catch {}
+  } catch (err) {
+    console.warn("[NFCVault:disclaimer.check]", err);
+  }
   if (accepted !== DISCLAIMER_VERSION) {
     openDisclaimerModal(true, "disclaimer");
   }

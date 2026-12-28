@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.util.Log
 import android.nfc.FormatException
 import android.nfc.NdefMessage
 import android.nfc.NdefRecord
@@ -17,6 +18,8 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 
 object NdefCodec {
+
+    private const val TAG = "NdefCodec"
 
     fun bytesToHex(bytes: ByteArray, sep: String = ":"): String {
         if (bytes.isEmpty()) return ""
@@ -325,7 +328,7 @@ object NdefCodec {
             } catch (e: Exception) {
                 writeResult(false, uidHex, 0, 0, false, "写入异常：${e.message ?: "未知错误"}")
             } finally {
-                try { ndef.close() } catch (_: Exception) {}
+                try { ndef.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
             }
         }
 
@@ -345,7 +348,7 @@ object NdefCodec {
             } catch (e: Exception) {
                 writeResult(false, uidHex, 0, 0, false, "格式化异常：${e.message ?: "未知错误"}")
             } finally {
-                try { formatable.close() } catch (_: Exception) {}
+                try { formatable.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
             }
         }
 
@@ -389,7 +392,8 @@ object NdefCodec {
                 sakHex = String.format("%02X", nfcA.sak.toInt() and 0xFF)
                 atqaHex = bytesToHex(nfcA.atqa, "")
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Read NfcA SAK/ATQA failed", e)
         }
         try {
             val iso = IsoDep.get(tag)
@@ -397,7 +401,8 @@ object NdefCodec {
             if (hist != null && hist.isNotEmpty()) {
                 atsHex = bytesToHex(hist, "")
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Read IsoDep ATS failed", e)
         }
 
         var rawNdefBytes: ByteArray? = null
@@ -427,7 +432,7 @@ object NdefCodec {
                     } catch (_: Exception) {
                         ioFailed = true
                     } finally {
-                        try { ndef.close() } catch (_: Exception) {}
+                        try { ndef.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
                     }
                 }
                 if (msg != null && msg.records.isNotEmpty()) {
@@ -619,10 +624,11 @@ object NdefCodec {
                         }
                     }
                 } finally {
-                    try { nfcA.close() } catch (_: Exception) {}
+                    try { nfcA.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "NTAG GET_VERSION chip model probe failed", e)
         }
 
         // Heuristic fallback by SAK / maxSize / tech

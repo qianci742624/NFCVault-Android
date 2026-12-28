@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.util.Log
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -223,6 +224,7 @@ class QrScanActivity : AppCompatActivity() {
         try {
             bgThread?.join(500)
         } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
         bgThread = null
         bgHandler = null
@@ -322,7 +324,8 @@ class QrScanActivity : AppCompatActivity() {
                         captureSession = session
                         try {
                             session.setRepeatingRequest(builder.build(), null, bgHandler)
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Camera setRepeatingRequest failed", e)
                         }
                     }
 
@@ -419,11 +422,11 @@ class QrScanActivity : AppCompatActivity() {
     }
 
     private fun closeCamera() {
-        try { captureSession?.close() } catch (_: Exception) {}
+        try { captureSession?.close() } catch (_: Exception) { /* close() cleanup: ignore camera teardown error */ }
         captureSession = null
-        try { cameraDevice?.close() } catch (_: Exception) {}
+        try { cameraDevice?.close() } catch (_: Exception) { /* close() cleanup: ignore camera teardown error */ }
         cameraDevice = null
-        try { imageReader?.close() } catch (_: Exception) {}
+        try { imageReader?.close() } catch (_: Exception) { /* close() cleanup: ignore camera teardown error */ }
         imageReader = null
         previewRequestBuilder = null
         torchOn = false
@@ -446,7 +449,8 @@ class QrScanActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator?.vibrate(VibrationEffect.createOneShot(40L, VibrationEffect.DEFAULT_AMPLITUDE))
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "QR scan haptic feedback failed", e)
         }
     }
 
@@ -510,6 +514,7 @@ class QrScanActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val TAG = "QrScanActivity"
         const val EXTRA_QR_CODE = "extra_qr_code"
         const val RESULT_PICK_GALLERY = RESULT_FIRST_USER + 1
     }

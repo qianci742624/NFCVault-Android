@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.util.Log
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -25,6 +26,8 @@ import java.nio.charset.StandardCharsets
  * Includes smart auto-play music deep-linking, WeChat shortcut routing, and Android 11+ safe app launching.
  */
 object LocalTriggerEngine {
+
+    private const val TAG = "LocalTriggerEngine"
 
     private const val PKG_WECHAT = "com.tencent.mm"
     private const val PKG_NETEASE = "com.netease.cloudmusic"
@@ -356,7 +359,8 @@ object LocalTriggerEngine {
                 if (tryStartActivity(context, intent)) {
                     return result(true, "已拉起系统 Wi-Fi 连接确认：$ssid")
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Wi-Fi suggestion panel launch failed", e)
             }
         }
 
@@ -464,7 +468,8 @@ object LocalTriggerEngine {
         try {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText(label, text))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Clipboard copy failed", e)
         }
     }
 

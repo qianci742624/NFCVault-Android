@@ -546,7 +546,8 @@ internal class NfcSessionController(
                 activity.applicationContext,
                 ComponentName(activity.applicationContext, NfcQuickTileService::class.java)
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "QuickTile requestListeningState failed", e)
         }
     }
 

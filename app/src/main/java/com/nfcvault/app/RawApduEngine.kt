@@ -75,7 +75,7 @@ object RawApduEngine {
             } catch (e: Exception) {
                 fail("NfcA 连接失败：${e.message ?: "请贴稳卡片"}")
             } finally {
-                try { nfcA.close() } catch (_: Exception) {}
+                try { nfcA.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
             }
         }
 
@@ -125,7 +125,7 @@ object RawApduEngine {
         } catch (e: Exception) {
             fail("ISO-DEP 连接失败：${e.message ?: "请贴稳卡片"}")
         } finally {
-            try { iso.close() } catch (_: Exception) {}
+            try { iso.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 

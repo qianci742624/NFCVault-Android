@@ -18,9 +18,10 @@
 
 ## 权限与隐私
 
-- 申请权限：`NFC`、`VIBRATE`、`INTERNET`（仅用于用户主动配置的 WebDAV 加密同步）、`USE_BIOMETRIC`（应用锁）、`FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` / `POST_NOTIFICATIONS`（可选后台 HCE 保活通知）
-- 卡片数据与卡面图片默认仅存在 App 私有目录；WebDAV 凭据由 Android Keystore AES-256-GCM 加密，同步内容在本地 AES-256-GCM 加密后上传
+- 申请权限：`NFC`、`CAMERA`（离线扫码）、`VIBRATE`、`INTERNET`（仅用于用户主动配置的 WebDAV 加密同步与音乐封面抓取）、`USE_BIOMETRIC`（应用锁）、`FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` / `POST_NOTIFICATIONS`（可选后台 HCE 保活通知）
+- 卡片数据与卡面图片默认仅存在 App 私有目录；银行卡/交通卡数据不写入读取历史、不落盘；WebDAV 凭据由 Android Keystore AES-256-GCM 加密，同步内容在本地 AES-256-GCM 加密后上传
 - Root 功能仅在用户主动使用时调用，只处理 `libnfc*.conf` 配置的挂载与还原
+- 完整隐私政策（中英双语）：[PRIVACY.md](./PRIVACY.md)
 
 ## 安装
 

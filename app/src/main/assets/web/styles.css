@@ -72,6 +72,7 @@
   }
 }
 
+/* Kept priority override: cold-start guard suppresses all transitions & dock flash before first paint */
 html.is-booting,
 html.is-booting *,
 html.is-booting *::before,
@@ -159,15 +160,13 @@ body {
   font-size: 0.875rem;
   line-height: 1.5;
   background-color: var(--bg);
-  background-image:
-    radial-gradient(56rem 28rem at 15% -6%, var(--bg-glow-1), transparent 64%),
-    radial-gradient(48rem 26rem at 88% 2%, var(--bg-glow-2), transparent 60%);
-  background-attachment: fixed;
+  background-image: none;
   color: var(--text);
   transition: background-color 0.25s ease, color 0.25s ease;
 }
 
 h1, h2, h3, p { margin: 0; }
+/* Kept priority override: global [hidden] guarantees display:none over flex/grid component rules */
 [hidden] { display: none !important; }
 
 /* Topbar */
@@ -178,10 +177,10 @@ h1, h2, h3, p { margin: 0; }
   padding-top: var(--safe-top);
   padding-left: max(18px, var(--safe-left));
   padding-right: max(18px, var(--safe-right));
-  background: var(--nav-bg);
+  background: var(--bg);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  border-bottom: 1px solid var(--hairline);
+  border: 0;
 }
 
 .topbar-inner {
@@ -274,7 +273,6 @@ h1 { font-size: 1.85rem; font-weight: 680; letter-spacing: -0.04em; line-height:
 h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
 
 /* Card materials: metallic gradients, fine brushed sheen & physical elevation */
-.wallet-card, .focus-card { position: relative; overflow: hidden; color: #ffffff; }
 [data-card-theme="copper"], [data-theme-card="copper"] { --card-color: #b5633a; }
 [data-card-theme="obsidian"], [data-theme-card="obsidian"] { --card-color: #24262b; }
 [data-card-theme="sage"], [data-theme-card="sage"] { --card-color: #2b6e5d; }
@@ -289,6 +287,9 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   border: 0;
 }
 .wallet-card, .focus-card {
+  position: relative;
+  overflow: hidden;
+  color: #ffffff;
   background: var(--card-color, #32618c);
   background-clip: padding-box;
   border: 0;
@@ -329,6 +330,7 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   touch-action: pan-y;
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
+  will-change: transform;
 }
 
 /* True Google Wallet tight overlap: every upper card reveals a crisp ~68px header strip */
@@ -471,17 +473,16 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   align-items: flex-start;
   justify-content: center;
   padding: calc(var(--safe-top) + 76px) max(18px, var(--safe-right)) calc(32px + var(--safe-bottom)) max(18px, var(--safe-left));
-  background: var(--focus-bg);
+  background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  opacity: 0;
+  opacity: 1;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.28s var(--ease-spring), visibility 0.28s linear;
+  transition: none;
 }
 
 .focus-stage.is-open {
-  opacity: 1;
   visibility: visible;
   pointer-events: auto;
 }
@@ -492,12 +493,6 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   flex-direction: column;
   align-items: center;
   gap: 28px;
-  transform: translate3d(0, 26px, 0) scale(0.93);
-  transition: transform 0.34s var(--ease-spring);
-}
-
-.focus-stage.is-open .focus-inner {
-  transform: translate3d(0, 0, 0) scale(1);
 }
 
 /* Centered Circular Contactless Beacon */
@@ -562,6 +557,7 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   justify-content: space-between;
   gap: 10px;
   cursor: pointer;
+  touch-action: none;
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
 }
@@ -609,10 +605,7 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   min-width: 0;
   flex: 1 1 auto;
 }
-.focus-card-bottom[hidden],
-.wallet-card-bottom[hidden] {
-  display: none !important;
-}
+
 
 .focus-card-summary {
   font-size: 0.75rem;
@@ -741,7 +734,7 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
 }
 .empty-icon svg { width: 24px; height: 24px; }
 .empty-title { font-size: 0.9375rem; font-weight: 630; }
-.compact-btn { width: auto !important; padding: 0 20px !important; margin-top: 8px; }
+.btn-soft.compact-btn { width: auto; padding: 0 20px; margin-top: 8px; }
 
 /* Forms & Controls */
 .mini-action {
@@ -775,7 +768,7 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 .radar-box.is-scanning { border-color: var(--accent); background: var(--accent-soft); }
-.radar-icon { width: 40px; height: 40px; border-radius: 12px; background: var(--surface); color: var(--accent); display: grid; place-items: center; flex-shrink: 0; }
+.radar-icon { position: relative; width: 40px; height: 40px; border-radius: 12px; background: var(--surface); color: var(--accent); display: grid; place-items: center; flex-shrink: 0; }
 .radar-icon svg { width: 19px; height: 19px; }
 .radar-text {
   min-width: 0;
@@ -1057,8 +1050,6 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
     align-items: start;
   }
 
-  .tab-panel { display: flex !important; flex-direction: column; animation: none; }
-
   .focus-inner {
     width: min(440px, 90vw);
     gap: 16px;
@@ -1190,15 +1181,15 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
   flex: 1 1 auto;
 }
 
-.compact-action {
-  height: 36px !important;
-  font-size: 0.78125rem !important;
-  padding: 0 14px !important;
-  width: auto !important;
+:is(.btn-primary, .btn-soft, .btn-ghost, .btn-danger).compact-action {
+  height: 36px;
+  font-size: 0.78125rem;
+  padding: 0 14px;
+  width: auto;
   flex: 1 1 auto;
 }
 
-/* Long-Press Drag-and-Drop Reorder Mechanics */
+/* Long-Press Drag-and-Drop Reorder Mechanics (kept priority override: locks touch scroll & kills transitions mid-drag) */
 .wallet-card.is-armed {
   touch-action: none !important;
   opacity:.9;
@@ -1229,11 +1220,6 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
 
 .landscape-segment {
   display: none;
-}
-
-.preview-write-btn {
-  margin-top: 4px;
-  width: 100% !important;
 }
 
 .radar-box.is-success {
@@ -1402,8 +1388,8 @@ section.tab-panel.is-active {
 
 /* Landscape Split-View: Left = Wallet Stack, Right = Read / Write Segmented */
 @media (min-width: 720px), (orientation: landscape) and (min-width: 560px) {
-  .pane-primary.tab-panel {
-    display: flex !important;
+  .workspace > section.pane-primary.tab-panel {
+    display: flex;
     flex-direction: column;
     animation: none;
   }
@@ -1438,12 +1424,12 @@ section.tab-panel.is-active {
     box-shadow: var(--shadow-thumb);
   }
 
-  .secondary-grid > .tab-panel {
-    display: none !important;
+  .workspace .secondary-grid > section.tab-panel {
+    display: none;
   }
 
-  .secondary-grid > .tab-panel.is-split-active {
-    display: block !important;
+  .workspace .secondary-grid > section.tab-panel.is-split-active {
+    display: block;
   }
 }
 
@@ -1524,11 +1510,11 @@ section.tab-panel.is-active {
 }
 
 .focus-card #focus-card-wave {
-  background: transparent !important;
+  background: transparent;
 }
 .focus-card #focus-card-wave .nfc-wave-icon {
   opacity: 0.65;
-  animation: none !important;
+  animation: none;
 }
 
 .quick-pulse {
@@ -1567,17 +1553,16 @@ section.tab-panel.is-active {
 }
 
 /* Inline Trigger Feedback (mirrors fullscreen emerald beacon feedback) */
-.wallet-card .quick-emulate-btn.is-tapped,
-.wallet-card .card-wave-badge.is-tapped {
-  transform: scale(1.12) !important;
-  background: #10b981 !important;
-  color: #ffffff !important;
+#wallet-stack .wallet-card :is(.quick-emulate-btn, .card-wave-badge).is-tapped {
+  transform: scale(1.12);
+  background: #10b981;
+  color: #ffffff;
   box-shadow: 0 4px 16px rgba(16, 185, 129, 0.45);
 }
 
-.wallet-card :is(.quick-emulate-btn, .card-wave-badge).is-tapped .nfc-wave-icon {
-  color: #ffffff !important;
-  opacity: 1 !important;
+#wallet-stack .wallet-card :is(.quick-emulate-btn, .card-wave-badge).is-tapped .nfc-wave-icon {
+  color: #ffffff;
+  opacity: 1;
 }
 
 .wallet-card :is(.quick-emulate-btn, .card-wave-badge).is-tapped .quick-tap-ripple {
@@ -1778,8 +1763,6 @@ section.tab-panel.is-active {
 }
 
 /* Motion and navigation */
-body { background-image:none; }
-.topbar { background:var(--bg); border:0; backdrop-filter:none; -webkit-backdrop-filter:none; }
 #add-card { display:none; border:none; border-radius:50%; padding:0; cursor:pointer; transition:transform 160ms ease; }
 .dock-track { position:absolute; inset:4px; pointer-events:none; }
 #indicator { height:100%; width:25%; border-radius:40px; background:var(--well); }
@@ -1789,18 +1772,6 @@ body { background-image:none; }
 .dock-btn.is-active svg { animation:glyphPop 350ms ease-in-out; fill-opacity:.23; stroke-width:2.35; }
 @keyframes glyphPop { 50% {transform:scale(1.1)} }
 /* Google Wallet exact top-anchored stage + M3 Container Transform */
-.wallet-card {
-  will-change: transform;
-}
-.focus-stage {
-  background: transparent;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  opacity: 1;
-  visibility: hidden;
-  pointer-events: none;
-  transition: none;
-}
 .focus-stage::before {
   content: "";
   position: fixed;
@@ -1811,10 +1782,6 @@ body { background-image:none; }
   opacity: 0;
   will-change: opacity;
   transition: opacity 190ms cubic-bezier(0.2, 0, 0, 1);
-}
-.focus-stage.is-open {
-  visibility: visible;
-  pointer-events: auto;
 }
 .focus-stage.is-open::before {
   opacity: 1;
@@ -1877,8 +1844,8 @@ body { background-image:none; }
   z-index: 2;
   width: min(464px, 100%);
   gap: 0;
-  transform: none !important;
-  transition: none !important;
+  transform: none;
+  transition: none;
 }
 .focus-stage .focus-card {
   position: relative;
@@ -1970,7 +1937,7 @@ body { background-image:none; }
   100% { transform: scale(1.92); opacity: 0; }
 }
 #focus-tap-badge {
-  display: none !important;
+  display: none;
 }
 .focus-stage .focus-meta {
   margin-top: 14px;
@@ -2002,9 +1969,9 @@ body { background-image:none; }
 .focus-stage:not(.is-open) .focus-beacon::after,
 .focus-stage:not(.is-open) .beacon-dots i,
 .focus-stage.is-closing .beacon-dots i { animation-play-state: paused; }
+/* Kept priority override: kills breathing animation on close to prevent opacity ghost residue */
 .focus-stage:not(.is-open) .focus-beacon,
 .focus-stage.is-closing .focus-beacon { animation: none !important; }
-.radar-icon { position:relative; }
 .is-scanning .radar-icon::before,.is-scanning .radar-icon::after {
   content:""; position:absolute; inset:0; border:1px solid var(--accent); border-radius:inherit;
   animation:beaconWave 1800ms ease-out infinite; pointer-events:none;
@@ -2028,16 +1995,13 @@ body { background-image:none; }
     will-change:transform, opacity;
   }
   .pane-primary.departing { display:flex; flex-direction:column; }
-  .radar-box { flex-direction:column; padding:26px 12px 18px; text-align:center; gap:18px; border-radius:22px; }
-  .radar-icon { width:64px; height:64px; border-radius:50%; }
-  .radar-icon svg { width:34px; height:34px; }
-  .radar-text strong { font-size: 1.0625rem; }
 }
 @media (max-height:520px) and (orientation:landscape) {
   .focus-inner { max-height:100%; overflow:auto; }
   .focus-stage .focus-beacon { width:56px; height:56px; margin-bottom:16px; }
   .focus-stage .focus-beacon svg { width:26px; height:26px; }
 }
+/* Kept priority override: reduced/off motion preference disables all component transitions & animations */
 [data-motion="off"] *, [data-motion="off"] *::after, [data-motion="off"] *::before {
   transition:none !important; animation:none !important; scroll-behavior:auto !important;
 }
@@ -2054,16 +2018,15 @@ body { background-image:none; }
 .menu-row:not(:last-child)::after { content:""; position:absolute; left:56px; right:18px; bottom:0; height:1px; background:var(--hairline); pointer-events:none; transition:opacity 110ms ease; }
 .menu-row:active::after { opacity:0; }
 .tool:not(:last-child) { border-bottom:1px solid var(--hairline); }
-.menu-row:active,.tool:active { background:rgba(15, 23, 42, 0.11); transform:none !important; }
-:root[data-effective="dark"] .menu-row:active,:root[data-effective="dark"] .tool:active { background:rgba(255, 255, 255, 0.11); transform:none !important; }
+button.menu-row:active:not(:disabled), button.tool:active:not(:disabled) { background:rgba(15, 23, 42, 0.11); transform:none; }
+:root[data-effective="dark"] button.menu-row:active:not(:disabled), :root[data-effective="dark"] button.tool:active:not(:disabled) { background:rgba(255, 255, 255, 0.11); transform:none; }
 .group-caption { font-size: 0.875rem; font-weight:600; color:var(--text-secondary); margin:24px 14px 9px; }
-.tools { background:var(--well); border-radius:18px; }
+.tools { background:var(--well); border-radius:18px; margin-bottom:20px; }
 .tool { display:grid; gap:5px; padding:16px; font-size: 0.9375rem; }
 .tool small { color:var(--muted); font-size: 0.75rem; }
 .tool:disabled { opacity:.55; }
 #write-wipe-btn strong,#task-ok { color:var(--danger); }
-#confirm-task { color:var(--text); background:var(--surface); width:min(90%,360px); border:0; border-radius:26px; padding:24px; }
-#confirm-task::backdrop { background:rgba(14,19,30,.45); }
+#confirm-task { color:var(--text); background:var(--surface); }
 #task-copy { line-height:1.7; margin:12px 0 22px; color:var(--text-secondary); }
 #confirm-task>div { display:flex; gap:12px; }
 #confirm-task button { flex:1; border-radius:28px; min-height:44px; }
@@ -2072,6 +2035,7 @@ body { background-image:none; }
   opacity: 1;
   transform: translate3d(0, 0, 0);
 }
+/* Kept priority override: guarantees instant Frame-0 snap before .is-animating transition starts */
 .detail.is-entering {
   opacity: 0;
   transform: translate3d(12px, 0, 0);
@@ -2087,7 +2051,6 @@ body { background-image:none; }
 #settings-sheet .sheet-head { margin-bottom:22px; }
 #batch-row { margin:4px 0; }
 #write-result-bar { overflow-wrap:anywhere; }
-.tools { margin-bottom:20px; }
 .tools .tool { position:relative; padding:12px 32px 12px 16px; }
 .tools .tool::after { content:"›"; position:absolute; right:14px; font:24px sans-serif; color:var(--muted); }
 [data-panel="write"] .write-section-title {
@@ -2107,8 +2070,6 @@ body { background-image:none; }
 [data-panel="write"] .tool strong { font-weight: 600; }
 [data-panel="write"] .tool small { font-size: .78125rem; }
 [data-panel="write"] .tool::after { top: 50%; transform: translateY(-50%); }
-[data-panel="write"] .radar-box { padding-block:14px; gap:12px; }
-[data-panel="write"] .radar-icon { width:48px; height:48px; }
 
 .focus-detail-link {
   margin-top: 2px;
@@ -2186,15 +2147,7 @@ body { background-image:none; }
   -webkit-font-smoothing: antialiased;
   text-rendering: geometricPrecision;
 }
-.focus-card {
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-}
-
 /* Google Wallet horizontal swipe-to-switch card dots */
-.focus-card {
-  touch-action: none;
-}
 .focus-dots {
   display: flex;
   align-items: center;
@@ -2345,7 +2298,7 @@ body { background-image:none; }
   pointer-events: none;
 }
 :is(.wallet-card, .focus-card).is-pure-image :is(.wallet-card-bottom, .focus-card-bottom) {
-  display: none !important;
+  display: none;
 }
 
 .bg-thumb.is-tappable {
@@ -2374,20 +2327,28 @@ body { background-image:none; }
 }
 .bg-editor-sheet {
   z-index: 95;
+  padding-top: 10px;
+}
+.bg-editor-sheet .sheet-head {
+  margin-bottom: 8px;
 }
 .bg-editor-head-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 .bg-editor-preview-wrap {
-  margin-top: 2px;
-  margin-bottom: 12px;
-  padding: 10px;
-  border-radius: 20px;
+  margin-top: 0;
+  margin-bottom: 8px;
+  padding: 8px;
+  border-radius: 18px;
   background: var(--bg);
 }
 .bg-editor-card {
+  max-width: 268px;
+  min-height: 152px;
+  margin: 0 auto;
+  padding: 14px 16px;
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -2398,18 +2359,19 @@ body { background-image:none; }
 }
 .bg-editor-hint {
   text-align: center;
-  margin-top: 8px;
+  margin-top: 5px;
+  font-size: 0.6875rem;
 }
 .bg-editor-controls {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 14px;
+  gap: 6px;
+  margin-bottom: 10px;
 }
 .bg-slider-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 .bg-slider-head {
   display: flex;
@@ -2427,7 +2389,7 @@ body { background-image:none; }
 }
 .bg-slider-row input[type="range"] {
   width: 100%;
-  height: 30px;
+  height: 24px;
   margin: 0;
   padding: 0;
   accent-color: var(--accent);
@@ -2436,11 +2398,13 @@ body { background-image:none; }
 .bg-editor-seg-group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   margin-top: 2px;
 }
 .bg-pure-row {
   margin-top: 2px;
+  padding-top: 2px;
+  padding-bottom: 2px;
 }
 
 /* Swipe-left to delete temporary write draft */
@@ -2582,52 +2546,9 @@ body { background-image:none; }
   background: var(--hairline);
 }
 
-/* Compact Custom Card-Face Editor so Done CTA fits on first screen */
-.bg-editor-sheet {
-  padding-top: 10px;
-}
-.bg-editor-sheet .sheet-head {
-  margin-bottom: 8px;
-}
-.bg-editor-head-actions {
-  gap: 6px;
-}
 .mini-action.danger-mini {
   background: var(--danger-soft);
   color: var(--danger);
-}
-.bg-editor-preview-wrap {
-  margin-top: 0;
-  margin-bottom: 8px;
-  padding: 8px;
-  border-radius: 18px;
-}
-.bg-editor-card {
-  max-width: 268px;
-  min-height: 152px;
-  margin: 0 auto;
-  padding: 14px 16px;
-}
-.bg-editor-hint {
-  margin-top: 5px;
-  font-size: 0.6875rem;
-}
-.bg-editor-controls {
-  gap: 6px;
-  margin-bottom: 10px;
-}
-.bg-slider-row {
-  gap: 2px;
-}
-.bg-slider-row input[type="range"] {
-  height: 24px;
-}
-.bg-editor-seg-group {
-  gap: 6px;
-}
-.bg-pure-row {
-  padding-top: 2px;
-  padding-bottom: 2px;
 }
 
 /* Collapsible Write Sources */
@@ -2705,8 +2626,8 @@ html, body { overscroll-behavior: none; }
 .lab-head .micro-note {
   margin: 3px 0 0;
 }
-.danger-text {
-  color: var(--danger, #d93b3b) !important;
+:is(p, span, button).danger-text {
+  color: var(--danger, #d93b3b);
 }
 .danger-mini {
   background: color-mix(in srgb, var(--danger, #d93b3b) 13%, transparent);
@@ -2845,18 +2766,20 @@ html, body { overscroll-behavior: none; }
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
+.lab-btn-row-3 > :is(.btn-primary, .btn-soft, .btn-ghost, .btn-danger).compact-action,
 .lab-btn-row-3 > button {
-  padding-inline: 8px !important;
-  font-size: 0.78125rem !important;
+  padding-inline: 8px;
+  font-size: 0.78125rem;
 }
 .edit-quick-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
+.edit-quick-row > :is(.btn-primary, .btn-soft, .btn-ghost, .btn-danger).compact-action,
 .edit-quick-row > button {
-  padding-inline: 6px !important;
-  font-size: 0.75rem !important;
+  padding-inline: 6px;
+  font-size: 0.75rem;
 }
 .inline-field-btn {
   display: flex;
@@ -3052,9 +2975,6 @@ html, body { overscroll-behavior: none; }
   font-size: 0.78125rem;
   color: var(--text);
 }
-.scan-asset-bar[hidden] {
-  display: none !important;
-}
 .root-rf-box {
   margin-top: 8px;
   padding-top: 10px;
@@ -3100,9 +3020,6 @@ html, body { overscroll-behavior: none; }
   gap: 8px;
   margin-top: 10px;
 }
-.scan-ctx-actions[hidden] {
-  display: none !important;
-}
 
 /* Clean Transit / Bank Card Result Box (No squeezed text, default masked + eye button) */
 .transit-card-box {
@@ -3113,9 +3030,6 @@ html, body { overscroll-behavior: none; }
   flex-direction: column;
   gap: 10px;
   margin-bottom: 10px;
-}
-.transit-card-box[hidden] {
-  display: none !important;
 }
 .transit-head-row {
   display: flex;
@@ -3190,14 +3104,12 @@ html, body { overscroll-behavior: none; }
 }
 .tool-sheet-body {
   padding-top: 4px;
+  overscroll-behavior: contain;
 }
 .lab-card-plain {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-.tool-pane[hidden] {
-  display: none !important;
 }
 
 /* ==========================================================================
@@ -3282,14 +3194,14 @@ html, body { overscroll-behavior: none; }
    ========================================================================== */
 html.is-scroll-locked,
 body.is-scroll-locked {
-  overflow: hidden !important;
-  overscroll-behavior: none !important;
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 body.is-scroll-locked {
-  position: fixed !important;
-  left: 0 !important;
-  right: 0 !important;
-  width: 100% !important;
+  position: fixed;
+  left: 0;
+  right: 0;
+  width: 100%;
 }
 dialog {
   overscroll-behavior: contain;
@@ -3304,9 +3216,6 @@ dialog::backdrop {
 .focus-card * {
   touch-action: none;
 }
-.tool-sheet-body {
-  overscroll-behavior: contain;
-}
 .sheet-head-actions {
   display: flex;
   align-items: center;
@@ -3317,13 +3226,10 @@ dialog::backdrop {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   flex-shrink: 0;
 }
-.disclaimer-body[hidden] {
-  display: none !important;
-}
 
 /* Stack-view cleanliness: hide bottom summary on covered non-last cards so text is NEVER cut in half! */
 html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card:not(:last-child) .wallet-card-bottom {
-  display: none !important;
+  display: none;
 }
 
 /* Read Tab Scene Templates: Default collapsed to 1st row (2 tiles) */
@@ -3623,10 +3529,9 @@ html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-c
   text-overflow: ellipsis;
   min-width: 0;
 }
-html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card .layout-kind[hidden],
 html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card:last-child .layout-kind,
 html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-card.is-pure-image .layout-kind {
-  display: none !important;
+  display: none;
 }
 
 /* Grid-view unified info visibility: compact 1-line info at bottom when visible */
@@ -3645,9 +3550,8 @@ html[data-layout="grid"] #wallet-stack .wallet-card .layout-kind {
   text-overflow: ellipsis;
   margin-top: 4px;
 }
-html[data-layout="grid"] #wallet-stack .wallet-card .layout-kind[hidden],
 html[data-layout="grid"] #wallet-stack .wallet-card.is-pure-image .layout-kind {
-  display: none !important;
+  display: none;
 }
 
 /* List-view unified info visibility: clean 1-line ellipsis for real summary/link/UID */
@@ -3658,7 +3562,7 @@ html[data-layout="list"] .layout-kind {
   min-width: 0;
 }
 html[data-layout="list"] #wallet-stack .wallet-card.is-pure-image .layout-kind {
-  display: none !important;
+  display: none;
 }
 
 .tpl-preview-row {
@@ -3666,9 +3570,6 @@ html[data-layout="list"] #wallet-stack .wallet-card.is-pure-image .layout-kind {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-.tpl-preview-row[hidden] {
-  display: none !important;
 }
 .tpl-preview-row .lab-status {
   flex: 1 1 auto;
@@ -3681,17 +3582,17 @@ html[data-layout="list"] #wallet-stack .wallet-card.is-pure-image .layout-kind {
 #focus-card .focus-card-bottom {
   transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-html.is-privacy-hidden #wallet-stack .layout-kind,
+html.is-privacy-hidden #wallet-stack .wallet-card .layout-kind,
 html.is-privacy-hidden #wallet-stack .wallet-card-bottom,
 html.is-privacy-hidden #focus-card .focus-card-bottom {
-  opacity: 0 !important;
-  pointer-events: none !important;
+  opacity: 0;
+  pointer-events: none;
   transform: translate3d(0, 3px, 0);
 }
-html.is-privacy-hidden #wallet-stack .layout-kind {
-  max-height: 0 !important;
-  margin-top: 0 !important;
-  overflow: hidden !important;
+html.is-privacy-hidden #wallet-stack .wallet-card .layout-kind {
+  max-height: 0;
+  margin-top: 0;
+  overflow: hidden;
 }
 html.is-privacy-hidden #wallet-stack .wallet-card-bottom,
 html.is-privacy-hidden #focus-card .focus-card-bottom {
@@ -3700,9 +3601,9 @@ html.is-privacy-hidden #focus-card .focus-card-bottom {
 
 /* Hide search/filter bar cleanly during fullscreen simulation (prevents bleed behind NFC beacon) */
 html.simulating #wallet-filter-bar {
-  opacity: 0 !important;
-  pointer-events: none !important;
-  transition: opacity 85ms ease !important;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 85ms ease;
 }
 
 /* Secondary Settings Page (#detail-6): QR Share Import */
@@ -3723,8 +3624,8 @@ html.simulating #wallet-filter-bar {
   border-top: 1px solid var(--hairline);
   margin: 4px 0;
 }
-.qr-meta-left {
-  text-align: left !important;
+.qr-meta-note.qr-meta-left {
+  text-align: left;
 }
 .wallet-active-filter {
   display: flex;
@@ -3827,13 +3728,13 @@ html.simulating #wallet-filter-bar {
 
 /* Clean pill search input without clipped outer focus ring */
 #wallet-search {
-  border-radius: 999px !important;
-  box-shadow: none !important;
+  border-radius: 999px;
+  box-shadow: none;
 }
 #wallet-search:focus {
-  outline: none !important;
-  box-shadow: none !important;
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--hairline-strong)) !important;
+  outline: none;
+  box-shadow: none;
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--hairline-strong));
   background: var(--well-focus);
 }
 
@@ -3916,16 +3817,18 @@ html.simulating #wallet-filter-bar {
 }
 
 dialog.modal-sheet-dialog {
-  position: fixed !important;
-  inset: auto 0 0 0 !important;
-  margin: auto 0 0 0 !important;
-  width: 100% !important;
-  max-width: 100% !important;
-  max-height: min(86vh, 86dvh) !important;
-  border-radius: 26px 26px 0 0 !important;
-  padding: 16px 20px calc(20px + var(--safe-bottom)) !important;
-  border: 0 !important;
-  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.28) !important;
+  position: fixed;
+  inset: auto 0 0 0;
+  margin: auto 0 0 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: min(86vh, 86dvh);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 26px 26px 0 0;
+  padding: 16px 20px calc(20px + var(--safe-bottom));
+  border: 0;
+  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.28);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -3933,54 +3836,50 @@ dialog.modal-sheet-dialog[open] {
   animation: modalSheetUp 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 dialog.modal-sheet-dialog::backdrop {
-  background: rgba(12, 14, 22, 0.56) !important;
+  background: rgba(12, 14, 22, 0.56);
   animation: modalBackdropFade 220ms ease both;
 }
 
 @media (min-width: 720px) {
   dialog.modal-sheet-dialog {
-    inset: 0 !important;
-    margin: auto !important;
-    width: min(92%, 420px) !important;
-    max-width: 420px !important;
-    border-radius: 26px !important;
-    padding: 20px 22px 22px !important;
+    inset: 0;
+    margin: auto;
+    width: min(92%, 420px);
+    max-width: 420px;
+    border-radius: 26px;
+    padding: 20px 22px 22px;
   }
   .modal-sheet-handle {
     display: none;
   }
 }
 
-/* Pre-warm helper for #detail-0 (offscreen layout/rasterize with zero visual flash) */
+/* Pre-warm helper for #detail-0 (kept priority override on display only to override [hidden] during offscreen rasterize) */
 .detail.is-prewarming {
   display: block !important;
-  position: fixed !important;
-  left: -9999px !important;
-  top: 0 !important;
-  width: 100vw !important;
-  opacity: 0 !important;
-  visibility: hidden !important;
-  pointer-events: none !important;
-  transition: none !important;
-  animation: none !important;
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 100vw;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: none;
+  animation: none;
 }
 
 /* ==========================================================================
    v3.1.0 (314) Unified In-Place Read Builder, 2-Card Layout & Live Capacity
    ========================================================================== */
-.read-history-card {
+section.surface.read-history-card {
   margin-top: 12px;
-  padding: 13px 16px !important;
+  padding: 13px 16px;
 }
 .scan-compact-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-.scan-compact-bar[hidden],
-.scan-preview-body[hidden] {
-  display: none !important;
 }
 .scan-compact-text {
   font-size: 0.8125rem;
@@ -4043,9 +3942,6 @@ dialog.modal-sheet-dialog::backdrop {
   font-weight: 640;
   cursor: pointer;
 }
-.active-scene-chip[hidden] {
-  display: none !important;
-}
 .scene-tile.is-active {
   background: color-mix(in srgb, var(--accent) 15%, var(--well));
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
@@ -4059,9 +3955,6 @@ dialog.modal-sheet-dialog::backdrop {
   flex-direction: column;
   gap: 10px;
 }
-.inline-scene-pane[hidden] {
-  display: none !important;
-}
 .form-cap-hint {
   margin: -2px 2px 0;
   font-size: 0.72rem;
@@ -4069,9 +3962,6 @@ dialog.modal-sheet-dialog::backdrop {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-.form-cap-hint[hidden] {
-  display: none !important;
 }
 .form-cap-hint.is-warn {
   color: #d97706;
@@ -4141,9 +4031,6 @@ dialog.modal-sheet-dialog::backdrop {
 .radar-aux-btn {
   flex-shrink: 0;
   margin-left: 4px;
-}
-.radar-aux-btn[hidden] {
-  display: none !important;
 }
 .read-main-card #scan-preview {
   margin-top: 10px;
@@ -4239,13 +4126,13 @@ dialog.modal-sheet-dialog::backdrop {
   transform: translate3d(0, 0, 0);
   opacity: 1;
 }
-.tool-detail-head {
+.sheet-head.tool-detail-head {
   position: sticky;
   top: 0;
   z-index: 6;
   background: var(--bg);
-  padding: calc(var(--safe-top) + 12px) 0 12px !important;
-  margin: 0 0 12px !important;
+  padding: calc(var(--safe-top) + 12px) 0 12px;
+  margin: 0 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4330,9 +4217,6 @@ dialog.modal-sheet-dialog::backdrop {
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
-#scan-generic-rows[hidden] {
-  display: none !important;
-}
 /* Subtle Breathing ("若隐若现") Transition for Wallet Quick Button (Start, Restore & HCE Handoff) */
 .wallet-card :is(.quick-emulate-btn, .card-wave-badge).is-transitioning {
   opacity: 0.85;
@@ -4355,8 +4239,9 @@ button.focus-beacon {
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
+.focus-stage.is-open button.focus-beacon:active,
 button.focus-beacon:active {
-  transform: scale(0.93) !important;
+  transform: scale(0.93);
 }
 .focus-stage .focus-beacon .beacon-ico-power,
 .focus-stage .focus-beacon .beacon-dots {
@@ -4402,19 +4287,19 @@ button.focus-beacon:active {
 }
 .focus-stage .focus-beacon[data-state="idle"] .beacon-ico-nfc,
 .focus-stage .focus-beacon[data-state="idle"] .beacon-dots {
-  display: none !important;
+  display: none;
 }
 .focus-stage .focus-beacon[data-state="idle"] .beacon-ico-power {
   display: block;
   width: 32px;
   height: 32px;
-  animation: none !important;
+  animation: none;
   opacity: 0.88;
 }
 .focus-stage .focus-beacon[data-state="idle"] .beacon-pulse,
 .focus-stage .focus-beacon[data-state="idle"]::after {
-  animation: none !important;
-  opacity: 0 !important;
+  animation: none;
+  opacity: 0;
 }
 
 /* loading: soft breathing circle with 3-dot loading indicator (NO spinner arc, NO green waves) */
@@ -4428,15 +4313,15 @@ button.focus-beacon:active {
 }
 .focus-stage .focus-beacon[data-state="loading"] .beacon-ico-nfc,
 .focus-stage .focus-beacon[data-state="loading"] .beacon-ico-power {
-  display: none !important;
+  display: none;
 }
 .focus-stage .focus-beacon[data-state="loading"] .beacon-dots {
   display: inline-flex;
 }
 .focus-stage .focus-beacon[data-state="loading"] .beacon-pulse,
 .focus-stage .focus-beacon[data-state="loading"]::after {
-  animation: none !important;
-  opacity: 0 !important;
+  animation: none;
+  opacity: 0;
 }
 
 /* disabled: NFC off or unrooted device viewing UID card (dimmed Power-off icon) */
@@ -4449,18 +4334,18 @@ button.focus-beacon:active {
 }
 .focus-stage .focus-beacon[data-state="disabled"] .beacon-ico-nfc,
 .focus-stage .focus-beacon[data-state="disabled"] .beacon-dots {
-  display: none !important;
+  display: none;
 }
 .focus-stage .focus-beacon[data-state="disabled"] .beacon-ico-power {
   display: block;
   width: 32px;
   height: 32px;
-  animation: none !important;
+  animation: none;
 }
 .focus-stage .focus-beacon[data-state="disabled"] .beacon-pulse,
 .focus-stage .focus-beacon[data-state="disabled"]::after {
-  animation: none !important;
-  opacity: 0 !important;
+  animation: none;
+  opacity: 0;
 }
 @media (max-height:520px) and (orientation:landscape) {
   .focus-stage .focus-beacon[data-state="idle"] .beacon-ico-power,
@@ -4505,7 +4390,7 @@ button.focus-beacon:active {
   border-color: color-mix(in srgb, var(--danger, #e11d48) 32%, transparent);
 }
 
-/* Unified Custom Select Trigger & Bottom Sheet Picker */
+/* Unified Custom Select Trigger & Bottom Sheet Picker (kept priority override: hides native select over form layout rules) */
 select.is-custom-select {
   display: none !important;
 }
@@ -4567,10 +4452,11 @@ select.is-custom-select {
   font-size: 0.8125rem;
 }
 
-dialog.select-sheet-dialog {
-  background: var(--surface) !important;
-  color: var(--text) !important;
-  padding: 12px 16px calc(18px + var(--safe-bottom)) !important;
+dialog.select-sheet-dialog,
+dialog.modal-sheet-dialog.select-sheet-dialog {
+  background: var(--surface);
+  color: var(--text);
+  padding: 12px 16px calc(18px + var(--safe-bottom));
 }
 .select-sheet-head {
   display: flex;

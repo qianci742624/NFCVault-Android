@@ -787,7 +787,9 @@ export function createProToolsController(ctx) {
     try {
       const raw = localStorage.getItem(key);
       if (raw) return JSON.parse(raw);
-    } catch {}
+    } catch (err) {
+      console.warn("[NFCVault:pro.loadJson]", key, err);
+    }
     return fallback;
   }
 

@@ -19,7 +19,7 @@ NFCVault X（以下简称「本应用」）是一款 NFC 卡片管理工具。�
 - 应用设置、自动化规则、桌面小组件与快捷方式配置
 - 你保存的 MIFARE 密钥字典等工具数据
 
-删除应用或清除应用数据即可删除以上全部本地数据。你主动导出的备份文件由你自行保管，导出后本应用不再控制该文件。
+删除应用或清除应用数据即可删除以上全部本地数据。你主动导出的备份与工具文件（如 `.nfcv`、`.mfd`、`.bin`、`.csv`）由你自行保管，导出后本应用不再控制该文件。
 
 ## 3. 联网行为（仅在你主动触发时）
 
@@ -89,7 +89,7 @@ Content you create or read is stored only in the App's private storage by defaul
 - App settings, automation rules, widget and shortcut configuration
 - Tool data you save, such as MIFARE key dictionaries
 
-Uninstalling the App or clearing its data deletes all of the above. Backup files you export are under your control; the App no longer controls them after export.
+Uninstalling the App or clearing its data deletes all of the above. Backup and exported tool files (such as `.nfcv`, `.mfd`, `.bin`, `.csv`) are under your control; the App no longer controls them after export.
 
 ## 3. Network activity (only when you trigger it)
 

@@ -16,7 +16,7 @@
   try {
     var t = localStorage.getItem("nfcvault-theme");
     if (t === "light" || t === "dark" || t === "auto") themeMode = t;
-  } catch (e) {}
+  } catch (e) { console.warn("[NFCVault:boot]", e); }
 
   var look = { black: "normal", color: colors[0], style: "vivid" };
   try {
@@ -29,14 +29,14 @@
         if (typeof parsed.style === "string") look.style = parsed.style;
       }
     }
-  } catch (e) {}
+  } catch (e) { console.warn("[NFCVault:boot]", e); }
 
   var sys = {};
   try {
     if (window.NFCVault && typeof window.NFCVault.systemAppearance === "function") {
       sys = JSON.parse(window.NFCVault.systemAppearance() || "{}");
     }
-  } catch (e) {}
+  } catch (e) { console.warn("[NFCVault:boot]", e); }
 
   var sysDark = typeof sys.dark === "boolean"
     ? sys.dark

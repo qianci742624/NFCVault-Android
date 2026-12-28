@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.util.Log
 import android.nfc.Tag
 import android.nfc.tech.MifareClassic
 import android.nfc.tech.NfcA
@@ -15,6 +16,8 @@ import java.io.ByteArrayOutputStream
  * 3. CUID / FUID Gen2 卡片 0 扇区 0 块（自定义 4 字节 UID + 自动计算 BCC）直写与整卡写入。
  */
 object MifareClassicEngine {
+
+    private const val TAG = "MifareClassicEngine"
 
     private val DEFAULT_KEY_HEXES = listOf(
         "FFFFFFFFFFFF",
@@ -83,7 +86,9 @@ object MifareClassicEngine {
                     foundABytes = k
                     break
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.w(TAG, "Sector $sector KeyA auth exception: ${e.message}", e)
+            }
         }
 
         // Always probe KeyB even after KeyA succeeds so sector trailer export preserves both keys
@@ -96,14 +101,24 @@ object MifareClassicEngine {
                     lastAuthWasBSuccess = true
                     break
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.w(TAG, "Sector $sector KeyB auth exception: ${e.message}", e)
+            }
         }
 
         // Re-authenticate with a working key if trailing KeyB probes dropped chip auth state
         if (!lastAuthWasBSuccess && foundABytes != null) {
-            try { mc.authenticateSectorWithKeyA(sector, foundABytes) } catch (_: Exception) {}
+            try {
+                mc.authenticateSectorWithKeyA(sector, foundABytes)
+            } catch (e: Exception) {
+                Log.w(TAG, "Sector $sector KeyA re-auth failed: ${e.message}", e)
+            }
         } else if (lastAuthWasBSuccess && foundABytes != null && foundBBytes == null) {
-            try { mc.authenticateSectorWithKeyA(sector, foundABytes) } catch (_: Exception) {}
+            try {
+                mc.authenticateSectorWithKeyA(sector, foundABytes)
+            } catch (e: Exception) {
+                Log.w(TAG, "Sector $sector KeyA fallback re-auth failed: ${e.message}", e)
+            }
         }
 
         return Triple(foundA.isNotEmpty() || foundB.isNotEmpty(), foundA, foundB)
@@ -121,7 +136,9 @@ object MifareClassicEngine {
                 sakHex = String.format("%02X", nfcA.sak.toInt() and 0xFF)
                 atqaHex = NdefCodec.bytesToHex(nfcA.atqa, "")
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read M1 NfcA SAK/ATQA", e)
+        }
         val keys = parseKeys(extraKeysText, savedDictKeys, useDefaults)
 
         return try {
@@ -216,7 +233,7 @@ object MifareClassicEngine {
         } catch (e: Exception) {
             fail("读取 M1 扇区失败：${e.message ?: "卡片移开过快或不支持"}")
         } finally {
-            try { mc.close() } catch (_: Exception) {}
+            try { mc.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 
@@ -275,7 +292,7 @@ object MifareClassicEngine {
         } catch (e: Exception) {
             fail("CUID 0 块写入失败：${e.message ?: "目标卡可能不是 CUID 卡"}")
         } finally {
-            try { mc.close() } catch (_: Exception) {}
+            try { mc.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 
@@ -342,7 +359,7 @@ object MifareClassicEngine {
         } catch (e: Exception) {
             fail("写入 M1 Dump 失败：${e.message ?: "贴纸移开过快"}")
         } finally {
-            try { mc.close() } catch (_: Exception) {}
+            try { mc.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
         }
     }
 

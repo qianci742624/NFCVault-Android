@@ -151,6 +151,70 @@ object AutomationEngine {
         }
     }
 
+    data class AutomationPreview(
+        val cardId: String,
+        val title: String,
+        val stepCount: Int,
+        val summaryLines: List<String>,
+        val error: String = "",
+    )
+
+    fun describeStep(step: JSONObject): String {
+        val type = step.optString("type", "").lowercase().trim()
+        val v1 = step.optString("value1", "").trim()
+        val v2 = step.optString("value2", "").trim()
+        val shortV1 = if (v1.length > 48) v1.take(48) + "…" else v1
+        return when (type) {
+            "delay" -> "延时 ${v1.ifEmpty { "1" }} 秒"
+            "volume_media" -> "调整媒体音量至 ${(v1.toIntOrNull() ?: 50).coerceIn(0, 100)}%"
+            "ringer_mode" -> {
+                val lbl = when (v1.lowercase()) {
+                    "silent" -> "静音"
+                    "vibrate" -> "震动"
+                    else -> "响铃"
+                }
+                "切换响铃模式：$lbl"
+            }
+            "copy_text" -> "复制文本：${shortV1.ifEmpty { "(空)" }}"
+            "toast" -> "弹出提示：${shortV1.ifEmpty { "(空)" }}"
+            "open_app" -> "打开应用：${shortV1.ifEmpty { "(未指定)" }}"
+            "open_url" -> "打开链接：${shortV1.ifEmpty { "(未指定)" }}"
+            "broadcast" -> if (v2.isNotEmpty()) "发送广播：$shortV1（附带参数）" else "发送广播：$shortV1"
+            else -> "未知动作：$type"
+        }
+    }
+
+    fun describeCardForConfirmation(store: VaultStore, cardId: String): AutomationPreview? {
+        val arr = try {
+            JSONArray(store.getCardsJson())
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read cards for automation confirmation", e)
+            return null
+        }
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            if (c.optString("id") == cardId) {
+                if (c.optString("kind", "") != "auto") return null
+                val title = c.optString("name", "").trim().ifEmpty { "组合任务" }
+                val steps = c.optJSONArray("autoSteps")
+                if (steps == null || steps.length() == 0) {
+                    return AutomationPreview(cardId, title, 0, emptyList(), "该组合任务未配置任何动作步骤")
+                }
+                val schemaErr = validateStepsArray(steps)
+                if (schemaErr != null) {
+                    return AutomationPreview(cardId, title, steps.length(), emptyList(), schemaErr)
+                }
+                val lines = mutableListOf<String>()
+                for (k in 0 until steps.length()) {
+                    val stepObj = steps.optJSONObject(k) ?: continue
+                    lines.add("${k + 1}. ${describeStep(stepObj)}")
+                }
+                return AutomationPreview(cardId, title, steps.length(), lines)
+            }
+        }
+        return null
+    }
+
     fun executeByCardId(
         context: Context,
         store: VaultStore,

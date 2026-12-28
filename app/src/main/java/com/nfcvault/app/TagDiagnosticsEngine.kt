@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.util.Log
 import android.nfc.Tag
 import android.nfc.tech.MifareClassic
 import android.nfc.tech.NfcA
@@ -11,6 +12,8 @@ import org.json.JSONObject
  * Probes NTAG lock bytes / CC / AUTH0 / counter and MIFARE Classic Gen1A backdoor / BCC.
  */
 object TagDiagnosticsEngine {
+
+    private const val TAG = "TagDiagnosticsEngine"
 
     fun inspectHealth(
         tag: Tag,
@@ -100,10 +103,11 @@ object TagDiagnosticsEngine {
                             resolvedCounter = NtagHardwareEngine.readCounterSafe(nfcA)
                         }
                     } finally {
-                        try { nfcA.close() } catch (_: Exception) {}
+                        try { nfcA.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "NTAG diagnostic probe failed", e)
             }
 
             if (staticLocked) {
@@ -147,10 +151,11 @@ object TagDiagnosticsEngine {
                             }
                         }
                     } finally {
-                        try { mc.close() } catch (_: Exception) {}
+                        try { mc.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "M1 sector-0 BCC probe failed", e)
             }
 
             var gen1aDetected = false
@@ -160,16 +165,17 @@ object TagDiagnosticsEngine {
                     try {
                         nfcA.connect()
                         nfcA.timeout = 300
-                        try { nfcA.transceive(byteArrayOf(0x50, 0x00)) } catch (_: Exception) {}
+                        try { nfcA.transceive(byteArrayOf(0x50, 0x00)) } catch (_: Exception) { /* ISO14443A HALT (0x50 0x00) expects no response */ }
                         val r40 = try { nfcA.transceive(byteArrayOf(0x40)) } catch (_: Exception) { null }
                         if (r40 != null && r40.size == 1 && (r40[0].toInt() and 0x0F) == 0x0A) {
                             gen1aDetected = true
                         }
                     } finally {
-                        try { nfcA.close() } catch (_: Exception) {}
+                        try { nfcA.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Gen1A backdoor probe failed", e)
             }
 
             magicType = when {

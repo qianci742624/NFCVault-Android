@@ -19,6 +19,15 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * WebView JS 桥接层（暴露为 window.NFCVault）：
  * 从 MainActivity 拆分出所有 @JavascriptInterface 方法，保持原生能力边界清晰。
+ *
+ * 锁屏守卫策略（F-02 统一收口）：
+ * - 所有具副作用的原生动作（NFC/HCE/Root/写卡/自动化/归档/WebDAV/文件选择/剪贴板/外部跳转/设置修改）
+ *   及敏感数据读取（卡库、WebDAV 配置、M1 密钥字典、APDU 抓包/规则、自定义 AID、磁贴卡 ID）均经 isAppLocked() 统一拦截。
+ * - 仅以下 18 个纯只读 / 启动壳 / 无状态编解码 / 锁状态接口列入显式白名单，避免死锁启动与解锁流程：
+ *   1. 启动与外壳 UI：systemAppearance, onThemeChanged, onAppReady, setBackInterceptEnabled,
+ *      getHapticPreference, getAppVersion, getAcceptedDisclaimerVersion, acceptDisclaimer, exitApp
+ *   2. 锁状态与非敏感布尔偏好：isAppLockEnabled, getBackgroundEmulation, getStopHceOnLock, isCustomApduEnabled
+ *   3. 纯无状态 NDEF 编解码（无存储与硬件访问）：describeNdef, encodeNdef, encodeVcard, encodeMultiNdef, extractWifiPass
  */
 internal class VaultWebBridge(
     private val activity: MainActivity,
@@ -36,6 +45,24 @@ internal class VaultWebBridge(
     @Volatile private var activeWebDavOpId: Long = 0L
 
     private fun isAppLocked(): Boolean = appLockManager.needsUnlockOnResume()
+
+    private inline fun requireUnlocked(method: String, action: () -> Unit) {
+        if (isAppLocked()) {
+            Log.w(TAG, "Blocked bridge call while app locked: $method")
+            return
+        }
+        action()
+    }
+
+    private inline fun <T> requireUnlockedOr(method: String, fallback: T, action: () -> T): T {
+        if (isAppLocked()) {
+            Log.w(TAG, "Blocked bridge call while app locked: $method")
+            return fallback
+        }
+        return action()
+    }
+
+    // --- Whitelist: UI shell / boot / read-only non-sensitive getters ---
 
     @JavascriptInterface
     fun systemAppearance(): String = JSONObject().apply {
@@ -63,68 +90,44 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun triggerHaptic(heavy: Boolean) {
-        if (!activity.isHapticEnabledInternal()) return
-        activity.executeSafe(nfcExecutor, "bridge.nfc") { activity.hapticTick(heavy) }
-    }
-
-    @JavascriptInterface
     fun getHapticPreference(): Int = store.getHapticPreferenceState()
 
     @JavascriptInterface
-    fun setHapticEnabled(enabled: Boolean) {
-        activity.setHapticEnabledInternal(enabled)
-        store.setHapticEnabled(enabled)
+    fun getAppVersion(): String = try {
+        val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
+        info.versionName.orEmpty()
+    } catch (_: Exception) {
+        ""
     }
 
     @JavascriptInterface
-    fun setKeepScreenOn(enabled: Boolean) {
+    fun getAcceptedDisclaimerVersion(): String = store.getAcceptedDisclaimerVersion()
+
+    @JavascriptInterface
+    fun acceptDisclaimer(version: String) {
+        store.setAcceptedDisclaimerVersion(version)
+    }
+
+    @JavascriptInterface
+    fun exitApp() {
         activity.runOnUiThread {
-            if (enabled) {
-                activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            } else {
-                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            }
+            activity.finishAffinity()
         }
     }
 
     @JavascriptInterface
-    fun triggerLocalCard(
-        ndefBase64: String,
-        kind: String,
-        payloadText: String,
-        wifiPass: String,
-        uid: String
-    ): String {
-        val res = LocalTriggerEngine.trigger(activity, ndefBase64, kind, payloadText, wifiPass, uid)
-        if (res.optBoolean("ok")) {
-            activity.hapticTickAsync(false)
-        }
-        return res.toString()
-    }
+    fun isAppLockEnabled(): Boolean = appLockManager.isEnabled()
 
     @JavascriptInterface
-    fun pickCardImage(target: String) {
-        activity.launchCardImagePicker(target)
-    }
+    fun getBackgroundEmulation(): Boolean = store.isBackgroundEmulationEnabled()
 
     @JavascriptInterface
-    fun deleteCardImage(fileName: String) {
-        if (fileName.isBlank()) return
-        activity.executeSafe(bgExecutor, "bridge.bg") {
-            imageStore.deleteImage(fileName)
-        }
-    }
+    fun getStopHceOnLock(): Boolean = store.isStopHceOnLockEnabled()
 
     @JavascriptInterface
-    fun pickQrImage() {
-        activity.launchQrImagePicker()
-    }
+    fun isCustomApduEnabled(): Boolean = store.isCustomApduEnabled()
 
-    @JavascriptInterface
-    fun scanQrCode() {
-        activity.launchQrScanner()
-    }
+    // --- Whitelist: pure stateless NDEF codecs (no storage / hardware side effects) ---
 
     @JavascriptInterface
     fun describeNdef(base64: String): String = try {
@@ -135,28 +138,6 @@ internal class VaultWebBridge(
     } catch (e: Exception) {
         Log.w(TAG, "describeNdef failed", e)
         ""
-    }
-
-    @JavascriptInterface
-    fun openArchive(export: Boolean, password: String) {
-        activity.launchArchivePicker(export, password)
-    }
-
-    @JavascriptInterface
-    fun finishArchive(commit: Boolean) {
-        activity.finishArchiveMerge(commit)
-    }
-
-    @JavascriptInterface
-    fun getCardsJson(): String {
-        if (isAppLocked()) return "__NFCVAULT_READ_ERROR__:应用已锁定"
-        return store.getCardsJson()
-    }
-
-    @JavascriptInterface
-    fun saveCardsJson(json: String): Boolean {
-        if (isAppLocked()) return false
-        return store.saveCardsJson(json)
     }
 
     @JavascriptInterface
@@ -211,25 +192,111 @@ internal class VaultWebBridge(
         }
     }
 
+    // --- Guarded: UI hardware feedback, local trigger, media/QR pickers & archives ---
+
     @JavascriptInterface
-    fun setScanMode(enabled: Boolean) {
+    fun triggerHaptic(heavy: Boolean) = requireUnlocked("triggerHaptic") {
+        if (!activity.isHapticEnabledInternal()) return@requireUnlocked
+        activity.executeSafe(nfcExecutor, "bridge.nfc") { activity.hapticTick(heavy) }
+    }
+
+    @JavascriptInterface
+    fun setHapticEnabled(enabled: Boolean) = requireUnlocked("setHapticEnabled") {
+        activity.setHapticEnabledInternal(enabled)
+        store.setHapticEnabled(enabled)
+    }
+
+    @JavascriptInterface
+    fun setKeepScreenOn(enabled: Boolean) = requireUnlocked("setKeepScreenOn") {
+        activity.runOnUiThread {
+            if (enabled) {
+                activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun triggerLocalCard(
+        ndefBase64: String,
+        kind: String,
+        payloadText: String,
+        wifiPass: String,
+        uid: String
+    ): String = requireUnlockedOr(
+        "triggerLocalCard",
+        JSONObject().put("ok", false).put("message", "应用已锁定").toString()
+    ) {
+        val res = LocalTriggerEngine.trigger(activity, ndefBase64, kind, payloadText, wifiPass, uid)
+        if (res.optBoolean("ok")) {
+            activity.hapticTickAsync(false)
+        }
+        res.toString()
+    }
+
+    @JavascriptInterface
+    fun pickCardImage(target: String) = requireUnlocked("pickCardImage") {
+        activity.launchCardImagePicker(target)
+    }
+
+    @JavascriptInterface
+    fun deleteCardImage(fileName: String) = requireUnlocked("deleteCardImage") {
+        if (fileName.isBlank()) return@requireUnlocked
+        activity.executeSafe(bgExecutor, "bridge.bg") {
+            imageStore.deleteImage(fileName)
+        }
+    }
+
+    @JavascriptInterface
+    fun pickQrImage() = requireUnlocked("pickQrImage") {
+        activity.launchQrImagePicker()
+    }
+
+    @JavascriptInterface
+    fun scanQrCode() = requireUnlocked("scanQrCode") {
+        activity.launchQrScanner()
+    }
+
+    @JavascriptInterface
+    fun openArchive(export: Boolean, password: String) = requireUnlocked("openArchive") {
+        activity.launchArchivePicker(export, password)
+    }
+
+    @JavascriptInterface
+    fun finishArchive(commit: Boolean) = requireUnlocked("finishArchive") {
+        activity.finishArchiveMerge(commit)
+    }
+
+    @JavascriptInterface
+    fun getCardsJson(): String {
+        if (isAppLocked()) return "__NFCVAULT_READ_ERROR__:应用已锁定"
+        return store.getCardsJson()
+    }
+
+    @JavascriptInterface
+    fun saveCardsJson(json: String): Boolean = requireUnlockedOr("saveCardsJson", false) {
+        store.saveCardsJson(json)
+    }
+
+    // --- Guarded: NFC scan, write & HCE ---
+
+    @JavascriptInterface
+    fun setScanMode(enabled: Boolean) = requireUnlocked("setScanMode") {
         nfcController.setScanMode(enabled)
     }
 
     @JavascriptInterface
-    fun startScanSession(sessionId: String, purpose: String): Boolean {
-        return nfcController.startScanSession(sessionId, purpose)
-    }
+    fun startScanSession(sessionId: String, purpose: String): Boolean =
+        requireUnlockedOr("startScanSession", false) {
+            nfcController.startScanSession(sessionId, purpose)
+        }
 
     @JavascriptInterface
-    fun stopScanSession(sessionId: String) {
-        nfcController.stopScanSession(sessionId)
-    }
-
-    @JavascriptInterface
-    fun startWriteMode(ndefBase64: String, label: String): Boolean {
-        return nfcController.startWriteMode(ndefBase64, label, "", "")
-    }
+    fun startWriteMode(ndefBase64: String, label: String): Boolean =
+        requireUnlockedOr("startWriteMode", false) {
+            nfcController.startWriteMode(ndefBase64, label, "", "")
+        }
 
     @JavascriptInterface
     fun startWriteModeWithGuard(
@@ -237,33 +304,30 @@ internal class VaultWebBridge(
         label: String,
         sessionId: String,
         expectedTagJson: String
-    ): Boolean {
-        return nfcController.startWriteMode(ndefBase64, label, sessionId, expectedTagJson)
+    ): Boolean = requireUnlockedOr("startWriteModeWithGuard", false) {
+        nfcController.startWriteMode(ndefBase64, label, sessionId, expectedTagJson)
     }
 
     @JavascriptInterface
-    fun stopWriteMode() {
+    fun stopWriteMode() = requireUnlocked("stopWriteMode") {
         nfcController.stopWriteMode("")
     }
 
     @JavascriptInterface
-    fun stopWriteSession(sessionId: String) {
-        nfcController.stopWriteMode(sessionId)
-    }
+    fun activateHceCard(cardId: String, cardName: String, ndefBase64: String): Boolean =
+        requireUnlockedOr("activateHceCard", false) {
+            nfcController.activateHceCard(cardId, cardName, ndefBase64)
+        }
 
     @JavascriptInterface
-    fun activateHceCard(cardId: String, cardName: String, ndefBase64: String): Boolean {
-        return nfcController.activateHceCard(cardId, cardName, ndefBase64)
-    }
-
-    @JavascriptInterface
-    fun stopHceEmulation() {
+    fun stopHceEmulation() = requireUnlocked("stopHceEmulation") {
         nfcController.stopHceEmulation()
     }
 
+    // --- Guarded: Root UID emulation ---
+
     @JavascriptInterface
-    fun probeRootAsync() {
-        if (isAppLocked()) return
+    fun probeRootAsync() = requireUnlocked("probeRootAsync") {
         activity.executeSafe(bgExecutor, "bridge.bg") {
             val result = rootEngine.probeEnvironment()
             activity.dispatchEvent("onRootProbe", result.toString())
@@ -271,8 +335,7 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun applyRootUidAsync(cardId: String, uid: String, sak: String) {
-        if (isAppLocked()) return
+    fun applyRootUidAsync(cardId: String, uid: String, sak: String) = requireUnlocked("applyRootUidAsync") {
         activity.executeSafe(bgExecutor, "bridge.bg") {
             val result = rootEngine.applyStaticUid(cardId, uid, sak)
             nfcController.pushHardwareStatus()
@@ -281,24 +344,22 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun applyRootUidFullAsync(cardId: String, uid: String, sak: String, atqa: String, ats: String) {
-        if (isAppLocked()) return
-        activity.executeSafe(bgExecutor, "bridge.bg") {
-            val result = rootEngine.applyStaticUid(cardId, uid, sak, atqa, ats)
-            nfcController.pushHardwareStatus()
-            activity.dispatchEvent("onRootAction", result.toString())
+    fun applyRootUidFullAsync(cardId: String, uid: String, sak: String, atqa: String, ats: String) =
+        requireUnlocked("applyRootUidFullAsync") {
+            activity.executeSafe(bgExecutor, "bridge.bg") {
+                val result = rootEngine.applyStaticUid(cardId, uid, sak, atqa, ats)
+                nfcController.pushHardwareStatus()
+                activity.dispatchEvent("onRootAction", result.toString())
+            }
         }
-    }
 
     @JavascriptInterface
-    fun setSyncFullRf(enabled: Boolean) {
-        if (isAppLocked()) return
+    fun setSyncFullRf(enabled: Boolean) = requireUnlocked("setSyncFullRf") {
         store.setSyncFullRfEnabled(enabled)
     }
 
     @JavascriptInterface
-    fun restoreRootUidAsync() {
-        if (isAppLocked()) return
+    fun restoreRootUidAsync() = requireUnlocked("restoreRootUidAsync") {
         activity.executeSafe(bgExecutor, "bridge.bg") {
             val result = rootEngine.restoreDefaultUid()
             activity.runOnUiThread {
@@ -309,36 +370,29 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun setPreferredConfigPath(path: String): Boolean {
-        if (isAppLocked()) return false
+    fun setPreferredConfigPath(path: String): Boolean = requireUnlockedOr("setPreferredConfigPath", false) {
         val clean = path.trim()
         if (clean.isNotEmpty() && !RootUidEngine.isValidConfigPath(clean)) {
-            Log.w("VaultWebBridge", "Rejected invalid NFC config path")
-            return false
+            Log.w(TAG, "Rejected invalid NFC config path")
+            return@requireUnlockedOr false
         }
         store.setPreferredConfigPath(clean)
         rootEngine.invalidateCache()
-        return true
+        true
     }
 
     @JavascriptInterface
-    fun setSyncSak(enabled: Boolean) {
+    fun setSyncSak(enabled: Boolean) = requireUnlocked("setSyncSak") {
         store.setSyncSakEnabled(enabled)
     }
 
-    @JavascriptInterface
-    fun getAppVersion(): String = try {
-        val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
-        info.versionName.orEmpty()
-    } catch (_: Exception) {
-        ""
-    }
+    // --- Guarded: System actions, security settings & WebDAV sync ---
 
     @JavascriptInterface
-    fun openExternalUrl(url: String): Boolean {
+    fun openExternalUrl(url: String): Boolean = requireUnlockedOr("openExternalUrl", false) {
         val trimmed = url.trim()
-        if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return false
-        return try {
+        if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return@requireUnlockedOr false
+        try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -351,22 +405,7 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun getAcceptedDisclaimerVersion(): String = store.getAcceptedDisclaimerVersion()
-
-    @JavascriptInterface
-    fun acceptDisclaimer(version: String) {
-        store.setAcceptedDisclaimerVersion(version)
-    }
-
-    @JavascriptInterface
-    fun exitApp() {
-        activity.runOnUiThread {
-            activity.finishAffinity()
-        }
-    }
-
-    @JavascriptInterface
-    fun openNfcSettings() {
+    fun openNfcSettings() = requireUnlocked("openNfcSettings") {
         activity.runOnUiThread {
             try {
                 activity.startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
@@ -381,7 +420,7 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun copyText(text: String) {
+    fun copyText(text: String) = requireUnlocked("copyText") {
         activity.runOnUiThread {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("NFCVault X", text))
@@ -389,39 +428,29 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun isAppLockEnabled(): Boolean = appLockManager.isEnabled()
-
-    @JavascriptInterface
-    fun setAppLockEnabled(enabled: Boolean): Boolean {
-        if (isAppLocked()) return false
+    fun setAppLockEnabled(enabled: Boolean): Boolean = requireUnlockedOr("setAppLockEnabled", false) {
         val ok = appLockManager.setEnabled(activity, enabled)
         if (ok) {
             activity.applyAppLockWindowSecurity(enabled)
         }
-        return ok
+        ok
     }
 
     @JavascriptInterface
-    fun getBackgroundEmulation(): Boolean = store.isBackgroundEmulationEnabled()
-
-    @JavascriptInterface
-    fun setBackgroundEmulation(enabled: Boolean) {
-        if (isAppLocked()) return
+    fun setBackgroundEmulation(enabled: Boolean) = requireUnlocked("setBackgroundEmulation") {
         if (enabled) activity.requestNotificationPermissionIfNeeded()
         nfcController.setBackgroundEmulation(enabled)
     }
 
     @JavascriptInterface
-    fun getStopHceOnLock(): Boolean = store.isStopHceOnLockEnabled()
-
-    @JavascriptInterface
-    fun setStopHceOnLock(enabled: Boolean) {
-        if (isAppLocked()) return
+    fun setStopHceOnLock(enabled: Boolean) = requireUnlocked("setStopHceOnLock") {
         store.setStopHceOnLockEnabled(enabled)
     }
 
     @JavascriptInterface
-    fun getWebDavConfig(): String = webDavManager.getConfigJson()
+    fun getWebDavConfig(): String = requireUnlockedOr("getWebDavConfig", "{}") {
+        webDavManager.getConfigJson()
+    }
 
     @JavascriptInterface
     fun saveWebDavConfig(
@@ -430,13 +459,12 @@ internal class VaultWebBridge(
         password: String,
         passphrase: String,
         autoSync: Boolean
-    ): Boolean {
-        return webDavManager.saveConfig(url, username, password, passphrase, autoSync)
+    ): Boolean = requireUnlockedOr("saveWebDavConfig", false) {
+        webDavManager.saveConfig(url, username, password, passphrase, autoSync)
     }
 
     @JavascriptInterface
-    fun syncWebDavUploadAsync() {
-        if (isAppLocked()) return
+    fun syncWebDavUploadAsync() = requireUnlocked("syncWebDavUploadAsync") {
         val opId = webDavOpSeq.incrementAndGet()
         activeWebDavOpId = opId
         activity.executeSafe(bgExecutor, "bridge.bg") {
@@ -463,8 +491,7 @@ internal class VaultWebBridge(
      * 安全拉取云端备份：解密后复用 VaultArchive 的预览、去重与并发变动检测，绝不直接覆盖本地卡库。
      */
     @JavascriptInterface
-    fun syncWebDavDownloadAsync() {
-        if (isAppLocked()) return
+    fun syncWebDavDownloadAsync() = requireUnlocked("syncWebDavDownloadAsync") {
         val opId = webDavOpSeq.incrementAndGet()
         activeWebDavOpId = opId
         activity.executeSafe(bgExecutor, "bridge.bg") {
@@ -536,101 +563,107 @@ internal class VaultWebBridge(
         }
     }
 
-    // --- v3.0.0 Pro Tools, Quick Tile, Desktop Shortcuts, M1 Dump SAF & HCE Sniffer ---
+    // --- Guarded: Pro Tools, Quick Tile, Desktop Shortcuts, SAF & HCE Sniffer ---
 
     @JavascriptInterface
-    fun startProTool(toolName: String, paramsJson: String): Boolean {
-        return nfcController.startProToolMode(toolName, paramsJson)
-    }
+    fun startProTool(toolName: String, paramsJson: String): Boolean =
+        requireUnlockedOr("startProTool", false) {
+            nfcController.startProToolMode(toolName, paramsJson)
+        }
 
     @JavascriptInterface
-    fun stopProTool() {
+    fun stopProTool() = requireUnlocked("stopProTool") {
         nfcController.stopProToolMode()
     }
 
     @JavascriptInterface
-    fun pinCardShortcut(cardId: String, cardName: String, mode: String): Boolean {
-        return activity.pinCardShortcut(cardId, cardName, mode)
+    fun pinCardShortcut(cardId: String, cardName: String, mode: String): Boolean =
+        requireUnlockedOr("pinCardShortcut", false) {
+            activity.pinCardShortcut(cardId, cardName, mode)
+        }
+
+    @JavascriptInterface
+    fun getQuickTileCardId(): String = requireUnlockedOr("getQuickTileCardId", "") {
+        store.getQuickTileCardId()
     }
 
     @JavascriptInterface
-    fun getQuickTileCardId(): String = store.getQuickTileCardId()
-
-    @JavascriptInterface
-    fun setQuickTileCardId(cardId: String) {
+    fun setQuickTileCardId(cardId: String) = requireUnlocked("setQuickTileCardId") {
         store.setQuickTileCardId(cardId)
         nfcController.requestQuickTileUpdate()
         nfcController.pushHardwareStatus()
     }
 
     @JavascriptInterface
-    fun exportMfdDump(dumpBase64: String, fileName: String) {
+    fun exportMfdDump(dumpBase64: String, fileName: String) = requireUnlocked("exportMfdDump") {
         activity.launchMfdExport(dumpBase64, fileName)
     }
 
     @JavascriptInterface
-    fun importMfdDump() {
+    fun importMfdDump() = requireUnlocked("importMfdDump") {
         activity.launchMfdImport()
     }
 
     @JavascriptInterface
-    fun exportNtagBin(dumpBase64: String, fileName: String) {
-        if (isAppLocked()) return
+    fun exportNtagBin(dumpBase64: String, fileName: String) = requireUnlocked("exportNtagBin") {
         activity.launchNtagBinExport(dumpBase64, fileName)
     }
 
     @JavascriptInterface
-    fun importNtagBin() {
-        if (isAppLocked()) return
+    fun importNtagBin() = requireUnlocked("importNtagBin") {
         activity.launchNtagBinImport()
     }
 
     @JavascriptInterface
-    fun exportSerialCsv(csvText: String, fileName: String) {
-        if (isAppLocked()) return
+    fun exportSerialCsv(csvText: String, fileName: String) = requireUnlocked("exportSerialCsv") {
         activity.launchSerialCsvExport(csvText, fileName)
     }
 
     @JavascriptInterface
-    fun importSerialCsv() {
-        if (isAppLocked()) return
+    fun importSerialCsv() = requireUnlocked("importSerialCsv") {
         activity.launchSerialCsvImport()
     }
 
     @JavascriptInterface
-    fun getHceApduLogs(): String = NdefHceService.getCapturedLogsJson()
+    fun getHceApduLogs(): String = requireUnlockedOr("getHceApduLogs", "[]") {
+        NdefHceService.getCapturedLogsJson()
+    }
 
     @JavascriptInterface
-    fun clearHceApduLogs() {
+    fun clearHceApduLogs() = requireUnlocked("clearHceApduLogs") {
         NdefHceService.clearCapturedLogs()
     }
 
     @JavascriptInterface
-    fun isCustomApduEnabled(): Boolean = store.isCustomApduEnabled()
-
-    @JavascriptInterface
-    fun setCustomApduEnabled(enabled: Boolean) {
+    fun setCustomApduEnabled(enabled: Boolean) = requireUnlocked("setCustomApduEnabled") {
         store.setCustomApduEnabled(enabled)
     }
 
     @JavascriptInterface
-    fun getCustomApduRules(): String = store.getCustomApduRulesJson()
+    fun getCustomApduRules(): String = requireUnlockedOr("getCustomApduRules", "[]") {
+        store.getCustomApduRulesJson()
+    }
 
     @JavascriptInterface
-    fun saveCustomApduRules(rulesJson: String) {
+    fun saveCustomApduRules(rulesJson: String) = requireUnlocked("saveCustomApduRules") {
         store.setCustomApduRulesJson(rulesJson)
     }
 
     @JavascriptInterface
-    fun getCustomHceAids(): String = store.getCustomHceAidsJson()
-
-    @JavascriptInterface
-    fun setCustomHceAids(aidsJson: String): String {
-        return nfcController.applyCustomHceAids(aidsJson).toString()
+    fun getCustomHceAids(): String = requireUnlockedOr("getCustomHceAids", "[]") {
+        store.getCustomHceAidsJson()
     }
 
     @JavascriptInterface
-    fun fetchCoverImageAsync(url: String) {
+    fun setCustomHceAids(aidsJson: String): String = requireUnlockedOr(
+        "setCustomHceAids",
+        JSONObject().put("ok", false).put("message", "应用已锁定").toString()
+    ) {
+        nfcController.applyCustomHceAids(aidsJson).toString()
+    }
+
+    @JavascriptInterface
+    fun fetchCoverImageAsync(url: String) = requireUnlocked("fetchCoverImageAsync") {
         activity.executeSafe(bgExecutor, "bridge.bg") {
             val (fileName, err) = imageStore.fetchCoverFromUrl(url)
             val payload = JSONObject().apply {
@@ -643,8 +676,8 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun getM1KeyDictJson(): String {
-        return JSONObject().apply {
+    fun getM1KeyDictJson(): String = requireUnlockedOr("getM1KeyDictJson", "{}") {
+        JSONObject().apply {
             put("useDefaults", store.isM1UseDefaultKeys())
             put("defaultCount", MifareClassicEngine.defaultKeyCount)
             put("customKeys", JSONArray(store.getM1CustomKeysList()))
@@ -652,41 +685,37 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun saveM1KeyDict(keysJson: String, useDefaults: Boolean): Boolean {
-        val list = mutableListOf<String>()
-        try {
-            val arr = JSONArray(keysJson)
-            for (i in 0 until arr.length()) {
-                val k = arr.optString(i, "").trim()
-                if (k.isNotEmpty()) list.add(k)
+    fun saveM1KeyDict(keysJson: String, useDefaults: Boolean): Boolean =
+        requireUnlockedOr("saveM1KeyDict", false) {
+            val list = mutableListOf<String>()
+            try {
+                val arr = JSONArray(keysJson)
+                for (i in 0 until arr.length()) {
+                    val k = arr.optString(i, "").trim()
+                    if (k.isNotEmpty()) list.add(k)
+                }
+            } catch (_: Exception) {
+                return@requireUnlockedOr false
             }
-        } catch (_: Exception) {
-            return false
+            store.setM1CustomKeys(list, useDefaults)
         }
-        return store.setM1CustomKeys(list, useDefaults)
-    }
 
     @JavascriptInterface
-    fun importM1KeyDictFile() {
+    fun importM1KeyDictFile() = requireUnlocked("importM1KeyDictFile") {
         activity.launchM1DictImport()
     }
 
     @JavascriptInterface
-    fun exportM1KeyDictFile() {
+    fun exportM1KeyDictFile() = requireUnlocked("exportM1KeyDictFile") {
         activity.launchM1DictExport()
     }
 
     @JavascriptInterface
-    fun runAutomationStepsAsync(stepsJson: String, title: String) {
+    fun runAutomationStepsAsync(stepsJson: String, title: String) = requireUnlocked("runAutomationStepsAsync") {
         AutomationEngine.executeStepsAsync(activity, stepsJson, title.ifBlank { "组合任务" }, bgExecutor) { res ->
             if (res.optBoolean("ok")) activity.hapticTickAsync(false)
             activity.dispatchEvent("onAutomationResult", res.toString())
         }
-    }
-
-    @JavascriptInterface
-    fun requestWidgetUpdate() {
-        WalletWidgetProvider.requestUpdate(activity.applicationContext)
     }
 
     companion object {

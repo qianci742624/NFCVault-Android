@@ -1,5 +1,7 @@
 package com.nfcvault.app
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import androidx.appcompat.app.AlertDialog
 import android.webkit.WebViewDatabase
 import android.view.autofill.AutofillValue
 import android.view.autofill.AutofillManager
@@ -86,6 +88,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var pageFinished: Boolean = false
     @Volatile private var webViewEntryLoaded: Boolean = false
     @Volatile private var pendingLockedShortcutIntent: Intent? = null
+    private var pendingAutoConfirmDialog: AlertDialog? = null
     @Volatile private var pendingLockedTagIntent: Intent? = null
     private var currentSurfaceBg: Int = Color.parseColor("#111113")
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -655,6 +658,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun setLockedUiState(locked: Boolean, message: String = "") {
         if (locked) {
+            try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* dialog cleanup on lock */ }
+            pendingAutoConfirmDialog = null
             webView.visibility = View.INVISIBLE
             lockVeil.visibility = View.VISIBLE
             if (message.isNotBlank()) lockMessageView.text = message
@@ -752,7 +757,8 @@ class MainActivity : AppCompatActivity() {
                 rootContainer.removeView(oldView)
             }
             oldView?.destroy()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Old WebView teardown failed during renderer recovery", e)
         }
         pageFinished = false
         webViewEntryLoaded = false
@@ -773,7 +779,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         isPickingExternal = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try { getSystemService(AutofillManager::class.java)?.cancel() } catch (_: Exception) {}
+            try { getSystemService(AutofillManager::class.java)?.cancel() } catch (e: Exception) { Log.w(TAG, "AutofillManager.cancel failed", e) }
         }
         if (::webView.isInitialized) {
             webView.onResume()
@@ -862,6 +868,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* dialog cleanup on destroy */ }
+        pendingAutoConfirmDialog = null
         mainHandler.removeCallbacks(launchVeilFallbackRunnable)
         nfcController.onDestroy(isChangingConfigurations)
         nfcExecutor.shutdownNow()
@@ -937,7 +945,8 @@ class MainActivity : AppCompatActivity() {
                     if (::webView.isInitialized) webView.setBackgroundColor(c)
                     if (::lockVeil.isInitialized) lockVeil.setBackgroundColor(c)
                     if (::launchVeil.isInitialized) launchVeil.setBackgroundColor(c)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "Invalid theme bgHex: $bgHex", e)
                 }
             }
         }
@@ -1120,10 +1129,100 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun promptExternalAutomationConfirm(autoCardId: String) {
+        val preview = AutomationEngine.describeCardForConfirmation(store, autoCardId)
+        if (preview == null) {
+            dispatchEvent(
+                "onAutomationResult",
+                JSONObject().put("ok", false).put("message", "未找到对应的组合任务卡片").toString()
+            )
+            return
+        }
+        if (preview.error.isNotEmpty()) {
+            dispatchEvent(
+                "onAutomationResult",
+                JSONObject().put("ok", false).put("message", "已拦截不安全的组合任务：${preview.error}").toString()
+            )
+            return
+        }
+        runOnUiThread {
+            if (isFinishing || isDestroyed || appLockManager.needsUnlockOnResume()) return@runOnUiThread
+            try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* replace prior confirm dialog */ }
+            pendingAutoConfirmDialog = null
+
+            val summaryBody = buildString {
+                append("外部链接请求执行「").append(preview.title).append("」（共 ")
+                append(preview.stepCount).append(" 步）：
+
+")
+                append(preview.summaryLines.joinToString("
+"))
+                append("
+
+如非本人主动触发，请点取消。")
+            }
+            val decided = AtomicBoolean(false)
+            val notifyCancelled = {
+                if (decided.compareAndSet(false, true)) {
+                    dispatchEvent(
+                        "onAutomationResult",
+                        JSONObject()
+                            .put("ok", false)
+                            .put("cancelled", true)
+                            .put("message", "已取消外部自动化请求")
+                            .toString()
+                    )
+                }
+            }
+            val dialog = MaterialAlertDialogBuilder(this)
+                .setTitle("确认执行外部自动化任务？")
+                .setMessage(summaryBody)
+                .setCancelable(true)
+                .setNegativeButton("取消") { d, _ ->
+                    d.dismiss()
+                    notifyCancelled()
+                }
+                .setPositiveButton("确认执行") { d, _ ->
+                    d.dismiss()
+                    if (!decided.compareAndSet(false, true)) return@setPositiveButton
+                    if (appLockManager.needsUnlockOnResume()) {
+                        dispatchEvent(
+                            "onAutomationResult",
+                            JSONObject().put("ok", false).put("message", "应用已锁定，已拒绝执行").toString()
+                        )
+                        return@setPositiveButton
+                    }
+                    val triggered = AutomationEngine.executeByCardId(this, store, autoCardId, bgExecutor) { res ->
+                        if (res.optBoolean("ok")) hapticTickAsync(false)
+                        dispatchEvent("onAutomationResult", res.toString())
+                    }
+                    if (!triggered) {
+                        dispatchEvent(
+                            "onAutomationResult",
+                            JSONObject().put("ok", false).put("message", "未找到对应的组合任务卡片").toString()
+                        )
+                    }
+                }
+                .setOnCancelListener {
+                    notifyCancelled()
+                }
+                .setOnDismissListener {
+                    if (pendingAutoConfirmDialog === it) {
+                        pendingAutoConfirmDialog = null
+                    }
+                }
+                .create()
+            pendingAutoConfirmDialog = dialog
+            dialog.show()
+        }
+    }
+
     private fun handleShortcutIntent(intent: Intent?) {
         if (intent == null) return
         val dataUri = intent.data
-        val isAutoDeepLink = dataUri != null &&
+        // Only external ACTION_VIEW deep links require confirmation; NFC tags, QS tiles, widgets & pinned shortcuts bypass this path.
+        val isAutoDeepLink = intent.action == Intent.ACTION_VIEW &&
+            dataUri != null &&
             dataUri.scheme.equals("nfcvault", ignoreCase = true) &&
             dataUri.host.equals("auto", ignoreCase = true)
         val isCardShortcut = intent.action == ACTION_CARD_SHORTCUT
@@ -1135,37 +1234,38 @@ class MainActivity : AppCompatActivity() {
         if (isAutoDeepLink && dataUri != null) {
             val autoCardId = dataUri.lastPathSegment?.trim().orEmpty()
             if (autoCardId.isNotEmpty()) {
-                val triggered = AutomationEngine.executeByCardId(this, store, autoCardId, bgExecutor) { res ->
-                    if (res.optBoolean("ok")) hapticTickAsync(false)
-                    dispatchEvent("onAutomationResult", res.toString())
-                }
-                if (!triggered) {
-                    dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("message", "未找到对应的组合任务卡片").toString())
-                }
+                promptExternalAutomationConfirm(autoCardId)
                 return
             }
         }
-        if (intent?.action != ACTION_CARD_SHORTCUT) return
+        if (intent.action != ACTION_CARD_SHORTCUT) return
         val cardId = intent.getStringExtra("shortcut_card_id")?.trim().orEmpty()
         val mode = intent.getStringExtra("shortcut_mode")?.trim().orEmpty().ifEmpty { "trigger" }
         if (cardId.isEmpty()) return
 
         if (mode == "trigger") {
-            // Instant native local trigger directly from home screen shortcut!
+            // Instant native local trigger directly from home screen shortcut (never loops through ACTION_VIEW)
             val arr = try { JSONArray(store.getCardsJson()) } catch (_: Exception) { null }
             if (arr != null) {
                 for (i in 0 until arr.length()) {
                     val c = arr.optJSONObject(i) ?: continue
                     if (c.optString("id") == cardId) {
-                        val res = LocalTriggerEngine.trigger(
-                            this,
-                            c.optString("ndefBase64", ""),
-                            c.optString("kind", ""),
-                            c.optString("payloadText", c.optString("summary", "")),
-                            c.optString("wifiPass", ""),
-                            c.optString("uid", "")
-                        )
-                        if (res.optBoolean("ok")) hapticTickAsync(false)
+                        if (c.optString("kind", "") == "auto") {
+                            AutomationEngine.executeByCardId(this, store, cardId, bgExecutor) { res ->
+                                if (res.optBoolean("ok")) hapticTickAsync(false)
+                                dispatchEvent("onAutomationResult", res.toString())
+                            }
+                        } else {
+                            val res = LocalTriggerEngine.trigger(
+                                this,
+                                c.optString("ndefBase64", ""),
+                                c.optString("kind", ""),
+                                c.optString("payloadText", c.optString("summary", "")),
+                                c.optString("wifiPass", ""),
+                                c.optString("uid", "")
+                            )
+                            if (res.optBoolean("ok")) hapticTickAsync(false)
+                        }
                         break
                     }
                 }
@@ -1415,7 +1515,8 @@ class MainActivity : AppCompatActivity() {
         try {
             @Suppress("DEPRECATION")
             WebViewDatabase.getInstance(applicationContext).clearFormData()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "clearFormData failed", e)
         }
 
         val bridge = VaultWebBridge(

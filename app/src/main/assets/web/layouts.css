@@ -77,7 +77,7 @@ html:not([data-motion="off"]) #layout-bar button.soft-down {
 }
 
 #card-count {
-  display: none !important;
+  display: none;
 }
 
 @media (max-width: 719.98px) and (orientation: portrait), (max-width: 559.98px) {
@@ -111,10 +111,6 @@ html:not([data-motion="off"]) #layout-bar button.soft-down {
   container-type: inline-size;
 }
 
-#wallet-stack:empty {
-  display: none !important;
-}
-
 #wallet-stack .wallet-card {
   min-width: 0;
 }
@@ -131,12 +127,16 @@ html:not([data-motion="off"]) #layout-bar button.soft-down {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+html #wallet-stack:empty {
+  display: none;
+}
+
 html:not([data-layout="stack"]) #wallet-stack .wallet-card {
   margin: 0;
   min-height: 0;
   aspect-ratio: auto;
   padding: 14px 18px;
-  box-shadow: none !important;
+  box-shadow: none;
   justify-content: center;
 }
 
@@ -144,7 +144,7 @@ html:not([data-layout="stack"]) .wallet-card-top {
   gap: 5px;
 }
 html:not([data-layout="stack"]) .wallet-card-bottom {
-  display: none !important;
+  display: none;
 }
 
 html:not([data-layout="stack"]) #wallet-stack .wallet-card-name {
@@ -298,7 +298,7 @@ html.large-type[data-layout="stack"] #focus-card-name {
   font-size: 1rem;
 }
 
-/* Reduced / disabled motion overrides */
+/* Reduced / disabled motion overrides (kept priority override: enforces zero animation across layout widgets) */
 [data-motion="off"] #layout-bar::before,
 [data-motion="off"] #layout-bar button,
 [data-motion="off"] #wallet-stack .wallet-card,
@@ -313,7 +313,7 @@ html.large-type[data-layout="stack"] #focus-card-name {
   animation: none !important;
 }
 
-#focus-card { box-shadow: none !important; }
+#focus-card { box-shadow: none; }
 
 /* Read history list alignment & compact action row */
 .history-actions {
@@ -573,9 +573,6 @@ button.about-row:active {
   grid-template-columns: 1fr 1.2fr;
   gap: 10px;
   padding-top: 2px;
-}
-.disclaimer-actions[hidden] {
-  display: none !important;
 }
 .disclaimer-actions.single-col {
   grid-template-columns: 1fr;
