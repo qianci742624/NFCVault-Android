@@ -18,6 +18,7 @@ class WalletWidgetProvider : AppWidgetProvider() {
         val store = VaultStore(context.applicationContext)
         val activeHceId = store.getActiveHceCardId()
         val activeHceName = store.getActiveHceCardName()
+        val topCards = pickTopCards(store)
         for (widgetId in appWidgetIds) {
             updateSingleWidget(context, appWidgetManager, widgetId, activeHceId, activeHceName, topCards)
         }
