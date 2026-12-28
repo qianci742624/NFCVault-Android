@@ -315,7 +315,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 323 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 324 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -538,7 +538,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 323"), true);
+  assert.equal(gradle.includes("versionCode = 324"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -960,12 +960,12 @@ test("35. v3.1.0 (322) Final Streamline + Autofill Off + Bank Card Privacy/Manua
   assert.equal(css.includes(".workshop-grid"), false);
   assert.equal(css.includes(".read-quick-strip"), false);
   assert.equal(css.includes(".scan-health-box"), false);
-  assert.equal(css.includes(".quick-emulate-btn.is-transitioning"), true);
+  assert.equal(css.includes(".quick-spinner"), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("function openAdvSection("), false, "Dead openAdvSection must be removed");
   assert.equal(appSrc.includes("if (card.ndefBase64 || card.uid) {"), true, "Root-only cards must have clickable inline quick-emulate-btn");
-  assert.equal(appSrc.includes("cancelFocusRootAutoStart()"), true, "Fullscreen Root swipe 500ms debounce must be wired");
+  assert.equal(appSrc.includes("toggleFocusBeacon"), true, "Unified fullscreen beacon toggle replaces swipe auto-start");
   assert.equal(appSrc.includes("const isTransitOrBank = Boolean(info.transitInfo?.ok);"), true);
   assert.equal(appSrc.includes("onFillTransitToForm(res, smartName)"), true);
 
@@ -989,7 +989,7 @@ test("36. v3.1.0 (323): restore lab clearTemplateForm/updateMusicPreview (fix do
   assert.equal(appSrc.includes('rootEl.classList.add("is-focus-open")'), true);
   assert.equal(appSrc.includes('rootEl.classList.remove("is-focus-open")'), true);
   assert.equal(appSrc.includes("const needsRootRestore = Boolean(hwState.activeRootCardId || hwState.activeRootUid);"), true);
-  assert.equal(appSrc.includes("const isRootActive = Boolean(hwState.activeRootCardId || hwState.activeRootUid);"), true);
+  assert.equal(appSrc.includes("const isRootActive = Boolean(prevRootId || hwState.activeRootUid);"), true);
   assert.equal(appSrc.includes("else if (delId === hwState.activeRootCardId)"), true);
 
   const lcss = fs.readFileSync(path.resolve("app/src/main/assets/web/layouts.css"), "utf8");
@@ -1001,4 +1001,30 @@ test("36. v3.1.0 (323): restore lab clearTemplateForm/updateMusicPreview (fix do
 
   const rootKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/RootUidEngine.kt"), "utf8");
   assert.equal(rootKt.includes("可随时一键还原"), false, "Redundant （可随时一键还原） suffix must be removed");
+});
+
+
+test("37. v3.1.0 (324): unified 4-state #focus-beacon switch, manual UID start on fullscreen swipe, remove #focus-status/#start-uid, spinner for BOTH Root start & restore", () => {
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('<button type="button" class="focus-beacon" id="focus-beacon" data-state="idle"'), true);
+  assert.equal(html.includes('class="beacon-spinner"'), true);
+  assert.equal(html.includes('id="focus-status"'), false, "Small status line below fullscreen card name must be removed");
+  assert.equal(html.includes('id="start-uid"'), false, "Redundant start-uid button must be removed");
+
+  const walletJs = fs.readFileSync(path.resolve("app/src/main/assets/web/wallet.mjs"), "utf8");
+  assert.equal(walletJs.includes("quick-spinner"), true, "Wallet quick button must show rotating spinner ring");
+  assert.equal(walletJs.includes("transitioningMode"), true, "Must distinguish starting vs restoring animation");
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("focusRootDebounceTimer"), false, "Swipe 500ms auto-start debounce must be removed");
+  assert.equal(appSrc.includes("animCardId"), true, "changeUid must preserve animCardId during restore");
+  assert.equal(appSrc.includes("function toggleFocusBeacon()"), true);
+  assert.equal(appSrc.includes("focus-status"), false);
+  assert.equal(appSrc.includes("start-uid"), false);
+
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes('.focus-beacon[data-state="idle"]'), true);
+  assert.equal(css.includes('.focus-beacon[data-state="loading"]'), true);
+  assert.equal(css.includes('.focus-beacon[data-state="disabled"]'), true);
+  assert.equal(css.includes("@keyframes nfcBeaconSpin"), true);
 });

@@ -535,15 +535,16 @@
     </div>
 
     <div class="focus-inner">
-      <div class="focus-beacon" id="focus-beacon" aria-hidden="true">
-        <span class="beacon-pulse"></span>
-        <span class="beacon-tap-burst"></span>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+      <button type="button" class="focus-beacon" id="focus-beacon" data-state="idle" aria-label="模拟状态" aria-pressed="false">
+        <span class="beacon-pulse" aria-hidden="true"></span>
+        <span class="beacon-spinner" aria-hidden="true"></span>
+        <span class="beacon-tap-burst" aria-hidden="true"></span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M6.8 9.2a6.4 6.4 0 0 1 0 5.6"></path>
           <path d="M10.4 6.6a10.4 10.4 0 0 1 0 10.8"></path>
           <path d="M14.2 4a14.4 14.4 0 0 1 0 16"></path>
         </svg>
-      </div>
+      </button>
 
       <div id="focus-card" class="focus-card" role="button" tabindex="0" data-card-theme="copper">
         <img id="focus-card-bg" class="card-bg-img" alt="" draggable="false" hidden>
@@ -570,9 +571,7 @@
 
       <div class="focus-meta">
         <p id="focus-caption" class="focus-caption">—</p>
-        <p id="focus-status" class="focus-status"></p>
         <div id="focus-dots" class="focus-dots" aria-hidden="true"></div>
-        <button type="button" id="start-uid" class="btn-primary" hidden>开始 Root 模拟</button>
         <span id="focus-tap-badge" class="tap-toast" aria-live="polite" hidden></span>
       </div>
     </div>

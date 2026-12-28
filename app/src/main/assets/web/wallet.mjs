@@ -54,6 +54,7 @@ export function syncWalletEmulationBadges(cards, opts = {}) {
   const inlineCardId = opts.inlineCardId || "";
   const focusCardId = opts.focusCardId || "";
   const transitioningCardId = opts.transitioningCardId || "";
+  const transitioningMode = opts.transitioningMode || ""; // "starting" | "restoring" | ""
   const cardById = new Map((Array.isArray(cards) ? cards : []).map((c) => [c.id, c]));
 
   for (const elCard of stack.querySelectorAll(".wallet-card")) {
@@ -61,27 +62,43 @@ export function syncWalletEmulationBadges(cards, opts = {}) {
     const card = cardById.get(id);
     const isHce = Boolean(id && id === activeHceId);
     const isRoot = Boolean(id && id === activeRootId);
-    // Only show inline ripple on stack/list/grid card when not currently open in fullscreen
+    const isTransitioning = Boolean(id && id === transitioningCardId);
+    // Show active green ripple only when settled (not mid-restore / mid-switch) and not in fullscreen
     const isInlineVisible = Boolean(
-      (isHce && (id === inlineCardId || id !== focusCardId)) ||
-      (isRoot && id !== focusCardId)
+      !isTransitioning && (
+        (isHce && (id === inlineCardId || id !== focusCardId)) ||
+        (isRoot && id !== focusCardId)
+      )
     );
 
     elCard.classList.toggle("is-emulating", isHce || isRoot);
     elCard.classList.toggle("is-hce-active", isHce);
     elCard.classList.toggle("is-root-active", isRoot);
 
-    const isTransitioning = Boolean(id && id === transitioningCardId);
     const badge = elCard.querySelector(".quick-emulate-btn, .card-wave-badge");
     if (badge) {
       updateBadgeRipples(badge, isInlineVisible);
-      badge.classList.toggle("is-transitioning", isTransitioning && !isInlineVisible);
+      badge.classList.toggle("is-transitioning", isTransitioning);
+      if (isTransitioning) {
+        badge.dataset.transition = transitioningMode || "starting";
+        if (!badge.querySelector(".quick-spinner")) {
+          const sp = document.createElement("span");
+          sp.className = "quick-spinner";
+          sp.setAttribute("aria-hidden", "true");
+          badge.prepend(sp);
+        }
+      } else {
+        delete badge.dataset.transition;
+        badge.querySelectorAll(".quick-spinner").forEach((n) => n.remove());
+      }
       if (badge.classList.contains("quick-emulate-btn")) {
         badge.setAttribute("aria-pressed", String(isInlineVisible));
         if (card) {
           badge.setAttribute(
             "aria-label",
-            isTransitioning ? `正在切换 ${card.name}` : isInlineVisible ? `停止模拟 ${card.name}` : `模拟 ${card.name}`
+            isTransitioning
+              ? (transitioningMode === "restoring" ? `正在还原 ${card.name}` : `正在开启 ${card.name}`)
+              : isInlineVisible ? `停止模拟 ${card.name}` : `模拟 ${card.name}`
           );
         }
       }
