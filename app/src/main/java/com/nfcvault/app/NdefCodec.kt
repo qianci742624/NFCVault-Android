@@ -574,27 +574,74 @@ object NdefCodec {
 
     private fun extractWifiSsid(data: ByteArray): String = extractWifiCredentials(data).first
 
-    fun extractWifiCredentials(data: ByteArray): Pair<String, String> {
+    internal const val WSC_MAX_INPUT_BYTES = 4096
+    internal const val WSC_MAX_RECURSION_DEPTH = 6
+    internal const val WSC_MAX_TLV_COUNT = 128
+
+    internal data class WscParseResult(
+        val ok: Boolean,
+        val ssid: String = "",
+        val pass: String = "",
+        val error: String = "",
+    )
+
+    internal fun parseWifiCredentialsBounded(data: ByteArray): WscParseResult {
+        if (data.size > WSC_MAX_INPUT_BYTES) {
+            return WscParseResult(false, error = "WSC 数据超过 ${WSC_MAX_INPUT_BYTES}B 上限")
+        }
+        val budget = intArrayOf(0, 0) // [0]=tlvCount, [1]=inspectedBytes
+        return parseWscRange(data, 0, data.size, 0, budget)
+    }
+
+    private fun parseWscRange(
+        data: ByteArray,
+        start: Int,
+        end: Int,
+        depth: Int,
+        budget: IntArray,
+    ): WscParseResult {
+        if (depth > WSC_MAX_RECURSION_DEPTH) {
+            return WscParseResult(false, error = "WSC Credential 嵌套深度超过 $WSC_MAX_RECURSION_DEPTH 层上限")
+        }
         var ssid = ""
         var pass = ""
-        var i = 0
-        while (i + 4 <= data.size) {
+        var i = start
+        while (i < end) {
+            if (i + 4 > end) {
+                return WscParseResult(false, error = "WSC TLV 头部截断")
+            }
+            budget[0] += 1
+            if (budget[0] > WSC_MAX_TLV_COUNT) {
+                return WscParseResult(false, error = "WSC TLV 数量超过 $WSC_MAX_TLV_COUNT 上限")
+            }
             val type = ((data[i].toInt() and 0xFF) shl 8) or (data[i + 1].toInt() and 0xFF)
             val len = ((data[i + 2].toInt() and 0xFF) shl 8) or (data[i + 3].toInt() and 0xFF)
             i += 4
-            if (i + len > data.size) break
+            if (len < 0 || i + len > end) {
+                return WscParseResult(false, error = "WSC TLV 长度越界或截断")
+            }
+            budget[1] += 4 + len
+            if (budget[1] > WSC_MAX_INPUT_BYTES * 2) {
+                return WscParseResult(false, error = "WSC 解析字节预算超限")
+            }
             when (type) {
                 0x100E -> {
-                    val (innerSsid, innerPass) = extractWifiCredentials(data.copyOfRange(i, i + len))
-                    if (innerSsid.isNotEmpty()) ssid = innerSsid
-                    if (innerPass.isNotEmpty()) pass = innerPass
+                    val nested = parseWscRange(data, i, i + len, depth + 1, budget)
+                    if (!nested.ok) return nested
+                    if (nested.ssid.isNotEmpty()) ssid = nested.ssid
+                    if (nested.pass.isNotEmpty()) pass = nested.pass
                 }
                 0x1045 -> ssid = String(data, i, len, StandardCharsets.UTF_8)
                 0x1027 -> pass = String(data, i, len, StandardCharsets.UTF_8)
             }
             i += len
         }
-        return ssid to pass
+        return WscParseResult(true, ssid, pass)
+    }
+
+    fun extractWifiCredentials(data: ByteArray): Pair<String, String> {
+        val res = parseWifiCredentialsBounded(data)
+        return if (res.ok) res.ssid to res.pass else "" to ""
     }
 
     private fun detectChipModel(tag: Tag, sakHex: String, maxSize: Int, techs: List<String>): String {

@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -23,8 +24,11 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * WebDAV 加密云同步（支持坚果云等标准 WebDAV）：
  * 1. 本地凭据（账号、密码、加密口令）使用 Android Keystore AES-256-GCM 加密存储，避免明文落盘；
- * 2. 上传前在本地用 AES-256-GCM（PBKDF2 派生密钥）加密，服务器仅存密文；
- * 3. 下载解密仅返回明文 JSON，由 VaultArchive 执行预览、去重与并发变动检测后再确认合并。
+ * 2. 上传前在本地用 NFV2 格式（PBKDF2-HMAC-SHA256 600,000 次 + AES-256-GCM + 文件头 AAD）加密，
+ *    同时向下兼容旧版 NFV1（65,536 次）密文解密；
+ * 3. 关闭 HttpURLConnection 自动重定向，仅允许同源（scheme/host/effectivePort 完全一致）HTTPS 跳转，
+ *    跨源重定向一律拒绝，防止 Basic 凭据随跨源重定向泄露；
+ * 4. 下载解密仅返回明文 JSON，由 VaultArchive 执行预览、去重与并发变动检测后再确认合并。
  */
 class WebDavSyncManager(context: Context) {
 
@@ -155,22 +159,6 @@ class WebDavSyncManager(context: Context) {
         }.toString()
     }
 
-    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val n = stream.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > maxBytes) {
-                throw IllegalArgumentException("云端备份超过 16 MiB 上限")
-            }
-            out.write(buf, 0, n)
-        }
-        return out.toByteArray()
-    }
-
     fun uploadEncrypted(cardsJson: String): JSONObject {
         val cfg = getConfig()
         if (!cfg.isReady) return resultJson(false, "请先完整填写 HTTPS WebDAV 地址、账号密码与加密口令")
@@ -181,19 +169,19 @@ class WebDavSyncManager(context: Context) {
             }
             val cipherBlob = encrypt(plainBytes, cfg.passphrase)
             val endpoint = normalizeBackupUrl(cfg.url)
-            val conn = openConn(endpoint, "PUT", cfg)
-            try {
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/octet-stream")
-                conn.outputStream.use { it.write(cipherBlob) }
-                val code = conn.responseCode
-                if (code in 200..299) {
-                    resultJson(true, "已加密上传到 WebDAV（HTTP $code）")
-                } else {
-                    resultJson(false, "上传失败（HTTP $code）")
-                }
-            } finally {
-                conn.disconnect()
+            val res = executeRequestWithSameOriginRedirects(
+                initialUrlStr = endpoint,
+                method = "PUT",
+                username = cfg.username,
+                password = cfg.password,
+                body = cipherBlob,
+                maxResponseBytes = MAX_BACKUP_BYTES,
+                requireHttps = true,
+            )
+            if (res.code in 200..299) {
+                resultJson(true, "已加密上传到 WebDAV（HTTP ${res.code}）")
+            } else {
+                resultJson(false, "上传失败（HTTP ${res.code}）")
             }
         } catch (e: Exception) {
             resultJson(false, "上传异常：${e.message ?: e.javaClass.simpleName}")
@@ -208,22 +196,20 @@ class WebDavSyncManager(context: Context) {
         if (!cfg.isReady) return null to "请先配置 WebDAV 与加密口令"
         return try {
             val endpoint = normalizeBackupUrl(cfg.url)
-            val conn = openConn(endpoint, "GET", cfg)
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    return null to "下载失败（HTTP $code）"
-                }
-                val declaredLen = conn.contentLengthLong
-                if (declaredLen > MAX_BACKUP_BYTES.toLong()) {
-                    return null to "云端备份超过 16 MiB 上限"
-                }
-                val raw = conn.inputStream.use { readBoundedBytes(it, MAX_BACKUP_BYTES) }
-                val plain = String(decrypt(raw, cfg.passphrase), Charsets.UTF_8)
-                plain to ""
-            } finally {
-                conn.disconnect()
+            val res = executeRequestWithSameOriginRedirects(
+                initialUrlStr = endpoint,
+                method = "GET",
+                username = cfg.username,
+                password = cfg.password,
+                body = null,
+                maxResponseBytes = MAX_BACKUP_BYTES,
+                requireHttps = true,
+            )
+            if (res.code !in 200..299) {
+                return null to "下载失败（HTTP ${res.code}）"
             }
+            val plain = String(decrypt(res.body, cfg.passphrase), Charsets.UTF_8)
+            plain to ""
         } catch (e: Exception) {
             null to "下载或解密失败：${e.message ?: e.javaClass.simpleName}"
         }
@@ -238,54 +224,11 @@ class WebDavSyncManager(context: Context) {
         }
     }
 
-    private fun openConn(urlStr: String, method: String, cfg: Config): HttpURLConnection {
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        conn.requestMethod = method
-        conn.connectTimeout = 12_000
-        conn.readTimeout = 15_000
-        val auth = Base64.encodeToString("${cfg.username}:${cfg.password}".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        conn.setRequestProperty("Authorization", "Basic $auth")
-        return conn
-    }
+    private fun encrypt(plain: ByteArray, passphrase: String): ByteArray =
+        encryptBlob(plain, passphrase, DEFAULT_KDF_ITERATIONS)
 
-    private fun deriveKey(passphrase: String, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(passphrase.toCharArray(), salt, 65_536, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val encoded = try {
-            factory.generateSecret(spec).encoded
-        } finally {
-            spec.clearPassword()
-        }
-        return SecretKeySpec(encoded, "AES")
-    }
-
-    private fun encrypt(plain: ByteArray, passphrase: String): ByteArray {
-        val rng = SecureRandom()
-        val salt = ByteArray(16).also { rng.nextBytes(it) }
-        val iv = ByteArray(12).also { rng.nextBytes(it) }
-        val key = deriveKey(passphrase, salt)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
-        val ct = cipher.doFinal(plain)
-        return ByteArrayOutputStream().apply {
-            write(MAGIC)
-            write(salt)
-            write(iv)
-            write(ct)
-        }.toByteArray()
-    }
-
-    private fun decrypt(blob: ByteArray, passphrase: String): ByteArray {
-        require(blob.size > MAGIC.size + 28) { "密文格式无效" }
-        for (i in MAGIC.indices) require(blob[i] == MAGIC[i]) { "不是 NFCVault 加密备份" }
-        val salt = blob.copyOfRange(MAGIC.size, MAGIC.size + 16)
-        val iv = blob.copyOfRange(MAGIC.size + 16, MAGIC.size + 28)
-        val ct = blob.copyOfRange(MAGIC.size + 28, blob.size)
-        val key = deriveKey(passphrase, salt)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-        return cipher.doFinal(ct)
-    }
+    private fun decrypt(blob: ByteArray, passphrase: String): ByteArray =
+        decryptBlob(blob, passphrase)
 
     private fun resultJson(ok: Boolean, message: String): JSONObject = JSONObject().apply {
         put("ok", ok)
@@ -301,6 +244,272 @@ class WebDavSyncManager(context: Context) {
         private const val KEY_ENC_PASS = "enc_password"
         private const val KEY_ENC_KEY = "enc_passphrase"
         private const val MAX_BACKUP_BYTES = 16 * 1024 * 1024 + 1024
-        private val MAGIC = byteArrayOf('N'.code.toByte(), 'F'.code.toByte(), 'V'.code.toByte(), 1)
+        private const val MAX_REDIRECTS = 3
+        private val REDIRECT_CODES = setOf(301, 302, 307, 308)
+
+        internal const val LEGACY_KDF_ITERATIONS = 65_536
+        internal const val DEFAULT_KDF_ITERATIONS = 600_000
+        internal const val MIN_KDF_ITERATIONS = 65_536
+        internal const val MAX_KDF_ITERATIONS = 2_000_000
+        private const val KDF_ID_PBKDF2_SHA256: Byte = 1
+        private const val V2_HEADER_LEN = 4 + 1 + 4 + 16 + 12
+        private const val GCM_TAG_BYTES = 16
+
+        internal val MAGIC_V1 = byteArrayOf('N'.code.toByte(), 'F'.code.toByte(), 'V'.code.toByte(), 1)
+        internal val MAGIC_V2 = byteArrayOf('N'.code.toByte(), 'F'.code.toByte(), 'V'.code.toByte(), 2)
+
+        internal data class HttpResult(val code: Int, val body: ByteArray)
+
+        private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("云端备份超过 16 MiB 上限")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+
+        internal fun effectivePort(url: URL): Int {
+            if (url.port > 0) return url.port
+            return when (url.protocol.lowercase()) {
+                "https" -> 443
+                "http" -> 80
+                else -> -1
+            }
+        }
+
+        internal fun isSameOrigin(origin: URL, target: URL): Boolean {
+            val p1 = effectivePort(origin)
+            val p2 = effectivePort(target)
+            if (p1 <= 0 || p1 != p2) return false
+            return origin.protocol.equals(target.protocol, ignoreCase = true) &&
+                origin.host.equals(target.host, ignoreCase = true)
+        }
+
+        internal fun resolveSameOriginRedirect(
+            originUrl: URL,
+            currentUrl: URL,
+            locationHeader: String?,
+            requireHttps: Boolean = true,
+        ): URL {
+            val loc = locationHeader?.trim().orEmpty()
+            if (loc.isEmpty()) {
+                throw IllegalStateException("WebDAV 重定向缺少 Location 头")
+            }
+            val next = URL(currentUrl, loc)
+            if (requireHttps && !next.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("WebDAV 拒绝非 HTTPS 重定向")
+            }
+            if (!next.userInfo.isNullOrEmpty()) {
+                throw SecurityException("WebDAV 重定向地址不允许携带凭据")
+            }
+            if (!isSameOrigin(originUrl, next)) {
+                throw SecurityException("已拦截跨源重定向（${next.host}），拒绝发送 WebDAV 凭据")
+            }
+            return next
+        }
+
+        private fun openConn(
+            url: URL,
+            method: String,
+            username: String,
+            password: String,
+            requireHttps: Boolean,
+        ): HttpURLConnection {
+            if (requireHttps && !url.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("WebDAV 仅支持 HTTPS 连接")
+            }
+            if (!url.userInfo.isNullOrEmpty()) {
+                throw SecurityException("WebDAV 地址不允许内嵌凭据")
+            }
+            val conn = url.openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = method
+            conn.connectTimeout = 12_000
+            conn.readTimeout = 15_000
+            val auth = java.util.Base64.getEncoder()
+                .encodeToString("$username:$password".toByteArray(Charsets.UTF_8))
+            conn.setRequestProperty("Authorization", "Basic $auth")
+            return conn
+        }
+
+        internal fun executeRequestWithSameOriginRedirects(
+            initialUrlStr: String,
+            method: String,
+            username: String,
+            password: String,
+            body: ByteArray? = null,
+            maxResponseBytes: Int = MAX_BACKUP_BYTES,
+            requireHttps: Boolean = true,
+        ): HttpResult {
+            val originUrl = URL(initialUrlStr)
+            if (requireHttps && !originUrl.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("WebDAV 仅支持 HTTPS 连接")
+            }
+            if (originUrl.host.isNullOrBlank()) {
+                throw IllegalArgumentException("WebDAV 地址无效")
+            }
+            if (!originUrl.userInfo.isNullOrEmpty()) {
+                throw SecurityException("WebDAV 地址不允许内嵌凭据")
+            }
+
+            var currentUrl = originUrl
+            for (hop in 0..MAX_REDIRECTS) {
+                val conn = openConn(currentUrl, method, username, password, requireHttps)
+                try {
+                    if (body != null) {
+                        conn.doOutput = true
+                        conn.setRequestProperty("Content-Type", "application/octet-stream")
+                        conn.outputStream.use { it.write(body) }
+                    }
+                    val code = conn.responseCode
+                    if (code in REDIRECT_CODES) {
+                        if (hop >= MAX_REDIRECTS) {
+                            throw IllegalStateException("WebDAV 重定向次数超过上限")
+                        }
+                        val location = conn.getHeaderField("Location")
+                        currentUrl = resolveSameOriginRedirect(originUrl, currentUrl, location, requireHttps)
+                        continue
+                    }
+                    if (method.equals("GET", ignoreCase = true) && code in 200..299) {
+                        val declaredLen = conn.contentLengthLong
+                        if (declaredLen > maxResponseBytes.toLong()) {
+                            throw IllegalArgumentException("云端备份超过 16 MiB 上限")
+                        }
+                        val raw = conn.inputStream.use { readBoundedBytes(it, maxResponseBytes) }
+                        return HttpResult(code, raw)
+                    }
+                    return HttpResult(code, ByteArray(0))
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            throw IllegalStateException("WebDAV 重定向次数超过上限")
+        }
+
+        private fun deriveKeyBytes(passphrase: String, salt: ByteArray, iterations: Int): ByteArray {
+            val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256)
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            return try {
+                factory.generateSecret(spec).encoded
+            } finally {
+                spec.clearPassword()
+            }
+        }
+
+        internal fun encryptBlob(
+            plain: ByteArray,
+            passphrase: String,
+            iterations: Int = DEFAULT_KDF_ITERATIONS,
+        ): ByteArray {
+            require(iterations in MIN_KDF_ITERATIONS..MAX_KDF_ITERATIONS) { "WebDAV 备份 KDF 迭代次数无效" }
+            val rng = SecureRandom()
+            val salt = ByteArray(16).also { rng.nextBytes(it) }
+            val iv = ByteArray(12).also { rng.nextBytes(it) }
+            val iterBytes = ByteBuffer.allocate(4).putInt(iterations).array()
+            val header = ByteArrayOutputStream(V2_HEADER_LEN).apply {
+                write(MAGIC_V2)
+                write(KDF_ID_PBKDF2_SHA256.toInt())
+                write(iterBytes)
+                write(salt)
+                write(iv)
+            }.toByteArray()
+
+            val keyBytes = deriveKeyBytes(passphrase, salt, iterations)
+            val ct = try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+                cipher.updateAAD(header)
+                cipher.doFinal(plain)
+            } finally {
+                keyBytes.fill(0)
+            }
+            return ByteArrayOutputStream(header.size + ct.size).apply {
+                write(header)
+                write(ct)
+            }.toByteArray()
+        }
+
+        internal fun encryptLegacyV1BlobForTest(plain: ByteArray, passphrase: String): ByteArray {
+            val rng = SecureRandom()
+            val salt = ByteArray(16).also { rng.nextBytes(it) }
+            val iv = ByteArray(12).also { rng.nextBytes(it) }
+            val keyBytes = deriveKeyBytes(passphrase, salt, LEGACY_KDF_ITERATIONS)
+            val ct = try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+                cipher.doFinal(plain)
+            } finally {
+                keyBytes.fill(0)
+            }
+            return ByteArrayOutputStream(MAGIC_V1.size + 28 + ct.size).apply {
+                write(MAGIC_V1)
+                write(salt)
+                write(iv)
+                write(ct)
+            }.toByteArray()
+        }
+
+        internal fun readBlobVersionAndIterations(blob: ByteArray): Pair<Int, Int> {
+            require(blob.size >= 4) { "密文格式无效" }
+            val magic = blob.copyOfRange(0, 4)
+            return when {
+                magic.contentEquals(MAGIC_V2) -> {
+                    require(blob.size >= V2_HEADER_LEN + GCM_TAG_BYTES) { "密文格式无效" }
+                    val iterations = ByteBuffer.wrap(blob, 5, 4).int
+                    2 to iterations
+                }
+                magic.contentEquals(MAGIC_V1) -> {
+                    require(blob.size >= 4 + 28 + GCM_TAG_BYTES) { "密文格式无效" }
+                    1 to LEGACY_KDF_ITERATIONS
+                }
+                else -> throw IllegalArgumentException("不是 NFCVault 加密备份")
+            }
+        }
+
+        internal fun decryptBlob(blob: ByteArray, passphrase: String): ByteArray {
+            require(blob.size >= 4) { "密文格式无效" }
+            val magic = blob.copyOfRange(0, 4)
+            if (magic.contentEquals(MAGIC_V2)) {
+                require(blob.size >= V2_HEADER_LEN + GCM_TAG_BYTES) { "密文格式无效" }
+                val kdfId = blob[4]
+                require(kdfId == KDF_ID_PBKDF2_SHA256) { "不支持的 WebDAV 密钥派生算法" }
+                val iterations = ByteBuffer.wrap(blob, 5, 4).int
+                require(iterations in MIN_KDF_ITERATIONS..MAX_KDF_ITERATIONS) { "WebDAV 备份 KDF 参数无效" }
+                val header = blob.copyOfRange(0, V2_HEADER_LEN)
+                val salt = blob.copyOfRange(9, 25)
+                val iv = blob.copyOfRange(25, 37)
+                val keyBytes = deriveKeyBytes(passphrase, salt, iterations)
+                return try {
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+                    cipher.updateAAD(header)
+                    cipher.doFinal(blob, V2_HEADER_LEN, blob.size - V2_HEADER_LEN)
+                } finally {
+                    keyBytes.fill(0)
+                }
+            }
+            if (magic.contentEquals(MAGIC_V1)) {
+                require(blob.size >= 4 + 28 + GCM_TAG_BYTES) { "密文格式无效" }
+                val salt = blob.copyOfRange(4, 20)
+                val iv = blob.copyOfRange(20, 32)
+                val keyBytes = deriveKeyBytes(passphrase, salt, LEGACY_KDF_ITERATIONS)
+                return try {
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+                    cipher.doFinal(blob, 32, blob.size - 32)
+                } finally {
+                    keyBytes.fill(0)
+                }
+            }
+            throw IllegalArgumentException("不是 NFCVault 加密备份")
+        }
     }
 }

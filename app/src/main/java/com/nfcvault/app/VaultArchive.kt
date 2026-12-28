@@ -271,6 +271,7 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
             val uid = normalizeHexField(c.optString("uid", ""))
             val ndef = c.optString("ndefBase64", "").replace(Regex("\\s+"), "")
             val payloadText = c.optString("payloadText", "").trim()
+            val summary = c.optString("summary", "").trim()
             val wifiPass = c.optString("wifiPass", "")
             val sak = normalizeHexField(c.optString("sak", ""))
             val atqa = normalizeHexField(c.optString("atqa", ""))
@@ -286,14 +287,14 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
             val autoSteps = canonicalJsonList(c.opt("autoSteps"))
 
             val hasContent = listOf(
-                uid, ndef, payloadText, wifiPass, sak, atqa, ats,
+                uid, ndef, payloadText, summary, wifiPass, sak, atqa, ats,
                 aarPkg, btMac, btName, vcName, vcPhone, vcEmail, vcUrl,
                 multiRecords, autoSteps
             ).any { it.isNotEmpty() }
 
             val fields = if (hasContent) {
                 listOf(
-                    "content", kind, uid, ndef, payloadText, wifiPass, sak, atqa, ats,
+                    "content", kind, uid, ndef, payloadText, summary, wifiPass, sak, atqa, ats,
                     aarPkg, btMac, btName, vcName, vcPhone, vcEmail, vcUrl,
                     multiRecords, autoSteps
                 )

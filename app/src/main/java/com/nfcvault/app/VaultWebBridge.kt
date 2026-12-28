@@ -432,6 +432,8 @@ internal class VaultWebBridge(
         val ok = appLockManager.setEnabled(activity, enabled)
         if (ok) {
             activity.applyAppLockWindowSecurity(enabled)
+            WalletWidgetProvider.requestUpdate(activity.applicationContext)
+            NfcQuickTileService.requestTileRefresh(activity.applicationContext)
         }
         ok
     }

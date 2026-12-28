@@ -13,7 +13,11 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class SecurityHardeningTest {
 
@@ -292,4 +296,249 @@ class SecurityHardeningTest {
         assertFalse(AppLockManager.evaluateNeedsUnlock(enabled = true, unlockedOnce = false, backgroundSinceMs = 0L, nowMs = 1_000L, isSafeDeactivation = true))
         assertFalse(AppLockManager.evaluateNeedsUnlock(enabled = true, unlockedOnce = true, backgroundSinceMs = 1_000L, nowMs = 1_000L + timeout + 5_000L, isSafeDeactivation = true))
     }
+
+    @Test
+    fun webDavBlocksCrossOriginRedirectAndNeverLeaksAuthorization() {
+        // Pure HTTPS policy checks
+        val originHttps = URL("https://dav.example.com/vault/nfcvault_backup.enc")
+        val sameOriginRel = WebDavSyncManager.resolveSameOriginRedirect(originHttps, originHttps, "/vault/v2/backup.enc", requireHttps = true)
+        assertEquals("https://dav.example.com/vault/v2/backup.enc", sameOriginRel.toString())
+
+        for (badLoc in listOf(
+            "https://evil.example.net/steal",
+            "http://dav.example.com/downgrade",
+            "https://dav.example.com:8443/different-port",
+            "https://user:pass@dav.example.com/userinfo",
+        )) {
+            try {
+                WebDavSyncManager.resolveSameOriginRedirect(originHttps, originHttps, badLoc, requireHttps = true)
+                fail("Expected SecurityException for redirect to $badLoc")
+            } catch (_: SecurityException) {
+                // expected
+            }
+        }
+
+        // Live local HTTP two-origin redirect test (different ports = distinct origins)
+        val serverBHit = AtomicBoolean(false)
+        val serverBAuth = AtomicReference<String?>(null)
+        val serverAFinalAuth = AtomicReference<String?>(null)
+
+        val serverA = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val serverB = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            val portA = serverA.address.port
+            val portB = serverB.address.port
+
+            serverB.createContext("/steal") { ex ->
+                serverBHit.set(true)
+                serverBAuth.set(ex.requestHeaders.getFirst("Authorization"))
+                val body = "STOLEN".toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            serverA.createContext("/cross") { ex ->
+                ex.responseHeaders.add("Location", "http://127.0.0.1:$portB/steal")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            serverA.createContext("/same") { ex ->
+                ex.responseHeaders.add("Location", "/final")
+                ex.sendResponseHeaders(307, -1)
+                ex.close()
+            }
+            serverA.createContext("/final") { ex ->
+                serverAFinalAuth.set(ex.requestHeaders.getFirst("Authorization"))
+                val body = "OK-WEBDAV".toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            serverA.start()
+            serverB.start()
+
+            // Cross-origin redirect MUST be blocked before contacting serverB
+            try {
+                WebDavSyncManager.executeRequestWithSameOriginRedirects(
+                    initialUrlStr = "http://127.0.0.1:$portA/cross",
+                    method = "GET",
+                    username = "alice",
+                    password = "super-secret-password",
+                    requireHttps = false,
+                )
+                fail("Expected SecurityException on cross-origin WebDAV redirect")
+            } catch (_: SecurityException) {
+                // expected
+            }
+            assertFalse("Cross-origin host B must NEVER be contacted", serverBHit.get())
+            assertNull("Cross-origin host B must NEVER receive Authorization header", serverBAuth.get())
+
+            // Same-origin redirect succeeds with fresh Basic Authorization
+            val okRes = WebDavSyncManager.executeRequestWithSameOriginRedirects(
+                initialUrlStr = "http://127.0.0.1:$portA/same",
+                method = "GET",
+                username = "alice",
+                password = "super-secret-password",
+                requireHttps = false,
+            )
+            assertEquals(200, okRes.code)
+            assertEquals("OK-WEBDAV", String(okRes.body, Charsets.UTF_8))
+            assertTrue(serverAFinalAuth.get()?.startsWith("Basic ") == true)
+        } finally {
+            serverA.stop(0)
+            serverB.stop(0)
+        }
+    }
+
+    @Test
+    fun webDavCryptoV2Uses600kIterationsAndDecryptsLegacyV1() {
+        val sample = """[{"id":"c1","name":"Door"}]""".toByteArray(Charsets.UTF_8)
+        val pass = "StrongVaultPass!2026"
+
+        // New V2 encryption uses 600,000 iterations & AAD-protected header
+        val v2 = WebDavSyncManager.encryptBlob(sample, pass)
+        assertEquals(2 to WebDavSyncManager.DEFAULT_KDF_ITERATIONS, WebDavSyncManager.readBlobVersionAndIterations(v2))
+        assertArrayEquals(sample, WebDavSyncManager.decryptBlob(v2, pass))
+
+        // Header AAD tamper test: modifying versioned iteration byte must fail GCM authentication
+        val tampered = v2.copyOf()
+        tampered[8] = (tampered[8].toInt() xor 0x01).toByte()
+        try {
+            WebDavSyncManager.decryptBlob(tampered, pass)
+            fail("Expected AEAD authentication failure on tampered V2 header")
+        } catch (_: Exception) {
+            // expected
+        }
+
+        // Legacy V1 (65,536 iterations) remains fully decryptable
+        val v1 = WebDavSyncManager.encryptLegacyV1BlobForTest(sample, "LegacyPass2025")
+        assertEquals(1 to WebDavSyncManager.LEGACY_KDF_ITERATIONS, WebDavSyncManager.readBlobVersionAndIterations(v1))
+        assertArrayEquals(sample, WebDavSyncManager.decryptBlob(v1, "LegacyPass2025"))
+    }
+
+    @Test
+    fun wscWifiCredentialParserEnforcesDepthLengthAndBudgetLimits() {
+        fun tlv(type: Int, value: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream(4 + value.size)
+            out.write((type shr 8) and 0xFF)
+            out.write(type and 0xFF)
+            out.write((value.size shr 8) and 0xFF)
+            out.write(value.size and 0xFF)
+            out.write(value)
+            return out.toByteArray()
+        }
+
+        // 1. Valid nested WSC credential
+        val inner = ByteArrayOutputStream().apply {
+            write(tlv(0x1045, "Home_5G".toByteArray(Charsets.UTF_8)))
+            write(tlv(0x1027, "Pass@2026".toByteArray(Charsets.UTF_8)))
+        }.toByteArray()
+        val validCred = tlv(0x100E, inner)
+        val okRes = NdefCodec.parseWifiCredentialsBounded(validCred)
+        assertTrue(okRes.ok)
+        assertEquals("Home_5G", okRes.ssid)
+        assertEquals("Pass@2026", okRes.pass)
+        assertEquals("Home_5G" to "Pass@2026", NdefCodec.extractWifiCredentials(validCred))
+
+        // 2. Truncated TLV length declaration -> rejected cleanly
+        val truncated = byteArrayOf(0x10, 0x45, 0x00, 0x40, 'A'.code.toByte(), 'B'.code.toByte())
+        val truncRes = NdefCodec.parseWifiCredentialsBounded(truncated)
+        assertFalse(truncRes.ok)
+        assertEquals("" to "", NdefCodec.extractWifiCredentials(truncated))
+
+        // 3. Malicious deep nesting (500 nested 0x100E frames) -> rejected without StackOverflowError
+        var deep = tlv(0x1045, "DeepNet".toByteArray(Charsets.UTF_8))
+        for (i in 0 until 500) {
+            deep = tlv(0x100E, deep)
+        }
+        val deepRes = NdefCodec.parseWifiCredentialsBounded(deep)
+        assertFalse(deepRes.ok)
+        assertEquals("" to "", NdefCodec.extractWifiCredentials(deep))
+
+        // 4. Oversized payload -> rejected immediately
+        val oversized = ByteArray(NdefCodec.WSC_MAX_INPUT_BYTES + 16)
+        assertFalse(NdefCodec.parseWifiCredentialsBounded(oversized).ok)
+
+        // 5. Excessive TLV count -> rejected by budget
+        val manyTlvs = ByteArrayOutputStream().apply {
+            val unit = tlv(0x1026, byteArrayOf(0x01))
+            repeat(NdefCodec.WSC_MAX_TLV_COUNT + 10) { write(unit) }
+        }.toByteArray()
+        assertFalse(NdefCodec.parseWifiCredentialsBounded(manyTlvs).ok)
+    }
+
+    @Test
+    fun backupFingerprintIncludesSummaryAndPreservesDistinctSummaries() {
+        val backup = JSONArray()
+            .put(
+                JSONObject()
+                    .put("id", "c_sum_1")
+                    .put("name", "快捷卡片")
+                    .put("kind", "text")
+                    .put("summary", "https://a.example")
+            )
+            .put(
+                JSONObject()
+                    .put("id", "c_sum_2")
+                    .put("name", "快捷卡片")
+                    .put("kind", "text")
+                    .put("summary", "https://b.example")
+            )
+            .put(
+                JSONObject()
+                    .put("id", "c_sum_3")
+                    .put("name", "快捷卡片")
+                    .put("kind", "text")
+                    .put("summary", "https://a.example")
+            )
+
+        val res = VaultArchive.filterNewBackupCards(JSONArray(), backup)
+        assertEquals(2, res.add.length())
+        assertEquals(1, res.skip)
+        val keptIds = (0 until res.add.length()).map { res.add.getJSONObject(it).getString("id") }.toSet()
+        assertTrue(keptIds.contains("c_sum_1"))
+        assertTrue(keptIds.contains("c_sum_2"))
+        assertFalse(keptIds.contains("c_sum_3"))
+    }
+
+    @Test
+    fun walletWidgetMasksCardNamesAndGroupsWhenAppLocked() {
+        val cards = listOf(
+            JSONObject().put("id", "c1").put("name", "公司门禁").put("group", "办公").put("kind", "url"),
+            JSONObject().put("id", "c2").put("name", "家门卡").put("group", "私人").put("kind", "auto"),
+        )
+
+        val lockedActive = WalletWidgetProvider.resolvePresentation(
+            locked = true,
+            activeHceId = "c1",
+            activeHceName = "公司门禁",
+            topCards = cards,
+        )
+        assertTrue(lockedActive.masked)
+        assertTrue(lockedActive.showStopButton)
+        assertFalse(lockedActive.statusText.contains("公司门禁"))
+        for (txt in lockedActive.slotTitles + lockedActive.slotSubtitles) {
+            assertFalse("Locked widget must not expose card name", txt.contains("公司门禁") || txt.contains("家门卡"))
+            assertFalse("Locked widget must not expose card group", txt.contains("办公") || txt.contains("私人"))
+        }
+
+        val lockedIdle = WalletWidgetProvider.resolvePresentation(
+            locked = true,
+            activeHceId = "",
+            activeHceName = "",
+            topCards = cards,
+        )
+        assertTrue(lockedIdle.masked)
+        assertFalse(lockedIdle.showStopButton)
+
+        val unlocked = WalletWidgetProvider.resolvePresentation(
+            locked = false,
+            activeHceId = "c1",
+            activeHceName = "公司门禁",
+            topCards = cards,
+        )
+        assertFalse(unlocked.masked)
+        assertTrue(unlocked.statusText.contains("公司门禁"))
+        assertEquals("公司门禁", unlocked.slotTitles[0])
+        assertEquals("家门卡", unlocked.slotTitles[1])
+    }
 }
+

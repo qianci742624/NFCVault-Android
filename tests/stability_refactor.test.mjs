@@ -592,9 +592,9 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
   assert.equal(ndefKt.includes("val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()"), true, "NdefCodec.kt must keep hasNdef definition intact");
   assert.equal(ndefKt.includes("fun validateTargetTagSnapshot("), true);
 
-  // Version alignment check: versionName 3.1.0, versionCode 347
+  // Version alignment check: versionName 3.1.0, versionCode 348
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 347"), true);
+  assert.equal(gradle.includes("versionCode = 348"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -2162,9 +2162,9 @@ test("58. v3.1.0 (347) Round-2 Audit Hardening: Widget/QuickTile AppLock gate (s
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("resolveShortcutActionOutcome(info, card.name)"), true);
 
-  // 4. versionCode 347, README ./gradlew + ZXing SHA-256 + threat model docs
+  // 4. versionCode 348, README ./gradlew + ZXing SHA-256 + threat model docs
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 347"), true);
+  assert.equal(gradle.includes("versionCode = 348"), true);
   const readme = fs.readFileSync(path.resolve("README.md"), "utf8");
   assert.equal(readme.includes("./gradlew testDebugUnitTest assembleDebug assembleRelease --no-daemon"), true);
   assert.equal(readme.includes("8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82"), true);
@@ -2176,3 +2176,57 @@ test("58. v3.1.0 (347) Round-2 Audit Hardening: Widget/QuickTile AppLock gate (s
 });
 
 
+
+
+test("59. v3.1.0 (348) Round-3 Audit Hardening: WebDAV same-origin HTTPS redirect + NFV2 600k PBKDF2, bounded WSC TLV parser, summary fingerprint & locked widget masking", () => {
+  // 1. F-01 & F-04: WebDavSyncManager redirect boundary + versioned 600k PBKDF2 + V1 compat
+  const webdavKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/WebDavSyncManager.kt"), "utf8");
+  assert.equal(webdavKt.includes("conn.instanceFollowRedirects = false"), true, "WebDAV must disable auto-follow redirects");
+  assert.equal(webdavKt.includes("internal fun resolveSameOriginRedirect("), true);
+  assert.equal(webdavKt.includes("internal fun isSameOrigin("), true);
+  assert.equal(webdavKt.includes("internal fun executeRequestWithSameOriginRedirects("), true);
+  assert.equal(webdavKt.includes("internal const val DEFAULT_KDF_ITERATIONS = 600_000"), true);
+  assert.equal(webdavKt.includes("internal const val LEGACY_KDF_ITERATIONS = 65_536"), true);
+  assert.equal(webdavKt.includes("MAGIC_V2"), true);
+  assert.equal(webdavKt.includes("MAGIC_V1"), true);
+  assert.equal(webdavKt.includes("cipher.updateAAD(header)"), true, "NFV2 header must be AAD-authenticated");
+
+  // 2. F-02: NdefCodec bounded WSC TLV parser
+  const ndefKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NdefCodec.kt"), "utf8");
+  assert.equal(ndefKt.includes("internal const val WSC_MAX_INPUT_BYTES = 4096"), true);
+  assert.equal(ndefKt.includes("internal const val WSC_MAX_RECURSION_DEPTH = 6"), true);
+  assert.equal(ndefKt.includes("internal const val WSC_MAX_TLV_COUNT = 128"), true);
+  assert.equal(ndefKt.includes("internal fun parseWifiCredentialsBounded("), true);
+  assert.equal(ndefKt.includes("data.copyOfRange(i, i + len)"), false, "Unbounded recursive copyOfRange on 0x100E must be removed");
+
+  // 3. F-03: VaultArchive fingerprint includes summary
+  const archiveKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultArchive.kt"), "utf8");
+  const fpBody = extractBraceBlock(archiveKt, "internal fun cardFingerprint(");
+  assert.equal(fpBody.includes('val summary = c.optString("summary", "").trim()'), true);
+  assert.equal(fpBody.includes("payloadText, summary, wifiPass"), true);
+
+  // 4. F-05: WalletWidgetProvider masks card names/groups when locked + refresh wired on lock/unlock/toggle
+  const widgetKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/WalletWidgetProvider.kt"), "utf8");
+  assert.equal(widgetKt.includes("AppLockManager(appCtx).requiresUnlockForAction(isSafeDeactivation = false)"), true);
+  assert.equal(widgetKt.includes("internal fun resolvePresentation("), true);
+  assert.equal(widgetKt.includes("已锁定卡片"), true);
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes("lockTimeoutSurfaceRefreshRunnable"), true);
+  assert.equal(mainKt.includes("WalletWidgetProvider.requestUpdate(applicationContext)"), true);
+  const bridgeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"), "utf8");
+  assert.equal(bridgeKt.includes("WalletWidgetProvider.requestUpdate(activity.applicationContext)"), true);
+
+  // 5. SecurityHardeningTest covers F-01..F-05 + versionCode 348
+  const secTestKt = fs.readFileSync(path.resolve("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt"), "utf8");
+  for (const fn of [
+    "webDavBlocksCrossOriginRedirectAndNeverLeaksAuthorization",
+    "webDavCryptoV2Uses600kIterationsAndDecryptsLegacyV1",
+    "wscWifiCredentialParserEnforcesDepthLengthAndBudgetLimits",
+    "backupFingerprintIncludesSummaryAndPreservesDistinctSummaries",
+    "walletWidgetMasksCardNamesAndGroupsWhenAppLocked",
+  ]) {
+    assert.equal(secTestKt.includes(`fun ${fn}()`), true, `Missing JVM unit test ${fn}`);
+  }
+  const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
+  assert.equal(gradle.includes("versionCode = 348"), true);
+});

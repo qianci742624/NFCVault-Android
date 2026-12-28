@@ -94,6 +94,10 @@ class MainActivity : AppCompatActivity() {
     private var currentSurfaceBg: Int = Color.parseColor("#111113")
     private val mainHandler = Handler(Looper.getMainLooper())
     private val launchVeilFallbackRunnable = Runnable { revealWebViewIfNeeded(forceImmediate = true) }
+    private val lockTimeoutSurfaceRefreshRunnable = Runnable {
+        WalletWidgetProvider.requestUpdate(applicationContext)
+        NfcQuickTileService.requestTileRefresh(applicationContext)
+    }
     @Volatile private var pendingImageTarget: String = "create"
     @Volatile private var isPickingExternal: Boolean = false
     private val bgRootRestoreRunning = AtomicBoolean(false)
@@ -675,6 +679,8 @@ class MainActivity : AppCompatActivity() {
             ensureWebViewEntryLoaded()
             replayPendingLockedIntents()
         }
+        WalletWidgetProvider.requestUpdate(applicationContext)
+        NfcQuickTileService.requestTileRefresh(applicationContext)
     }
 
     private fun enforceAppLock() {
@@ -779,6 +785,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isPickingExternal = false
+        mainHandler.removeCallbacks(lockTimeoutSurfaceRefreshRunnable)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try { getSystemService(AutofillManager::class.java)?.cancel() } catch (e: Exception) { Log.w(TAG, "AutofillManager.cancel failed", e) }
         }
@@ -839,6 +846,10 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         if (!isChangingConfigurations) {
             appLockManager.onAppBackgrounded()
+            if (appLockManager.isEnabled()) {
+                mainHandler.removeCallbacks(lockTimeoutSurfaceRefreshRunnable)
+                mainHandler.postDelayed(lockTimeoutSurfaceRefreshRunnable, AppLockManager.LOCK_TIMEOUT_MS + 500L)
+            }
             if (!isPickingExternal) {
                 nfcController.onStopBackgroundCheck()
                 if (!store.isBackgroundEmulationEnabled() &&
@@ -872,6 +883,7 @@ class MainActivity : AppCompatActivity() {
         try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* dialog cleanup on destroy */ }
         pendingAutoConfirmDialog = null
         mainHandler.removeCallbacks(launchVeilFallbackRunnable)
+        mainHandler.removeCallbacks(lockTimeoutSurfaceRefreshRunnable)
         nfcController.onDestroy(isChangingConfigurations)
         nfcExecutor.shutdownNow()
         bgExecutor.shutdownNow()

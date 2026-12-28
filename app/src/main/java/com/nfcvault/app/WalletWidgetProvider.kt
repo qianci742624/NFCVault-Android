@@ -17,12 +17,14 @@ class WalletWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         if (appWidgetIds.isEmpty()) return
-        val store = VaultStore(context.applicationContext)
+        val appCtx = context.applicationContext
+        val store = VaultStore(appCtx)
+        val locked = AppLockManager(appCtx).requiresUnlockForAction(isSafeDeactivation = false)
         val activeHceId = store.getActiveHceCardId()
         val activeHceName = store.getActiveHceCardName()
         val topCards = pickTopCards(store)
         for (widgetId in appWidgetIds) {
-            updateSingleWidget(context, appWidgetManager, widgetId, activeHceId, activeHceName, topCards)
+            updateSingleWidget(context, appWidgetManager, widgetId, locked, activeHceId, activeHceName, topCards)
         }
     }
 
@@ -42,11 +44,13 @@ class WalletWidgetProvider : AppWidgetProvider() {
         context: Context,
         mgr: AppWidgetManager,
         widgetId: Int,
+        locked: Boolean,
         activeHceId: String,
         activeHceName: String,
         topCards: List<JSONObject>
     ) {
         val views = RemoteViews(context.packageName, R.layout.widget_wallet)
+        val presentation = resolvePresentation(locked, activeHceId, activeHceName, topCards)
 
         val openAppPi = PendingIntent.getActivity(
             context,
@@ -59,8 +63,8 @@ class WalletWidgetProvider : AppWidgetProvider() {
         views.setOnClickPendingIntent(R.id.widget_title, openAppPi)
         views.setOnClickPendingIntent(R.id.widget_empty, openAppPi)
 
-        if (activeHceId.isNotEmpty()) {
-            views.setTextViewText(R.id.widget_status, "模拟中 · ${activeHceName.ifBlank { "NFC 贴纸" }}")
+        views.setTextViewText(R.id.widget_status, presentation.statusText)
+        if (presentation.showStopButton) {
             views.setViewVisibility(R.id.widget_stop_btn, View.VISIBLE)
             val stopPi = PendingIntent.getBroadcast(
                 context,
@@ -70,7 +74,6 @@ class WalletWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_stop_btn, stopPi)
         } else {
-            views.setTextViewText(R.id.widget_status, "轻点卡片快捷模拟/触发")
             views.setViewVisibility(R.id.widget_stop_btn, View.GONE)
         }
 
@@ -91,22 +94,14 @@ class WalletWidgetProvider : AppWidgetProvider() {
                 if (i < topCards.size) {
                     val c = topCards[i]
                     val id = c.optString("id", "")
-                    val name = c.optString("name", "NFC 卡片")
-                    val kind = c.optString("kind", "")
                     val isActive = id.isNotEmpty() && id == activeHceId
-                    val sub = when {
-                        isActive -> "正在模拟 · 点此停止"
-                        kind == "auto" -> "组合自动化任务"
-                        c.optString("group", "").isNotEmpty() -> "#${c.optString("group")}"
-                        else -> "轻点切换模拟"
-                    }
                     views.setViewVisibility(slotIds[i], View.VISIBLE)
-                    views.setTextViewText(nameIds[i], name)
-                    views.setTextViewText(subIds[i], sub)
+                    views.setTextViewText(nameIds[i], presentation.slotTitles[i])
+                    views.setTextViewText(subIds[i], presentation.slotSubtitles[i])
                     views.setInt(
                         slotIds[i],
                         "setBackgroundResource",
-                        if (isActive) R.drawable.widget_item_active_bg else R.drawable.widget_item_bg
+                        if (isActive && !presentation.masked) R.drawable.widget_item_active_bg else R.drawable.widget_item_bg
                     )
                     val tapIntent = Intent(context, WidgetTriggerActivity::class.java).apply {
                         putExtra(WidgetTriggerActivity.EXTRA_CARD_ID, id)
@@ -148,6 +143,68 @@ class WalletWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_STOP_HCE = "com.nfcvault.app.WIDGET_STOP_HCE"
+
+        internal data class WidgetPresentation(
+            val statusText: String,
+            val showStopButton: Boolean,
+            val masked: Boolean,
+            val slotTitles: List<String>,
+            val slotSubtitles: List<String>,
+        )
+
+        internal fun resolvePresentation(
+            locked: Boolean,
+            activeHceId: String,
+            activeHceName: String,
+            topCards: List<JSONObject>,
+        ): WidgetPresentation {
+            val hasActive = activeHceId.isNotEmpty()
+            if (locked) {
+                val statusText = if (hasActive) "NFC 模拟中 · 已锁定" else "已锁定 · 验证后快捷模拟"
+                val titles = mutableListOf<String>()
+                val subs = mutableListOf<String>()
+                for (i in topCards.indices) {
+                    titles.add("已锁定卡片 ${i + 1}")
+                    subs.add("验证身份后触发")
+                }
+                return WidgetPresentation(
+                    statusText = statusText,
+                    showStopButton = hasActive,
+                    masked = true,
+                    slotTitles = titles,
+                    slotSubtitles = subs,
+                )
+            }
+
+            val statusText = if (hasActive) {
+                "模拟中 · ${activeHceName.ifBlank { "NFC 贴纸" }}"
+            } else {
+                "轻点卡片快捷模拟/触发"
+            }
+            val titles = mutableListOf<String>()
+            val subs = mutableListOf<String>()
+            for (c in topCards) {
+                val id = c.optString("id", "")
+                val name = c.optString("name", "NFC 卡片")
+                val kind = c.optString("kind", "")
+                val isActive = id.isNotEmpty() && id == activeHceId
+                val sub = when {
+                    isActive -> "正在模拟 · 点此停止"
+                    kind == "auto" -> "组合自动化任务"
+                    c.optString("group", "").isNotEmpty() -> "#${c.optString("group")}"
+                    else -> "轻点切换模拟"
+                }
+                titles.add(name)
+                subs.add(sub)
+            }
+            return WidgetPresentation(
+                statusText = statusText,
+                showStopButton = hasActive,
+                masked = false,
+                slotTitles = titles,
+                slotSubtitles = subs,
+            )
+        }
 
         fun requestUpdate(context: Context) {
             try {
