@@ -331,7 +331,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 337 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 338 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -554,7 +554,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 337"), true);
+  assert.equal(gradle.includes("versionCode = 338"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -806,13 +806,12 @@ test("30. v3.1.0 (317->318): haptic 60ms coalesce, QS tile live sync, unified sw
 
   const d3 = html.slice(html.indexOf('id="detail-3"'), html.indexOf('</section>\n  </aside>'));
   const groups = [...d3.matchAll(/data-tool-group="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(groups, ["query", "workshop", "pro", "geek"]);
+  assert.deepEqual(groups, ["workshop", "pro", "geek"]);
   const tools = [...d3.matchAll(/data-open-tool="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(tools, [
-    "checkup",
-    "batch-serial", "assets", "ntag-pwd", "erase-tag", "lock",
-    "multi-ndef", "vcard-wifi", "uid-auto",
-    "m1", "root-status", "geek-hce", "geek-ntag", "geek-apdu"
+    "checkup", "assets", "batch-serial", "ntag-pwd", "erase-tag", "lock",
+    "vcard-wifi", "multi-ndef", "uid-auto",
+    "root-status", "m1", "geek-ntag", "geek-hce", "geek-apdu"
   ]);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
@@ -1605,4 +1604,55 @@ test("49. v3.1.0 (336): real payment URI protocols (PayPal currency, Venmo/Bitco
   assert.equal(mainKt.includes("override fun autofill(values: SparseArray<AutofillValue>)"), true);
   assert.equal(mainKt.includes("WebViewDatabase.getInstance(applicationContext).clearFormData()"), true);
   assert.equal(mainKt.includes("getSystemService(AutofillManager::class.java)?.cancel()"), true);
+});
+
+
+test("50. v3.1.0 (338): frequency-first & paired ordering for Settings, NFC Tools & Read Scenarios + bilingual PRIVACY_POLICY.md synced with in-app privacy pane", () => {
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+
+  // 1. Settings home order: NFC Tools (3) top card -> Preferences (2,1,0) -> Data (4,6)
+  const shStart = html.indexOf('<div id="settings-home">');
+  const shEnd = html.indexOf('<section class="detail" id="detail-4"', shStart);
+  const sh = html.slice(shStart, shEnd);
+  const detailOrder = [...sh.matchAll(/data-detail="(\d+)"/g)].map((m) => m[1]);
+  assert.deepEqual(detailOrder, ["3", "2", "1", "0", "4", "6"]);
+  assert.equal(sh.includes("偏好设置"), true);
+  assert.equal(sh.includes("数据管理"), true);
+
+  // 2. NFC Tools 3 clean groups (no orphan single-row group) & Root first under geek
+  const d3 = html.slice(html.indexOf('id="detail-3"'), html.indexOf('</section>\n  </aside>'));
+  const groups = [...d3.matchAll(/data-tool-group="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(groups, ["workshop", "pro", "geek"]);
+  const tools = [...d3.matchAll(/data-open-tool="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(tools, [
+    "checkup", "assets", "batch-serial", "ntag-pwd", "erase-tag", "lock",
+    "vcard-wifi", "multi-ndef", "uid-auto",
+    "root-status", "m1", "geek-ntag", "geek-hce", "geek-apdu"
+  ]);
+
+  // 3. Read page scenario grid: frequency-first & semantic pairs
+  const sgStart = html.indexOf('id="scene-tpl-grid"');
+  const sgEnd = html.indexOf('<form id="card-form"', sgStart);
+  const scenes = [...html.slice(sgStart, sgEnd).matchAll(/data-inline-scene="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(scenes, [
+    "app-launch", "music-tpl",
+    "car-nav", "bt-oob",
+    "smart-home", "auto-task",
+    "vcard", "quick-link",
+    "move-car", "pay-link",
+    "ice-card", "print-tag"
+  ]);
+
+  // 4. Bilingual PRIVACY_POLICY.md exists and in-app privacy pane covers cover fetching & non-collection
+  const ppPath = path.resolve("PRIVACY_POLICY.md");
+  assert.equal(fs.existsSync(ppPath), true, "PRIVACY_POLICY.md must be packaged at repo root");
+  const pp = fs.readFileSync(ppPath, "utf8");
+  assert.equal(pp.includes("# NFCVault X 隐私政策"), true);
+  assert.equal(pp.includes("# NFCVault X Privacy Policy (English)"), true);
+  assert.equal(pp.includes("音乐封面抓取"), true);
+
+  const privPane = html.slice(html.indexOf('id="legal-pane-privacy"'), html.indexOf('id="disclaimer-actions-mandatory"'));
+  assert.equal(privPane.includes("封面抓取"), true);
+  assert.equal(privPane.includes("Android Keystore"), true);
+  assert.equal(privPane.includes("2026 年 12 月 28 日"), true);
 });
