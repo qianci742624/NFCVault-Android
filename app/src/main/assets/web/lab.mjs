@@ -5,6 +5,7 @@
 
 import { bridge, hwState, registerVaultEvents } from "./nfc.mjs";
 import { logError } from "./storage.mjs";
+import { generateCardId } from "./app_state.mjs";
 
 export function parseSharedLinkText(rawInput) {
   const raw = String(rawInput || "").trim();
@@ -350,7 +351,7 @@ export function createLabController(ctx) {
       return null;
     }
     return {
-      id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      id: generateCardId(),
       name,
       kind: "url",
       summary: resolved.finalUri,
@@ -502,7 +503,7 @@ export function createLabController(ctx) {
     const built = buildLabHcePayload();
     if (!built) return;
     const newCard = {
-      id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      id: generateCardId(),
       name: built.name,
       kind: built.kind,
       summary: built.payloadText,

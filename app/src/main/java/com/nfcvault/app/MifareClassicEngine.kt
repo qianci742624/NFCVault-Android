@@ -169,7 +169,7 @@ object MifareClassicEngine {
                         }
                         val blockReadOk = data != null && data.size >= 16
                         if (!blockReadOk) unreadBlocks += 1
-                        val fixed = if (blockReadOk) data!!.copyOf(16) else ByteArray(16)
+                        val fixed = if (data != null && data.size >= 16) data.copyOf(16) else ByteArray(16)
                         // Replace concealed key A/B bytes in sector trailer with actual authenticated key for valid .mfd export
                         if (blockReadOk && b == blocksInSector - 1) {
                             if (keyA.length == 12) {

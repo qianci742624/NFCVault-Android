@@ -1,5 +1,8 @@
 package com.nfcvault.app
 
+import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
@@ -9,7 +12,8 @@ import org.json.JSONArray
 
 /**
  * 系统下拉控制中心快捷磁贴：
- * 一键开关已固定（或首张可模拟）NFC 卡片的后台 HCE 模拟，无需进入应用翻找卡包。
+ * - 关闭正在运行的 HCE 为安全动作，无需解锁应用锁，也不泄露卡名；
+ * - 开启 HCE 在启用应用锁且当前需验证时，先拉起非导出的受保护认证页，验证通过后再重新读卡并开启。
  */
 class NfcQuickTileService : TileService() {
 
@@ -23,50 +27,63 @@ class NfcQuickTileService : TileService() {
         val store = VaultStore(applicationContext)
         val activeId = store.getActiveHceCardId()
         if (activeId.isNotEmpty()) {
+            // Safe deactivation: allowed even when AppLock is active.
             store.clearActiveHce()
             HceKeepAliveService.stop(applicationContext)
             HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
+            WalletWidgetProvider.requestUpdate(applicationContext)
+            refreshTile()
+            return
+        }
+
+        val appLock = AppLockManager(applicationContext)
+        if (appLock.requiresUnlockForAction(isSafeDeactivation = false)) {
+            val unlockIntent = Intent(this, ShortcutTriggerActivity::class.java).apply {
+                action = ACTION_TILE_START_HCE
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            launchActivityFromTile(unlockIntent, 2027)
             refreshTile()
             return
         }
 
         val target = resolveTargetCard(store)
         if (target == null) {
-            // No writable/emulatable NDEF card yet -> open app cleanly
-            try {
-                val intent = Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    val pi = android.app.PendingIntent.getActivity(
-                        this, 2026, intent,
-                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-                    )
-                    startActivityAndCollapse(pi)
-                } else {
-                    @Suppress("DEPRECATION")
-                    startActivityAndCollapse(intent)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to open app from tile", e)
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            launchActivityFromTile(intent, 2026)
             refreshTile()
             return
         }
 
-        val (cardId, cardName, ndefBase64) = target
-        store.setActiveHceCard(cardId, ndefBase64, cardName)
-        if (!store.isBackgroundEmulationEnabled()) {
-            store.setBackgroundEmulationEnabled(true)
-        }
-        HceKeepAliveService.sync(applicationContext, store)
-        HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
+        activateCardForTile(applicationContext, store, target)
         refreshTile()
+    }
+
+    private fun launchActivityFromTile(intent: Intent, requestCode: Int) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val pi = PendingIntent.getActivity(
+                    this,
+                    requestCode,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                startActivityAndCollapse(pi)
+            } else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(intent)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to launch activity from tile", e)
+        }
     }
 
     private fun refreshTile() {
         val tile = qsTile ?: return
         val store = VaultStore(applicationContext)
+        val locked = AppLockManager(applicationContext).requiresUnlockForAction(isSafeDeactivation = false)
         val activeId = store.getActiveHceCardId()
         val activeName = store.getActiveHceCardName()
 
@@ -74,7 +91,13 @@ class NfcQuickTileService : TileService() {
             tile.state = Tile.STATE_ACTIVE
             tile.label = "NFC 模拟中"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                tile.subtitle = activeName.ifBlank { "NFC 贴纸" }
+                tile.subtitle = if (locked) "轻点停止模拟" else activeName.ifBlank { "NFC 贴纸" }
+            }
+        } else if (locked) {
+            tile.state = Tile.STATE_INACTIVE
+            tile.label = "NFC 卡包"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                tile.subtitle = "已锁定 · 验证后开启"
             }
         } else {
             val target = resolveTargetCard(store)
@@ -87,26 +110,55 @@ class NfcQuickTileService : TileService() {
         tile.updateTile()
     }
 
-    private fun resolveTargetCard(store: VaultStore): Triple<String, String, String>? {
-        val raw = store.getCardsJson()
-        val arr = try { JSONArray(raw) } catch (_: Exception) { return null }
-        val pinnedId = store.getQuickTileCardId()
-        var firstNdef: Triple<String, String, String>? = null
-
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val id = obj.optString("id", "")
-            val b64 = obj.optString("ndefBase64", "")
-            if (id.isEmpty() || b64.isEmpty()) continue
-            val name = obj.optString("name", "NFC 贴纸")
-            val triple = Triple(id, name, b64)
-            if (pinnedId.isNotEmpty() && id == pinnedId) return triple
-            if (firstNdef == null) firstNdef = triple
-        }
-        return firstNdef
-    }
-
     companion object {
         private const val TAG = "NfcQuickTileService"
+        const val ACTION_TILE_START_HCE = "com.nfcvault.app.ACTION_TILE_START_HCE"
+
+        internal fun resolveTargetCard(store: VaultStore): Triple<String, String, String>? {
+            val raw = store.getCardsJson()
+            val arr = try { JSONArray(raw) } catch (_: Exception) { return null }
+            val pinnedId = store.getQuickTileCardId()
+            var firstNdef: Triple<String, String, String>? = null
+
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "")
+                val b64 = obj.optString("ndefBase64", "")
+                if (id.isEmpty() || b64.isEmpty()) continue
+                val name = obj.optString("name", "NFC 贴纸")
+                val triple = Triple(id, name, b64)
+                if (pinnedId.isNotEmpty() && id == pinnedId) return triple
+                if (firstNdef == null) firstNdef = triple
+            }
+            return firstNdef
+        }
+
+        internal fun activateCardForTile(
+            context: Context,
+            store: VaultStore,
+            target: Triple<String, String, String>,
+        ) {
+            val appCtx = context.applicationContext
+            val (cardId, cardName, ndefBase64) = target
+            store.setActiveHceCard(cardId, ndefBase64, cardName)
+            if (!store.isBackgroundEmulationEnabled()) {
+                store.setBackgroundEmulationEnabled(true)
+            }
+            HceKeepAliveService.sync(appCtx, store)
+            HceKeepAliveService.notifyExternalHceStateChanged(appCtx)
+            WalletWidgetProvider.requestUpdate(appCtx)
+            requestTileRefresh(appCtx)
+        }
+
+        internal fun requestTileRefresh(context: Context) {
+            try {
+                requestListeningState(
+                    context.applicationContext,
+                    ComponentName(context.applicationContext, NfcQuickTileService::class.java)
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "requestListeningState failed", e)
+            }
+        }
     }
 }

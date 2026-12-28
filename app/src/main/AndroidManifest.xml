@@ -103,8 +103,13 @@
             android:name=".WidgetTriggerActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@style/Theme.NFCVault.Translucent" />
+
+        <activity
+            android:name=".ShortcutTriggerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.NFCVault.Translucent" />
 
         <receiver
             android:name=".WalletWidgetProvider"

@@ -19,7 +19,7 @@
 ## 权限与隐私
 
 - 申请权限：`NFC`、`CAMERA`（离线扫码）、`VIBRATE`、`INTERNET`（仅用于用户主动配置的 WebDAV 加密同步与音乐封面抓取）、`USE_BIOMETRIC`（应用锁）、`FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` / `POST_NOTIFICATIONS`（可选后台 HCE 保活通知）
-- 卡片数据与卡面图片默认仅存在 App 私有目录；银行卡/交通卡数据不写入读取历史、不落盘；WebDAV 凭据由 Android Keystore AES-256-GCM 加密，同步内容在本地 AES-256-GCM 加密后上传
+- 卡片数据（`cards_v1.json`）与卡面图片默认以**明文**存于 App 私有目录；应用锁为应用入口/界面验证门禁（覆盖主界面、快捷方式、桌面小组件启动与快捷磁贴开启 HCE，关闭活跃 HCE 免验证）；银行卡/交通卡数据不写入读取历史、不落盘；WebDAV 凭据由 Android Keystore AES-256-GCM 加密，同步与 `.nfcv` 备份在本地 AES-256-GCM 加密后保存/上传。若设备已 Root 或文件系统可被直接访问，建议仅依赖加密备份保护离线敏感数据，勿在明文卡库中存放高敏凭据
 - Root 功能仅在用户主动使用时调用，只处理 `libnfc*.conf` 配置的挂载与还原
 - 完整隐私政策（中英双语）：[PRIVACY.md](./PRIVACY.md)
 
@@ -43,10 +43,10 @@
 
 ## 从源码构建
 
-环境：JDK 17、Gradle 8.7、Android SDK 35
+环境：JDK 17、Gradle Wrapper（8.7）、AGP 8.6.1、Android SDK 35
 
 ```bash
-gradle assembleDebug assembleRelease --no-daemon
+./gradlew testDebugUnitTest assembleDebug assembleRelease --no-daemon
 ```
 
 - Debug 包：`app/build/outputs/apk/debug/`（包名带 `.debug` 后缀）
@@ -107,7 +107,7 @@ app/src/main/
 - 修复横滑过程中退出后仍切卡、关闭动画后原卡隐藏、长日志遮挡编辑页的问题。详细结果保留在高级设置的执行日志。
 - 主题页移除顶部示意图和液态玻璃选项。保留 v29 卡面与动画样式。
 - 设置中的分享卡片导入支持系统相册、离线识码和粘贴。确认后才保存。分享码可包含私密卡片数据，请只向信任的对象分享。
-- 识码使用 ZXing Core 3.5.3，来源 https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/ ，Apache 2.0 许可文件位于 app/libs/LICENSE-ZXING。无需新增相机权限。
+- 识码使用 ZXing Core 3.5.3（`app/libs/zxing-core-3.5.3.jar`，SHA-256：`8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82`），来源 https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/ ，Apache 2.0 许可文件位于 app/libs/LICENSE-ZXING。无需新增相机权限。
 - tools/tests/v30_ui.py 覆盖主题、分享、快速切换和错误提示。extras/v29 是原始附件的原生扩展示例，未编入本次 APK。
 
 
@@ -115,7 +115,7 @@ app/src/main/
 - 轻点卡面或长按编辑后可打开「卡片详情」。容量和可写性表示上次读取时的状态。旧数据缺失的字段不推断。
 - 读取历史保留最近 50 条摘要，支持暂停、清空。只在本机记录时间、卡号末四位、类型与数据大小。
 - 普通 NDEF 写入和清空操作会回读并比对。无法回读不计入成功，批量模式遇到错误会停止。初始化空白贴纸不做回读验证。
-- 设置 → 备份与恢复。文件含卡片内容、照片和排序，不含模拟状态、历史、主题。密码至少 8 位，遗忘无法恢复。单个文件最多 16 MiB、5000 张卡，单图不超过 2 MiB。恢复按备份顺序追加，已存在的 ID 以及名称、UID 和 NDEF 数据同时相同的记录会跳过。恢复预览后若本地卡包发生变化，需要重新预览。
+- 设置 → 备份与恢复。文件含卡片内容、照片和排序，不含模拟状态、历史、主题。密码至少 8 位，遗忘无法恢复。单个文件最多 16 MiB、5000 张卡，单图不超过 2 MiB。恢复按备份顺序追加，已存在的 ID 或规范化业务内容指纹（`kind`、UID、射频参数、NDEF、`payloadText`、`wifiPass`、名片/蓝牙/AAR、`multiRecords`、`autoSteps`；仅在全部内容字段为空的占位卡上回退到名称）完全相同的记录会跳过。恢复预览后若本地卡包发生变化，需要重新预览。
 - 备份格式为 NFCV1，PBKDF2-HMAC-SHA256（600000 次）和 AES-256-GCM。仅导出的文件加密。请妥善保管含 Wi-Fi 密码等数据的手机和备份。
 - 在已安装 Python Playwright 和 Chromium 的环境可运行 `python tools/tests/vault_ui.py`。此测试模拟 Android 桥接，不进行实体 NFC 操作。
 

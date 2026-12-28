@@ -15,6 +15,7 @@ import {
   bgUrlFor,
   extractAarFromNdefBase64,
   extractVcardFromNdefBase64,
+  generateCardId,
   isHexColor,
   isLightHex,
   kindLabel,
@@ -1013,7 +1014,7 @@ export function createCardEditorController(ctx) {
     if (!src) return;
     const copy = {
       ...src,
-      id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      id: generateCardId(),
       name: `${(src.name || "卡片").slice(0, 26)} (副本)`,
       bgStyle: src.bgStyle ? { ...src.bgStyle } : null,
       useCount: 0,

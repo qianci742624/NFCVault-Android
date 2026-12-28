@@ -59,7 +59,7 @@ object AutomationEngine {
 
     private val BROADCAST_ACTION_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9._-]{2,127}$")
     private val PACKAGE_NAME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$""")
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     fun isAllowedUrl(rawUrl: String): Boolean {
         val v = rawUrl.trim()
@@ -163,7 +163,6 @@ object AutomationEngine {
         val type = step.optString("type", "").lowercase().trim()
         val v1 = step.optString("value1", "").trim()
         val v2 = step.optString("value2", "").trim()
-        val shortV1 = if (v1.length > 48) v1.take(48) + "…" else v1
         return when (type) {
             "delay" -> "延时 ${v1.ifEmpty { "1" }} 秒"
             "volume_media" -> "调整媒体音量至 ${(v1.toIntOrNull() ?: 50).coerceIn(0, 100)}%"
@@ -175,11 +174,11 @@ object AutomationEngine {
                 }
                 "切换响铃模式：$lbl"
             }
-            "copy_text" -> "复制文本：${shortV1.ifEmpty { "(空)" }}"
-            "toast" -> "弹出提示：${shortV1.ifEmpty { "(空)" }}"
-            "open_app" -> "打开应用：${shortV1.ifEmpty { "(未指定)" }}"
-            "open_url" -> "打开链接：${shortV1.ifEmpty { "(未指定)" }}"
-            "broadcast" -> if (v2.isNotEmpty()) "发送广播：$shortV1（附带参数）" else "发送广播：$shortV1"
+            "copy_text" -> "复制文本：${v1.ifEmpty { "(空)" }}"
+            "toast" -> "弹出提示：${v1.ifEmpty { "(空)" }}"
+            "open_app" -> "打开应用：${v1.ifEmpty { "(未指定)" }}"
+            "open_url" -> "打开链接：${v1.ifEmpty { "(未指定)" }}"
+            "broadcast" -> if (v2.isNotEmpty()) "发送广播：$v1（参数：$v2）" else "发送广播：$v1"
             else -> "未知动作：$type"
         }
     }

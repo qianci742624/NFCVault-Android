@@ -368,7 +368,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 345 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 346 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -592,9 +592,9 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
   assert.equal(ndefKt.includes("val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()"), true, "NdefCodec.kt must keep hasNdef definition intact");
   assert.equal(ndefKt.includes("fun validateTargetTagSnapshot("), true);
 
-  // Version alignment check: versionName 3.1.0, versionCode 318
+  // Version alignment check: versionName 3.1.0, versionCode 347
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 345"), true);
+  assert.equal(gradle.includes("versionCode = 347"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -981,10 +981,12 @@ test("33. v3.1.0 (320) Session Ownership & Boundary Hardening: strict write/scan
   assert.equal(writeSrc.includes("writeSessionCtrl.isSettling()"), true);
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
+  const proPureSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_pure.mjs"), "utf8");
   assert.equal(proSrc.includes("function clearCheckupResult()"), true);
-  assert.equal(proSrc.includes('phase: "transitioning"'), true);
-  assert.equal(proSrc.includes('phase: "paused_unverified"'), true);
+  assert.equal(proPureSrc.includes('phase: "transitioning"'), true);
+  assert.equal(proPureSrc.includes('phase: "paused_unverified"'), true);
   assert.equal(proSrc.includes("SERIAL_MAX_ITEMS"), true);
+  assert.equal(proPureSrc.includes("SERIAL_MAX_ITEMS"), true);
   assert.equal(proSrc.includes('syncReason = "read_error"'), true);
 });
 
@@ -1788,9 +1790,24 @@ test("51. v3.1.0 (341): F-02 unified VaultWebBridge lock guard + unused bridge c
   );
   assert.equal(handleBody.includes("promptExternalAutomationConfirm(autoCardId)"), true);
   assert.equal(
-    handleBody.includes('if (c.optString("kind", "") == "auto") {\n                            AutomationEngine.executeByCardId('),
+    handleBody.includes("AutomationEngine.executeByCardId("),
+    false,
+    "Exported MainActivity handleShortcutIntent MUST NOT directly execute AutomationEngine without confirmation"
+  );
+  assert.equal(
+    handleBody.includes("LocalTriggerEngine.trigger("),
+    false,
+    "Exported MainActivity handleShortcutIntent MUST NOT directly execute LocalTriggerEngine without confirmation"
+  );
+  assert.equal(
+    handleBody.includes("promptExternalShortcutConfirm(cardId, mode)"),
     true,
-    "Pinned desktop shortcut (ACTION_CARD_SHORTCUT) for auto cards must execute directly without looping through ACTION_VIEW"
+    "Exported MainActivity ACTION_CARD_SHORTCUT must route through explicit confirmation"
+  );
+  assert.equal(
+    extractBraceBlock(mainKt, "internal fun pinCardShortcut(").includes("ShortcutTriggerActivity::class.java"),
+    true,
+    "Pinned home-screen shortcuts must target non-exported ShortcutTriggerActivity"
   );
 
   const confirmBody = extractBraceBlock(mainKt, "private fun promptExternalAutomationConfirm(");
@@ -1971,3 +1988,191 @@ test("55. v3.1.0 (345): fix stop-read & stop-write radar card flash (remove #rad
   const idxStop = twm.indexOf("bridge?.stopWriteMode();", idxReset);
   assert.ok(idxReset > 0 && idxUi > idxReset && idxStop > idxUi, "toggleWriteMode stop must optimistically clear hwState.writeMode before updateWriteUi() & native stop");
 });
+
+
+test("56. v3.1.0 (346): extract pro_pure.mjs (unidirectional DAG, 0 circular imports, full re-export compatibility from pro_tools.mjs) & keep boot fail-safe intact", async () => {
+  const webDir = path.resolve("app/src/main/assets/web");
+  assert.equal(fs.existsSync(path.join(webDir, "pro_pure.mjs")), true, "pro_pure.mjs must exist");
+
+  const pureMod = await import("../app/src/main/assets/web/pro_pure.mjs");
+  assert.equal(pureMod.SERIAL_MAX_ITEMS, 200);
+  assert.equal(pureMod.ethToWeiString("0.05"), "50000000000000000");
+  assert.equal(pureMod.buildPaymentLinkUri("paypal", "alice", { amount: "10", currency: "EUR" }).uri, "https://paypal.me/alice/10EUR");
+  assert.equal(pureMod.buildQuickLinkUri("search", "google", "nfc").uri, "https://www.google.com/search?q=nfc");
+
+  const proSrc = fs.readFileSync(path.join(webDir, "pro_tools.mjs"), "utf8");
+  assert.equal(proSrc.includes('from "./pro_pure.mjs"'), true, "pro_tools.mjs must import from pro_pure.mjs");
+
+  // Strict DAG check across ALL web .mjs/.js files
+  const files = fs.readdirSync(webDir).filter((f) => f.endsWith(".mjs") || f.endsWith(".js"));
+  const graph = new Map(files.map((f) => [f, []]));
+  const indeg = new Map(files.map((f) => [f, 0]));
+  for (const fn of files) {
+    const src = fs.readFileSync(path.join(webDir, fn), "utf8");
+    for (const m of src.matchAll(/from\s+["']\.\/([^"']+)["']/g)) {
+      const target = m[1];
+      assert.ok(graph.has(target), `Broken relative import ./${target} in ${fn}`);
+      graph.get(fn).push(target);
+      indeg.set(target, indeg.get(target) + 1);
+    }
+  }
+  const queue = files.filter((f) => indeg.get(f) === 0);
+  let visited = 0;
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    visited += 1;
+    for (const nxt of graph.get(cur)) {
+      indeg.set(nxt, indeg.get(nxt) - 1);
+      if (indeg.get(nxt) === 0) queue.push(nxt);
+    }
+  }
+  assert.equal(visited, files.length, `Circular ES module import detected! Visited ${visited}/${files.length}`);
+
+  // Ensure boot fail-safe remains intact
+  const appSrc = fs.readFileSync(path.join(webDir, "app.mjs"), "utf8");
+  assert.equal(appSrc.includes("function runBootStep(stepName, fn)"), true);
+  assert.equal(appSrc.includes('rootEl.classList.remove("is-booting")'), true);
+});
+
+
+test("57. v3.1.0 (346) Audit Hardening: ShortcutTriggerActivity isolation + exported MainActivity confirm, DNS pinning + oversized download rejection, intra-backup duplicate fingerprint, CSPRNG card IDs, AGP 8.6.1 & Gradle wrapper", async () => {
+  // 1. P1: Dedicated non-exported ShortcutTriggerActivity + MainActivity confirmation for external ACTION_CARD_SHORTCUT
+  const manifest = fs.readFileSync(path.resolve("app/src/main/AndroidManifest.xml"), "utf8");
+  const shortcutEntryIdx = manifest.indexOf('android:name=".ShortcutTriggerActivity"');
+  assert.ok(shortcutEntryIdx > 0, "ShortcutTriggerActivity must be registered in AndroidManifest.xml");
+  const shortcutEntry = manifest.slice(shortcutEntryIdx, manifest.indexOf("/>", shortcutEntryIdx) + 2);
+  assert.equal(shortcutEntry.includes('android:exported="false"'), true, "ShortcutTriggerActivity must remain non-exported");
+
+  const shortcutKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/ShortcutTriggerActivity.kt"), "utf8");
+  assert.equal(shortcutKt.includes("appLock.requiresUnlockForAction("), true, "ShortcutTriggerActivity must enforce AppLock");
+  assert.equal(shortcutKt.includes("MainActivity.ACTION_CARD_SHORTCUT"), true);
+
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  const handleBody = extractBraceBlock(mainKt, "private fun handleShortcutIntent(");
+  assert.equal(handleBody.includes("promptExternalShortcutConfirm(cardId, mode)"), true);
+  assert.equal(handleBody.includes("AutomationEngine.executeByCardId("), false);
+  assert.equal(handleBody.includes("LocalTriggerEngine.trigger("), false);
+  assert.equal(mainKt.includes("ApplicationInfo.FLAG_DEBUGGABLE"), true, "WebView debug Log.d must be gated by debug build");
+
+  const proguard = fs.readFileSync(path.resolve("app/proguard-rules.pro"), "utf8");
+  assert.equal(proguard.includes("-keep class com.nfcvault.app.ShortcutTriggerActivity { *; }"), true);
+
+  // 2. A2.1: AutomationEngine confirmation preview must not truncate URLs/params or hide broadcast payload
+  const autoKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/AutomationEngine.kt"), "utf8");
+  assert.equal(autoKt.includes("shortV1"), false, "Confirmation preview must not truncate v1 at 48 chars");
+  assert.equal(autoKt.includes("（参数：$v2）"), true, "Confirmation preview must show broadcast payload v2");
+
+  // 3. P2 & P3: CardImageStore DNS pinning + oversized download rejection
+  const imgKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/CardImageStore.kt"), "utf8");
+  assert.equal(imgKt.includes("PinnedHostSSLSocketFactory"), true);
+  assert.equal(imgKt.includes("buildPinnedUrl("), true);
+  assert.equal(imgKt.includes("OversizedPayloadException"), true);
+  assert.equal(imgKt.includes("if (total > maxBytes) break"), false, "Must reject oversized streams instead of returning truncated bytes");
+
+  // 4. P2: VaultArchive intra-backup duplicate fingerprint deduplication
+  const archiveKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultArchive.kt"), "utf8");
+  assert.equal(archiveKt.includes("if (!ids.add(id) || !matches.add(fp)) continue"), true);
+
+  // 5. A1: CSPRNG card IDs replace low-entropy Math.random() card IDs across web modules
+  const stateMod = await import("../app/src/main/assets/web/app_state.mjs");
+  const id1 = stateMod.generateCardId();
+  const id2 = stateMod.generateCardId();
+  assert.match(id1, /^c_[a-f0-9]{32}$/);
+  assert.notEqual(id1, id2);
+  for (const fn of ["lab.mjs", "pro_tools.mjs", "card_editor_controller.mjs", "read_controller.mjs"]) {
+    const src = fs.readFileSync(path.resolve("app/src/main/assets/web", fn), "utf8");
+    assert.equal(src.includes('Date.now().toString(36) + Math.random()'), false, `${fn} must use CSPRNG generateCardId()`);
+  }
+
+  // 6. Build system & CI hardening
+  const rootGradle = fs.readFileSync(path.resolve("build.gradle.kts"), "utf8");
+  assert.equal(rootGradle.includes('"8.6.1"'), true, "AGP must be >= 8.6.0 for compileSdk 35");
+  const ciYml = fs.readFileSync(path.resolve(".github/workflows/build-apk.yml"), "utf8");
+  assert.equal(ciYml.includes("contents: read"), true);
+  assert.equal(ciYml.includes("./gradlew"), true);
+  assert.equal(fs.existsSync(path.resolve("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt")), true);
+});
+
+
+test("58. v3.1.0 (347) Round-2 Audit Hardening: Widget/QuickTile AppLock gate (stop HCE exempt), expanded VaultArchive content fingerprint, honest shortcut failure reporting, README ./gradlew + ZXing SHA-256 & threat model", async () => {
+  // 1. P1: WidgetTriggerActivity, NfcQuickTileService & ShortcutTriggerActivity enforce AppLock for start/execute, allow safe stop-HCE
+  const manifest = fs.readFileSync(path.resolve("app/src/main/AndroidManifest.xml"), "utf8");
+  const widgetEntryIdx = manifest.indexOf('android:name=".WidgetTriggerActivity"');
+  assert.ok(widgetEntryIdx > 0);
+  const widgetEntry = manifest.slice(widgetEntryIdx, manifest.indexOf("/>", widgetEntryIdx) + 2);
+  assert.equal(widgetEntry.includes('android:exported="false"'), true);
+  assert.equal(widgetEntry.includes('android:noHistory="true"'), false, "noHistory breaks BiometricPrompt DEVICE_CREDENTIAL callback");
+  assert.equal(widgetEntry.includes('@style/Theme.NFCVault.Translucent'), true);
+
+  const widgetKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/WidgetTriggerActivity.kt"), "utf8");
+  assert.equal(widgetKt.includes(": AppCompatActivity()"), true);
+  assert.equal(widgetKt.includes("appLock.requiresUnlockForAction("), true);
+  assert.equal(widgetKt.includes("appLock.authenticateIfNeeded("), true);
+  assert.equal(widgetKt.includes("store.getActiveHceCardId()"), true);
+  assert.equal(widgetKt.includes("appLock.onAppBackgrounded()"), true);
+
+  const tileKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NfcQuickTileService.kt"), "utf8");
+  assert.equal(tileKt.includes("ACTION_TILE_START_HCE"), true);
+  assert.equal(tileKt.includes("appLock.requiresUnlockForAction("), true);
+  assert.equal(tileKt.includes("ShortcutTriggerActivity::class.java"), true);
+  assert.equal(tileKt.includes("已锁定 · 验证后开启"), true, "QuickTile must not expose card name while locked");
+
+  const shortcutKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/ShortcutTriggerActivity.kt"), "utf8");
+  assert.equal(shortcutKt.includes("NfcQuickTileService.ACTION_TILE_START_HCE"), true);
+  assert.equal(shortcutKt.includes("NfcQuickTileService.activateCardForTile("), true);
+  assert.equal(shortcutKt.includes("appLock.onAppBackgrounded()"), true);
+
+  const lockKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/AppLockManager.kt"), "utf8");
+  assert.equal(lockKt.includes("internal fun evaluateNeedsUnlock("), true);
+  assert.equal(lockKt.includes("fun requiresUnlockForAction("), true);
+
+  // 2. P2: VaultArchive content fingerprint includes payloadText, wifiPass, kind & autoSteps
+  const archiveKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultArchive.kt"), "utf8");
+  for (const field of ['"kind"', '"payloadText"', '"wifiPass"', '"autoSteps"', '"multiRecords"', '"sak"', '"atqa"', '"ats"', '"vcName"', '"btMac"']) {
+    assert.equal(archiveKt.includes(`optString(${field}`) || archiveKt.includes(`opt(${field})`), true, `cardFingerprint must include ${field}`);
+  }
+  assert.equal(archiveKt.includes('"placeholder"'), true);
+
+  // 3. P2: Honest external shortcut outcome reporting (behavioral unit tests + wiring checks)
+  const stateMod = await import("../app/src/main/assets/web/app_state.mjs");
+  assert.deepEqual(
+    stateMod.resolveShortcutActionOutcome({ cardId: "c1", mode: "trigger", ok: false, message: "未找到应用" }, "测试卡"),
+    { action: "error", recordUsage: false, toastText: "未找到应用", isError: true }
+  );
+  assert.deepEqual(
+    stateMod.resolveShortcutActionOutcome({ cardId: "c1", mode: "trigger" }, "测试卡"),
+    { action: "error", recordUsage: false, toastText: "触发「测试卡」失败", isError: true }
+  );
+  assert.deepEqual(
+    stateMod.resolveShortcutActionOutcome({ cardId: "c1", mode: "trigger", ok: true, message: "已直达应用" }, "测试卡"),
+    { action: "trigger", recordUsage: true, toastText: "已直达应用", isError: false }
+  );
+  assert.deepEqual(
+    stateMod.resolveShortcutActionOutcome({ cardId: "c1", mode: "trigger", ok: true, silent: true }, "自动化卡"),
+    { action: "trigger", recordUsage: true, toastText: "", isError: false }
+  );
+  assert.deepEqual(
+    stateMod.resolveShortcutActionOutcome({ cardId: "c1", mode: "hce", ok: true }, "门禁卡"),
+    { action: "hce", recordUsage: false, toastText: "", isError: false }
+  );
+
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes('.put("ok", ok)'), true);
+  assert.equal(mainKt.includes('if (dispatchShortcutMode.isNotEmpty() && ok)'), true);
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("resolveShortcutActionOutcome(info, card.name)"), true);
+
+  // 4. versionCode 347, README ./gradlew + ZXing SHA-256 + threat model docs
+  const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
+  assert.equal(gradle.includes("versionCode = 347"), true);
+  const readme = fs.readFileSync(path.resolve("README.md"), "utf8");
+  assert.equal(readme.includes("./gradlew testDebugUnitTest assembleDebug assembleRelease --no-daemon"), true);
+  assert.equal(readme.includes("8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82"), true);
+  assert.equal(readme.includes("cards_v1.json"), true);
+  const privacy = fs.readFileSync(path.resolve("PRIVACY.md"), "utf8");
+  assert.equal(privacy.includes("## 7. 安全与威胁模型"), true);
+  assert.equal(privacy.includes("## 7. Security & Threat Model"), true);
+  assert.equal(privacy.includes("cards_v1.json"), true);
+});
+
+

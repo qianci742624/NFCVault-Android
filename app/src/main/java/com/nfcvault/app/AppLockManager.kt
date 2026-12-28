@@ -20,12 +20,6 @@ class AppLockManager(context: Context) {
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    @Volatile
-    private var backgroundSinceMs: Long = 0L
-    @Volatile
-    private var unlockedOnce: Boolean = false
-    @Volatile
-    private var promptShowing: Boolean = false
 
     fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
 
@@ -46,10 +40,7 @@ class AppLockManager(context: Context) {
             return false
         }
         prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
-        if (!enabled) {
-            backgroundSinceMs = 0L
-            unlockedOnce = true
-        } else {
+        synchronized(sessionLock) {
             // 刚开启时视为当前会话已解锁，切后台超 60 秒或下次冷启动后生效
             backgroundSinceMs = 0L
             unlockedOnce = true
@@ -59,15 +50,31 @@ class AppLockManager(context: Context) {
 
     fun onAppBackgrounded() {
         if (!isEnabled()) return
-        backgroundSinceMs = SystemClock.elapsedRealtime()
+        synchronized(sessionLock) {
+            backgroundSinceMs = SystemClock.elapsedRealtime()
+        }
     }
 
     fun needsUnlockOnResume(): Boolean {
         if (!isEnabled()) return false
-        if (!unlockedOnce) return true
-        val bgAt = backgroundSinceMs
-        if (bgAt == 0L) return false
-        return (SystemClock.elapsedRealtime() - bgAt) >= LOCK_TIMEOUT_MS
+        synchronized(sessionLock) {
+            return evaluateNeedsUnlock(
+                enabled = true,
+                unlockedOnce = unlockedOnce,
+                backgroundSinceMs = backgroundSinceMs,
+                nowMs = SystemClock.elapsedRealtime(),
+                isSafeDeactivation = false,
+            )
+        }
+    }
+
+    /**
+     * Checks whether a system entry point (widget / shortcut / quick tile) requires
+     * authentication right now. Safe deactivation (stopping active HCE) never requires unlock.
+     */
+    fun requiresUnlockForAction(isSafeDeactivation: Boolean = false): Boolean {
+        if (isSafeDeactivation || !isEnabled()) return false
+        return needsUnlockOnResume()
     }
 
     fun isPromptShowing(): Boolean = promptShowing
@@ -86,7 +93,7 @@ class AppLockManager(context: Context) {
         val authState = checkAuthAvailability(activity)
         if (authState != AuthState.AVAILABLE) {
             // Fail-Closed：系统认证不可用时严禁放行
-            unlockedOnce = false
+            synchronized(sessionLock) { unlockedOnce = false }
             val msg = if (authState == AuthState.NO_CREDENTIAL) {
                 "系统未设置锁屏密码或生物识别，已禁止访问卡包，请先在系统设置中开启锁屏密码"
             } else {
@@ -103,15 +110,19 @@ class AppLockManager(context: Context) {
             executor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    promptShowing = false
-                    unlockedOnce = true
-                    backgroundSinceMs = 0L
+                    synchronized(sessionLock) {
+                        promptShowing = false
+                        unlockedOnce = true
+                        backgroundSinceMs = 0L
+                    }
                     onUnlocked()
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    promptShowing = false
-                    unlockedOnce = false
+                    synchronized(sessionLock) {
+                        promptShowing = false
+                        unlockedOnce = false
+                    }
                     val msg = errString.toString().ifBlank { "身份验证未通过，无法访问卡包" }
                     onDenied(msg, true)
                 }
@@ -129,8 +140,10 @@ class AppLockManager(context: Context) {
         try {
             prompt.authenticate(info)
         } catch (e: Exception) {
-            promptShowing = false
-            unlockedOnce = false
+            synchronized(sessionLock) {
+                promptShowing = false
+                unlockedOnce = false
+            }
             onDenied("无法调起身份验证：${e.message ?: "未知错误"}", true)
         }
     }
@@ -138,9 +151,30 @@ class AppLockManager(context: Context) {
     companion object {
         private const val PREFS_NAME = "nfcvault_applock"
         private const val KEY_ENABLED = "enabled"
-        private const val LOCK_TIMEOUT_MS = 60_000L
+        internal const val LOCK_TIMEOUT_MS = 60_000L
         private const val AUTHENTICATORS =
             BiometricManager.Authenticators.BIOMETRIC_STRONG or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+        private val sessionLock = Any()
+        @Volatile
+        private var backgroundSinceMs: Long = 0L
+        @Volatile
+        private var unlockedOnce: Boolean = false
+        @Volatile
+        private var promptShowing: Boolean = false
+
+        internal fun evaluateNeedsUnlock(
+            enabled: Boolean,
+            unlockedOnce: Boolean,
+            backgroundSinceMs: Long,
+            nowMs: Long,
+            isSafeDeactivation: Boolean = false,
+        ): Boolean {
+            if (!enabled || isSafeDeactivation) return false
+            if (!unlockedOnce) return true
+            if (backgroundSinceMs == 0L) return false
+            return (nowMs - backgroundSinceMs) >= LOCK_TIMEOUT_MS
+        }
     }
 }

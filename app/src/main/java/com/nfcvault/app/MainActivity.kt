@@ -1110,11 +1110,11 @@ class MainActivity : AppCompatActivity() {
         if (!ShortcutManagerCompat.isRequestPinShortcutSupported(this)) return false
         val cleanMode = if (mode == "hce") "hce" else "trigger"
         val label = if (cleanMode == "hce") "模拟 · $cardName" else cardName.ifBlank { "NFC 贴纸" }
-        val intent = Intent(this, MainActivity::class.java).apply {
+        val intent = Intent(this, ShortcutTriggerActivity::class.java).apply {
             action = ACTION_CARD_SHORTCUT
-            putExtra("shortcut_card_id", cardId)
-            putExtra("shortcut_mode", cleanMode)
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(ShortcutTriggerActivity.EXTRA_CARD_ID, cardId)
+            putExtra(ShortcutTriggerActivity.EXTRA_MODE, cleanMode)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         val info = ShortcutInfoCompat.Builder(this, "nfcvault_${cleanMode}_$cardId")
             .setShortLabel(label.take(24))
@@ -1130,7 +1130,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun promptExternalAutomationConfirm(autoCardId: String) {
+    private fun promptExternalAutomationConfirm(autoCardId: String, dispatchShortcutMode: String = "") {
         val preview = AutomationEngine.describeCardForConfirmation(store, autoCardId)
         if (preview == null) {
             dispatchEvent(
@@ -1152,7 +1152,7 @@ class MainActivity : AppCompatActivity() {
             pendingAutoConfirmDialog = null
 
             val summaryBody = buildString {
-                append("外部链接请求执行「").append(preview.title).append("」（共 ")
+                append("外部请求执行「").append(preview.title).append("」（共 ")
                 append(preview.stepCount).append(" 步）：\n\n")
                 append(preview.summaryLines.joinToString("\n"))
                 append("\n\n如非本人主动触发，请点取消。")
@@ -1189,8 +1189,18 @@ class MainActivity : AppCompatActivity() {
                         return@setPositiveButton
                     }
                     val triggered = AutomationEngine.executeByCardId(this, store, autoCardId, bgExecutor) { res ->
-                        if (res.optBoolean("ok")) hapticTickAsync(false)
+                        val ok = res.optBoolean("ok")
+                        if (ok) hapticTickAsync(false)
                         dispatchEvent("onAutomationResult", res.toString())
+                        if (dispatchShortcutMode.isNotEmpty() && ok) {
+                            pendingShortcutPayload = JSONObject()
+                                .put("cardId", autoCardId)
+                                .put("mode", dispatchShortcutMode)
+                                .put("ok", true)
+                                .put("silent", true)
+                                .toString()
+                            deliverPendingShortcut()
+                        }
                     }
                     if (!triggered) {
                         dispatchEvent(
@@ -1213,10 +1223,112 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun promptExternalShortcutConfirm(cardId: String, mode: String) {
+        val cleanMode = if (mode == "hce") "hce" else "trigger"
+        val arr = try { JSONArray(store.getCardsJson()) } catch (_: Exception) { null }
+        var target: JSONObject? = null
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                if (c.optString("id") == cardId) {
+                    target = c
+                    break
+                }
+            }
+        }
+        if (target == null) {
+            dispatchEvent(
+                "onAutomationResult",
+                JSONObject().put("ok", false).put("message", "未找到对应的卡片").toString()
+            )
+            return
+        }
+        val kind = target.optString("kind", "")
+        if (cleanMode == "trigger" && kind == "auto") {
+            promptExternalAutomationConfirm(cardId, dispatchShortcutMode = cleanMode)
+            return
+        }
+        val cardName = target.optString("name", "").trim().ifEmpty { "NFC 贴纸" }
+        val summary = target.optString("summary", "").trim()
+        val payloadText = target.optString("payloadText", "").trim()
+        val uid = target.optString("uid", "").trim()
+        val actionDesc = if (cleanMode == "hce") "开启 HCE 卡片模拟" else "在本机触发卡片动作"
+        val detailLines = buildList {
+            add("卡片名称：$cardName")
+            add("请求操作：$actionDesc")
+            if (kind.isNotEmpty()) add("卡片类型：$kind")
+            if (payloadText.isNotEmpty()) add("内容载荷：$payloadText")
+            else if (summary.isNotEmpty()) add("摘要：$summary")
+            if (uid.isNotEmpty()) add("UID：$uid")
+        }
+        val capturedTarget = target
+        runOnUiThread {
+            if (isFinishing || isDestroyed || appLockManager.needsUnlockOnResume()) return@runOnUiThread
+            try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* replace prior confirm dialog */ }
+            pendingAutoConfirmDialog = null
+
+            val decided = AtomicBoolean(false)
+            val dialog = MaterialAlertDialogBuilder(this)
+                .setTitle("确认执行外部卡片请求？")
+                .setMessage(detailLines.joinToString("\n") + "\n\n如非本人主动触发，请点取消。")
+                .setCancelable(true)
+                .setNegativeButton("取消") { d, _ ->
+                    decided.set(true)
+                    d.dismiss()
+                }
+                .setPositiveButton("确认执行") { d, _ ->
+                    d.dismiss()
+                    if (!decided.compareAndSet(false, true)) return@setPositiveButton
+                    if (appLockManager.needsUnlockOnResume()) {
+                        dispatchEvent(
+                            "onAutomationResult",
+                            JSONObject().put("ok", false).put("message", "应用已锁定，已拒绝执行").toString()
+                        )
+                        return@setPositiveButton
+                    }
+                    if (cleanMode == "trigger") {
+                        val res = LocalTriggerEngine.trigger(
+                            this,
+                            capturedTarget.optString("ndefBase64", ""),
+                            kind,
+                            capturedTarget.optString("payloadText", capturedTarget.optString("summary", "")),
+                            capturedTarget.optString("wifiPass", ""),
+                            capturedTarget.optString("uid", "")
+                        )
+                        val ok = res.optBoolean("ok")
+                        if (ok) hapticTickAsync(false)
+                        pendingShortcutPayload = JSONObject()
+                            .put("cardId", cardId)
+                            .put("mode", cleanMode)
+                            .put("ok", ok)
+                            .put("message", res.optString("message", if (ok) "" else "触发失败"))
+                            .toString()
+                    } else {
+                        pendingShortcutPayload = JSONObject()
+                            .put("cardId", cardId)
+                            .put("mode", cleanMode)
+                            .put("ok", true)
+                            .toString()
+                    }
+                    deliverPendingShortcut()
+                }
+                .setOnCancelListener {
+                    decided.set(true)
+                }
+                .setOnDismissListener {
+                    if (pendingAutoConfirmDialog === it) {
+                        pendingAutoConfirmDialog = null
+                    }
+                }
+                .create()
+            pendingAutoConfirmDialog = dialog
+            dialog.show()
+        }
+    }
+
     private fun handleShortcutIntent(intent: Intent?) {
         if (intent == null) return
         val dataUri = intent.data
-        // Only external ACTION_VIEW deep links require confirmation; NFC tags, QS tiles, widgets & pinned shortcuts bypass this path.
         val isAutoDeepLink = intent.action == Intent.ACTION_VIEW &&
             dataUri != null &&
             dataUri.scheme.equals("nfcvault", ignoreCase = true) &&
@@ -1235,43 +1347,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (intent.action != ACTION_CARD_SHORTCUT) return
-        val cardId = intent.getStringExtra("shortcut_card_id")?.trim().orEmpty()
-        val mode = intent.getStringExtra("shortcut_mode")?.trim().orEmpty().ifEmpty { "trigger" }
+        val cardId = intent.getStringExtra(ShortcutTriggerActivity.EXTRA_CARD_ID)?.trim().orEmpty()
+        val mode = intent.getStringExtra(ShortcutTriggerActivity.EXTRA_MODE)?.trim().orEmpty().ifEmpty { "trigger" }
         if (cardId.isEmpty()) return
 
-        if (mode == "trigger") {
-            // Instant native local trigger directly from home screen shortcut (never loops through ACTION_VIEW)
-            val arr = try { JSONArray(store.getCardsJson()) } catch (_: Exception) { null }
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val c = arr.optJSONObject(i) ?: continue
-                    if (c.optString("id") == cardId) {
-                        if (c.optString("kind", "") == "auto") {
-                            AutomationEngine.executeByCardId(this, store, cardId, bgExecutor) { res ->
-                                if (res.optBoolean("ok")) hapticTickAsync(false)
-                                dispatchEvent("onAutomationResult", res.toString())
-                            }
-                        } else {
-                            val res = LocalTriggerEngine.trigger(
-                                this,
-                                c.optString("ndefBase64", ""),
-                                c.optString("kind", ""),
-                                c.optString("payloadText", c.optString("summary", "")),
-                                c.optString("wifiPass", ""),
-                                c.optString("uid", "")
-                            )
-                            if (res.optBoolean("ok")) hapticTickAsync(false)
-                        }
-                        break
-                    }
-                }
-            }
-        }
-        pendingShortcutPayload = JSONObject()
-            .put("cardId", cardId)
-            .put("mode", mode)
-            .toString()
-        deliverPendingShortcut()
+        // Exported MainActivity NEVER executes ACTION_CARD_SHORTCUT without explicit user confirmation;
+        // newly pinned shortcuts use the non-exported ShortcutTriggerActivity trampoline.
+        promptExternalShortcutConfirm(cardId, mode)
     }
 
     private fun deliverPendingShortcut() {
@@ -1528,13 +1610,14 @@ class MainActivity : AppCompatActivity() {
             nfcExecutor = nfcExecutor
         )
         webView.addJavascriptInterface(bridge, "NFCVault")
+        val isDebugBuild = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
                 val loc = "${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}"
                 when (consoleMessage.messageLevel()) {
                     ConsoleMessage.MessageLevel.ERROR -> Log.e(TAG, "[WebView] ${consoleMessage.message()} ($loc)")
                     ConsoleMessage.MessageLevel.WARNING -> Log.w(TAG, "[WebView] ${consoleMessage.message()} ($loc)")
-                    else -> Log.d(TAG, "[WebView] ${consoleMessage.message()} ($loc)")
+                    else -> if (isDebugBuild) Log.d(TAG, "[WebView] ${consoleMessage.message()} ($loc)")
                 }
                 return super.onConsoleMessage(consoleMessage)
             }

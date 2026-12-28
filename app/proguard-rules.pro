@@ -6,3 +6,4 @@
 -keep class com.nfcvault.app.NfcQuickTileService { *; }
 -keep class com.nfcvault.app.WalletWidgetProvider { *; }
 -keep class com.nfcvault.app.WidgetTriggerActivity { *; }
+-keep class com.nfcvault.app.ShortcutTriggerActivity { *; }

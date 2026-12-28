@@ -11,6 +11,7 @@ import {
   DEFAULT_BG_STYLE,
   base64ByteLength,
   findExistingCardForScan,
+  generateCardId,
   getDefaultCardPattern,
   kindLabel,
   nextAutoCardName,
@@ -511,7 +512,7 @@ export function createReadController(ctx) {
     const summary = [vcName, vcPhone, vcEmail, vcUrl].filter(Boolean).join(" / ");
     const name = String(overrideName || el("card-name")?.value || "").trim() || (vcName ? `名片 · ${vcName}` : "电子名片");
     return {
-      id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      id: generateCardId(),
       name,
       kind: "vcard",
       summary,
@@ -639,7 +640,7 @@ export function createReadController(ctx) {
     }
 
     return {
-      id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      id: generateCardId(),
       name,
       kind,
       summary,

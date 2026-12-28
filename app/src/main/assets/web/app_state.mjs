@@ -584,6 +584,40 @@ export function copyTextFallback(text) {
   return Promise.resolve();
 }
 
+export function generateCardId(prefix = "c_") {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === "function") {
+    return `${prefix}${c.randomUUID().replace(/-/g, "")}`;
+  }
+  if (c && typeof c.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    c.getRandomValues(bytes);
+    return prefix + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${prefix}${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function resolveShortcutActionOutcome(info, cardName = "") {
+  const safeName = cardName || "NFC 贴纸";
+  if (info?.mode === "hce") {
+    return { action: "hce", recordUsage: false, toastText: "", isError: false };
+  }
+  if (info?.ok !== true) {
+    return {
+      action: "error",
+      recordUsage: false,
+      toastText: info?.message || `触发「${safeName}」失败`,
+      isError: true,
+    };
+  }
+  return {
+    action: "trigger",
+    recordUsage: true,
+    toastText: info?.silent ? "" : (info?.message || `已通过桌面快捷方式触发「${safeName}」`),
+    isError: false,
+  };
+}
+
 export function findExistingCardForScan(info, cards = []) {
   const norm = (v) => (v || "").replace(/[: -]/g, "").toUpperCase();
   const uid = norm(info?.uid);

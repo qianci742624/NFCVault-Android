@@ -146,21 +146,9 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
     }
 
     private fun previewCardsArray(backup: JSONArray, source: String): JSONObject {
-        require(backup.length() in 1..5000) { "备份中没有有效的卡片数据" }
         val snap = store.snapshot()
         val existing = JSONArray(snap)
-        val ids = HashSet<String>()
-        val matches = HashSet<List<String>>()
-        fun fingerprint(c: JSONObject) = listOf(c.optString("uid"), c.optString("ndefBase64"), c.optString("name"))
-        for (i in 0 until existing.length()) {
-            val c = existing.getJSONObject(i)
-            ids.add(c.getString("id"))
-            matches.add(fingerprint(c))
-        }
-        val add = JSONArray()
-        val names = JSONArray()
-        for (i in 0 until backup.length()) {
-            val c = backup.getJSONObject(i)
+        val filtered = filterNewBackupCards(existing, backup) { c ->
             val id = c.getString("id")
             require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && c.getString("name").isNotBlank())
             for (field in listOf("uid", "kind", "techs", "summary", "bgImage", "payloadText", "wifiPass", "sak", "ndefBase64", "theme")) {
@@ -173,18 +161,14 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
                 val stepErr = AutomationEngine.validateStepsArray(rawSteps)
                 require(stepErr == null) { stepErr ?: "autoSteps 校验失败" }
             }
-            if (!ids.add(id) || fingerprint(c) in matches) continue
-            c.remove("bgImage")
-            add.put(c)
-            if (names.length() < 4) names.put(c.getString("name").take(32))
         }
         synchronized(pendingBySource) {
-            pendingBySource[source] = PendingRestore(add, snap)
+            pendingBySource[source] = PendingRestore(filtered.add, snap)
         }
         return JSONObject()
-            .put("add", add.length())
-            .put("skip", backup.length() - add.length())
-            .put("names", names)
+            .put("add", filtered.add.length())
+            .put("skip", filtered.skip)
+            .put("names", filtered.names)
     }
 
     fun discard(source: String = SOURCE_LOCAL) {
@@ -239,5 +223,115 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
         private const val TAG = "VaultArchive"
         const val SOURCE_LOCAL = "local"
         const val SOURCE_WEBDAV = "webdav"
+
+        internal data class FilteredBackupResult(val add: JSONArray, val skip: Int, val names: JSONArray)
+
+        private fun normalizeHexField(raw: String): String =
+            raw.replace(Regex("[:\\s-]+"), "").uppercase()
+
+        private fun canonicalJson(value: Any?): String {
+            return when (value) {
+                null, JSONObject.NULL -> "null"
+                is JSONObject -> {
+                    val keys = value.keys().asSequence().toList().sorted()
+                    keys.joinToString(prefix = "{", postfix = "}", separator = ",") { k ->
+                        JSONObject.quote(k) + ":" + canonicalJson(value.opt(k))
+                    }
+                }
+                is JSONArray -> {
+                    (0 until value.length()).joinToString(prefix = "[", postfix = "]", separator = ",") { idx ->
+                        canonicalJson(value.opt(idx))
+                    }
+                }
+                is String -> JSONObject.quote(value.trim())
+                else -> JSONObject.quote(value.toString())
+            }
+        }
+
+        private fun canonicalJsonList(raw: Any?): String {
+            return when (raw) {
+                null, JSONObject.NULL -> ""
+                is JSONArray -> if (raw.length() == 0) "" else canonicalJson(raw)
+                is String -> {
+                    val trimmed = raw.trim()
+                    if (trimmed.isEmpty() || trimmed == "[]") "" else trimmed
+                }
+                else -> canonicalJson(raw)
+            }
+        }
+
+        /**
+         * Content-based deduplication fingerprint using normalized business fields rather than card name:
+         * - Physical tag identity (UID + RF params) and/or logical payload (kind, NDEF, payloadText,
+         *   wifiPass, vCard, Bluetooth, AAR, multiRecords, autoSteps) define uniqueness.
+         * - Only when all substantive content fields are empty (placeholder card) does name disambiguate.
+         */
+        internal fun cardFingerprint(c: JSONObject): String {
+            val kind = c.optString("kind", "").trim().lowercase()
+            val uid = normalizeHexField(c.optString("uid", ""))
+            val ndef = c.optString("ndefBase64", "").replace(Regex("\\s+"), "")
+            val payloadText = c.optString("payloadText", "").trim()
+            val wifiPass = c.optString("wifiPass", "")
+            val sak = normalizeHexField(c.optString("sak", ""))
+            val atqa = normalizeHexField(c.optString("atqa", ""))
+            val ats = normalizeHexField(c.optString("ats", ""))
+            val aarPkg = c.optString("aarPkg", "").trim()
+            val btMac = normalizeHexField(c.optString("btMac", ""))
+            val btName = c.optString("btName", "").trim()
+            val vcName = c.optString("vcName", "").trim()
+            val vcPhone = c.optString("vcPhone", "").trim()
+            val vcEmail = c.optString("vcEmail", "").trim()
+            val vcUrl = c.optString("vcUrl", "").trim()
+            val multiRecords = canonicalJsonList(c.opt("multiRecords"))
+            val autoSteps = canonicalJsonList(c.opt("autoSteps"))
+
+            val hasContent = listOf(
+                uid, ndef, payloadText, wifiPass, sak, atqa, ats,
+                aarPkg, btMac, btName, vcName, vcPhone, vcEmail, vcUrl,
+                multiRecords, autoSteps
+            ).any { it.isNotEmpty() }
+
+            val fields = if (hasContent) {
+                listOf(
+                    "content", kind, uid, ndef, payloadText, wifiPass, sak, atqa, ats,
+                    aarPkg, btMac, btName, vcName, vcPhone, vcEmail, vcUrl,
+                    multiRecords, autoSteps
+                )
+            } else {
+                listOf("placeholder", kind, c.optString("name", "").trim())
+            }
+            return JSONArray(fields).toString()
+        }
+
+        internal fun filterNewBackupCards(
+            existing: JSONArray,
+            backup: JSONArray,
+            validateCard: (JSONObject) -> Unit = { c ->
+                val id = c.getString("id")
+                require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && c.getString("name").isNotBlank())
+            },
+        ): FilteredBackupResult {
+            require(backup.length() in 1..5000) { "备份中没有有效的卡片数据" }
+            val ids = HashSet<String>()
+            val matches = HashSet<String>()
+            for (i in 0 until existing.length()) {
+                val c = existing.getJSONObject(i)
+                ids.add(c.getString("id"))
+                matches.add(cardFingerprint(c))
+            }
+            val add = JSONArray()
+            val names = JSONArray()
+            for (i in 0 until backup.length()) {
+                val c = backup.getJSONObject(i)
+                validateCard(c)
+                val id = c.getString("id")
+                val fp = cardFingerprint(c)
+                if (!ids.add(id) || !matches.add(fp)) continue
+                c.remove("bgImage")
+                add.put(c)
+                if (names.length() < 4) names.put(c.getString("name").take(32))
+            }
+            return FilteredBackupResult(add, backup.length() - add.length(), names)
+        }
     }
 }

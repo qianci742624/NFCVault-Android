@@ -53,9 +53,11 @@ NFCVault X（以下简称「本应用」）是一款 NFC 卡片管理工具。�
 
 本应用不面向 13 岁以下儿童，也不会有意收集儿童的个人信息——事实上本应用不收集任何人的个人信息。
 
-## 7. 安全
+## 7. 安全与威胁模型
 
-本地凭据与同步数据采用上文所述加密措施。但请理解，没有任何电子存储方式是 100% 安全的；设备丢失、Root 环境被其他应用滥用、备份文件泄露等风险不在本应用控制范围内。
+- **本地卡库**：`cards_v1.json` 与卡面图片默认以明文形式保存在本应用的私有沙盒目录（Android 系统权限隔离其他普通应用访问）。应用锁（生物识别 / 锁屏凭据）用于保护应用界面及快捷入口（主界面、桌面快捷方式、小组件启动及快捷磁贴开启 HCE；关闭正在运行的 HCE 无需解锁），**不等同于卡库磁盘加密**。
+- **凭据与备份**：WebDAV 账号、密码与加密口令使用 Android Keystore（AES-256-GCM）加密保存；导出的 `.nfcv` 备份与 WebDAV 上传内容在本地经 PBKDF2 + AES-256-GCM 加密。
+- **风险边界**：没有任何电子存储方式是 100% 安全的；设备丢失、已 Root 设备被其他特权应用直接读取沙盒文件、或备份文件与密码泄露等风险不在本应用控制范围内。
 
 ## 8. 政策变更
 
@@ -123,9 +125,11 @@ Information shown when reading bank or transit cards (such as card numbers or ba
 
 The App is not directed at children under 13 and does not knowingly collect children's personal information — in fact, it collects no one's personal information.
 
-## 7. Security
+## 7. Security & Threat Model
 
-Credentials and sync data use the encryption described above. However, no electronic storage is 100% secure; risks such as device loss, abuse of a rooted environment by other apps, or leaked backup files are outside the App's control.
+- **Local card vault**: `cards_v1.json` and card background images are stored in plaintext inside the App's private sandbox directory (isolated from other ordinary apps by Android OS permissions). App Lock (biometrics / device credential) guards the UI and system entry points (main screen, pinned shortcuts, widget start/trigger actions, and Quick Settings tile HCE activation; stopping active HCE requires no unlock) and **is not disk encryption for the card vault**.
+- **Credentials & backups**: WebDAV account credentials and passphrase are encrypted at rest with Android Keystore (AES-256-GCM). Exported `.nfcv` archives and WebDAV sync payloads are encrypted on-device with PBKDF2 + AES-256-GCM.
+- **Risk boundaries**: No electronic storage is 100% secure; risks such as device loss, other privileged apps reading sandbox files on a rooted device, or leaked backup files/passwords are outside the App's control.
 
 ## 8. Changes
 

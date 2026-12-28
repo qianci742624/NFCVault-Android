@@ -528,18 +528,18 @@ object TransitCardReader {
         val expFull = expiry.ifEmpty { "—" }
 
         val hasActiveEc = ecFen != null && ecFen > 0L
-        val hasPositiveLimit = ecLimitFen != null && ecLimitFen > 0L
-        val hasPositiveSingle = ecSingleFen != null && ecSingleFen > 0L
+        val limitText = ecLimitFen?.takeIf { it > 0L }?.let { formatYuan(it, currencySym) }
+        val singleText = ecSingleFen?.takeIf { it > 0L }?.let { formatYuan(it, currencySym) }
 
         val balanceNote = when {
             hasActiveEc -> {
                 val extras = mutableListOf<String>()
-                if (hasPositiveLimit) extras.add("上限 ${formatYuan(ecLimitFen!!, currencySym)}")
-                if (hasPositiveSingle) extras.add("单笔 ${formatYuan(ecSingleFen!!, currencySym)}")
+                if (limitText != null) extras.add("上限 $limitText")
+                if (singleText != null) extras.add("单笔 $singleText")
                 if (extras.isNotEmpty()) "芯片电子现金余额（${extras.joinToString(" · ")}）" else "芯片电子现金余额"
             }
-            ecFen != null && hasPositiveLimit -> {
-                "脱机电子现金 ${formatYuan(0L, currencySym)}（未圈存，上限 ${formatYuan(ecLimitFen!!, currencySym)}）· 主账户余额仅存银行端，NFC 无法离线读取"
+            ecFen != null && limitText != null -> {
+                "脱机电子现金 ${formatYuan(0L, currencySym)}（未圈存，上限 $limitText）· 主账户余额仅存银行端，NFC 无法离线读取"
             }
             else -> {
                 "未开通脱机电子现金 · 主账户余额仅存银行端，NFC 无法离线读取"
@@ -560,7 +560,7 @@ object TransitCardReader {
             put("expiry", expFull)
             put("expiryMasked", maskExpiry(expFull))
             put("hasOfflineBalance", hasActiveEc)
-            put("balance", if (hasActiveEc) formatYuan(ecFen!!, currencySym) else "")
+            put("balance", if (ecFen != null && ecFen > 0L) formatYuan(ecFen, currencySym) else "")
             put("balanceNote", balanceNote)
             put("logs", logsArr)
             put("message", "已识别「${spec.name}」")

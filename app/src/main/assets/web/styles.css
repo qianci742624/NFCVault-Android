@@ -1917,9 +1917,8 @@ section.tab-panel.is-active {
   will-change: transform, opacity;
   animation: beaconWave 2.4s cubic-bezier(0.22, 0.68, 0.32, 1) infinite;
 }
-.focus-stage .focus-beacon::after {
-  animation-delay: -1.2s;
-}
+.focus-stage .focus-beacon::after { animation-delay: -1.2s; }
+/* Merged animation-delay into .focus-stage .focus-beacon::after above */
 .focus-stage .beacon-tap-burst {
   position: absolute;
   inset: 0;

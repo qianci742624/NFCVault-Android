@@ -21,6 +21,7 @@ import {
   createAppState,
   pickNextCardTheme,
   repairCardPayloadFromNdef,
+  resolveShortcutActionOutcome,
 } from "./app_state.mjs";
 import { createCustomSelectController } from "./custom_select.mjs";
 import { createShareQrController } from "./share_qr.mjs";
@@ -921,12 +922,17 @@ window.__vaultEvents = {
 window.__vaultEvents.onShortcutAction = (info) => {
   const card = appState.cards.find((c) => c.id === info?.cardId);
   if (!card) return;
-  if (info.mode === "hce") {
+  const outcome = resolveShortcutActionOutcome(info, card.name);
+  if (outcome.action === "hce") {
     selectTab("cards", false);
     ctrls.emulation?.startEmulatingCard?.(card);
-  } else {
+    return;
+  }
+  if (outcome.recordUsage) {
     recordCardUsage(card.id);
-    showToast(`已通过桌面快捷方式触发「${card.name}」`, false);
+  }
+  if (outcome.toastText) {
+    showToast(outcome.toastText, outcome.isError);
   }
 };
 

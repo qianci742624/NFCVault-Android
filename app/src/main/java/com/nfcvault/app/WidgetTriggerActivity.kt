@@ -1,28 +1,70 @@
 package com.nfcvault.app
 
-import android.app.Activity
 import android.os.Bundle
 import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
  * Invisible zero-chrome trampoline Activity for desktop widget card clicks:
- * toggles HCE emulation or executes local automation without forcing the full WebView open.
+ * - Stopping active HCE is a safe deactivation and requires no authentication or vault read.
+ * - Starting HCE or executing local automation requires passing AppLockManager when locked,
+ *   then re-reads and re-verifies the target card before executing.
  */
-class WidgetTriggerActivity : Activity() {
+class WidgetTriggerActivity : AppCompatActivity() {
+
+    private var executed = false
+    private var unlockedByTrampoline = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val cardId = intent?.getStringExtra(EXTRA_CARD_ID)?.trim().orEmpty()
         if (cardId.isEmpty()) {
-            finish()
+            finishCleanly()
             return
         }
 
         val store = VaultStore(applicationContext)
+        val activeHceId = store.getActiveHceCardId()
+        if (activeHceId.isNotEmpty() && activeHceId == cardId) {
+            // Safe deactivation: never reads cards_v1.json or exposes card name while locked.
+            store.clearActiveHce()
+            HceKeepAliveService.stop(applicationContext)
+            HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
+            WalletWidgetProvider.requestUpdate(applicationContext)
+            Toast.makeText(applicationContext, "已停止 HCE 模拟", Toast.LENGTH_SHORT).show()
+            finishCleanly()
+            return
+        }
+
+        val appLock = AppLockManager(applicationContext)
+        if (appLock.requiresUnlockForAction(isSafeDeactivation = false)) {
+            appLock.authenticateIfNeeded(
+                activity = this,
+                onUnlocked = {
+                    unlockedByTrampoline = true
+                    executeProtectedAction(cardId, appLock)
+                },
+                onDenied = { reason, _ ->
+                    Toast.makeText(applicationContext, reason, Toast.LENGTH_SHORT).show()
+                    finishCleanly()
+                }
+            )
+        } else {
+            executeProtectedAction(cardId, appLock)
+        }
+    }
+
+    private fun executeProtectedAction(cardId: String, appLock: AppLockManager) {
+        if (executed || isFinishing || isDestroyed) return
+        executed = true
+
+        val store = VaultStore(applicationContext)
+        // Re-read cards fresh after authentication and re-verify card ID, type, and action.
         val arr = try { JSONArray(store.getCardsJson()) } catch (_: Exception) { null }
-        var target: org.json.JSONObject? = null
+        var target: JSONObject? = null
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -36,17 +78,19 @@ class WidgetTriggerActivity : Activity() {
         if (target == null) {
             Toast.makeText(applicationContext, "卡片已不存在", Toast.LENGTH_SHORT).show()
             WalletWidgetProvider.requestUpdate(applicationContext)
-            finish()
+            if (unlockedByTrampoline) appLock.onAppBackgrounded()
+            finishCleanly()
             return
         }
 
         val kind = target.optString("kind", "")
-        val name = target.optString("name", "NFC 卡片")
+        val name = target.optString("name", "NFC 卡片").ifBlank { "NFC 卡片" }
         if (kind == "auto") {
-            val exec = Executors.newSingleThreadExecutor()
-            AutomationEngine.executeByCardId(applicationContext, store, cardId, exec) { res ->
+            val launched = AutomationEngine.executeByCardId(applicationContext, store, cardId, widgetExecutor) { res ->
                 Toast.makeText(applicationContext, res.optString("message", "已触发「$name」"), Toast.LENGTH_SHORT).show()
-                exec.shutdown()
+            }
+            if (!launched) {
+                Toast.makeText(applicationContext, "未找到有效的自动化步骤", Toast.LENGTH_SHORT).show()
             }
         } else {
             val currentActive = store.getActiveHceCardId()
@@ -66,11 +110,18 @@ class WidgetTriggerActivity : Activity() {
             }
         }
         WalletWidgetProvider.requestUpdate(applicationContext)
+        if (unlockedByTrampoline) appLock.onAppBackgrounded()
+        finishCleanly()
+    }
+
+    private fun finishCleanly() {
         finish()
+        @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
     }
 
     companion object {
         const val EXTRA_CARD_ID = "widget_card_id"
+        private val widgetExecutor = Executors.newSingleThreadExecutor()
     }
 }
