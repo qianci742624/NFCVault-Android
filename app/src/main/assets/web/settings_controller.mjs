@@ -211,13 +211,18 @@ export function createSettingsController(ctx) {
   function loadSettings() {
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
-      if (raw) appState.userSettings = { ...userSettings, ...JSON.parse(raw) };
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          appState.userSettings = { ...appState.userSettings, ...parsed };
+        }
+      }
       if (!appState.userSettings.privacyDefaultV2) {
         appState.userSettings.globalHideInfo = true;
         appState.userSettings.privacyDefaultV2 = true;
         saveSettings();
       }
-    } catch (err) { logError("app", err); }
+    } catch (err) { logError("settings.loadSettings", err); }
   }
 
   function saveSettings() {

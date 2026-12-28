@@ -344,6 +344,7 @@ export function createWalletController(ctx) {
     syncWalletSearchUi();
     const displayCards = getDisplayCards();
     displayCards.forEach((card, idx) => {
+      try {
       const isHce = card.id === hwState.activeHceId;
       const isRoot = card.id === hwState.activeRootCardId;
       const hidden = isGlobalInfoHidden();
@@ -359,13 +360,20 @@ export function createWalletController(ctx) {
       const cardPat = normalizeCardPattern(card.pattern);
       item.dataset.cardPattern = cardPat;
       if (cardPat === "glyph" && !hasCustomBg) {
-        const glyphImg = document.createElement("img");
-        glyphImg.className = "card-pattern-glyph";
-        glyphImg.alt = "";
-        glyphImg.draggable = false;
-        glyphImg.setAttribute("aria-hidden", "true");
-        glyphImg.src = getGlyphBitmapUrl(resolveCardGlyph(card), rawTheme, item.classList.contains("same-tone"));
-        item.append(glyphImg);
+        try {
+          const glyphSrc = getGlyphBitmapUrl(resolveCardGlyph(card), rawTheme, item.classList.contains("same-tone"));
+          if (glyphSrc) {
+            const glyphImg = document.createElement("img");
+            glyphImg.className = "card-pattern-glyph";
+            glyphImg.alt = "";
+            glyphImg.draggable = false;
+            glyphImg.setAttribute("aria-hidden", "true");
+            glyphImg.src = glyphSrc;
+            item.append(glyphImg);
+          }
+        } catch (glyphErr) {
+          logError("wallet.glyph", glyphErr);
+        }
       }
       const above = stack.lastElementChild;
       if (above?.dataset.cardTheme === item.dataset.cardTheme && !above.classList.contains("same-tone")) {
@@ -471,6 +479,9 @@ export function createWalletController(ctx) {
 
       bindStackCardGestures(item, idx, card, displayCards);
       stack.append(item);
+      } catch (cardErr) {
+        logError(`wallet.renderCard.${card?.id || idx}`, cardErr);
+      }
     });
 
     if (appState.focusCardId) renderFocusStage();

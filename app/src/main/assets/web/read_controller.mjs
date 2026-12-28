@@ -8,6 +8,7 @@ import { createHistoryStore } from "./history.mjs";
 import { parseSharedLinkText } from "./lab.mjs";
 import {
   CARD_THEMES,
+  DEFAULT_BG_STYLE,
   base64ByteLength,
   findExistingCardForScan,
   getDefaultCardPattern,
@@ -182,14 +183,6 @@ export function createReadController(ctx) {
     if (!grp) return;
     const isUnfilledTransit = Boolean(appState.scannedData?.transitInfo?.ok) && !appState.transitFormFilled;
     grp.hidden = !(appState.currentKind === "uid" || (Boolean(appState.scannedData) && !isUnfilledTransit));
-  }
-
-  function utf8ByteLength(str) {
-    try {
-      return new TextEncoder().encode(String(str || "")).length;
-    } catch {
-      return String(str || "").length * 2;
-    }
   }
 
   function isScannedDataUnmodified() {

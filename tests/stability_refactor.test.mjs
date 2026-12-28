@@ -368,7 +368,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 342 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 343 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -594,7 +594,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 342"), true);
+  assert.equal(gradle.includes("versionCode = 343"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -1867,4 +1867,63 @@ test("52. v3.1.0 (342): app.mjs domain modularization (10-module unidirectional 
   assert.equal(stateMod.base64ByteLength("AAAA"), 3);
   assert.equal(stateMod.nextAutoCardName("门禁卡", [{ name: "门禁卡1" }]), "门禁卡2");
   assert.equal(stateMod.computeUidMeta("04:A1:B2:C3").valid, true);
+});
+
+
+test("53. v3.1.0 (343): fix real-data cold-start bare refs (settings_controller ...appState.userSettings, read_controller DEFAULT_BG_STYLE import), boot fail-safe & WebView console logging", async () => {
+  const settingsSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/settings_controller.mjs"), "utf8");
+  assert.equal(settingsSrc.includes("...userSettings"), false, "loadSettings must never spread undeclared bare userSettings");
+  assert.equal(settingsSrc.includes("...appState.userSettings"), true, "loadSettings must spread appState.userSettings");
+
+  const readSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/read_controller.mjs"), "utf8");
+  assert.equal(readSrc.includes("DEFAULT_BG_STYLE"), true);
+  assert.ok(
+    readSrc.indexOf("DEFAULT_BG_STYLE,") > 0 && readSrc.indexOf("DEFAULT_BG_STYLE,") < readSrc.indexOf('from "./app_state.mjs"'),
+    "read_controller.mjs must import DEFAULT_BG_STYLE from ./app_state.mjs"
+  );
+
+  // Guard all 9 split modules + app.mjs against any bare spread of shared state keys
+  const webDir = path.resolve("app/src/main/assets/web");
+  const splitFiles = [
+    "app.mjs", "custom_select.mjs", "share_qr.mjs",
+    "emulation_controller.mjs", "wallet_controller.mjs", "write_controller.mjs",
+    "read_controller.mjs", "card_editor_controller.mjs", "settings_controller.mjs",
+  ];
+  for (const fn of splitFiles) {
+    const src = fs.readFileSync(path.join(webDir, fn), "utf8");
+    for (const bare of ["userSettings", "cards", "desiredEmulation", "createBgStyle"]) {
+      assert.equal(src.includes(`...${bare}`), false, `${fn} must not contain bare ...${bare} spread`);
+    }
+  }
+
+  // Boot fail-safe & per-card render isolation
+  const appSrc = fs.readFileSync(path.join(webDir, "app.mjs"), "utf8");
+  assert.equal(appSrc.includes("function runBootStep(stepName, fn)"), true);
+  assert.equal(appSrc.includes("function surfaceBootErrorsIfAny()"), true);
+  assert.equal(appSrc.includes("} finally {"), true, "Cold-start boot must release is-booting inside finally");
+  assert.ok(
+    appSrc.indexOf('runBootStep("loadCards"') < appSrc.indexOf('runBootStep("createProTools"'),
+    "loadCards must run before createProTools so sticker assets & UID rules see live cards"
+  );
+
+  const walletCtrlSrc = fs.readFileSync(path.join(webDir, "wallet_controller.mjs"), "utf8");
+  assert.equal(walletCtrlSrc.includes('logError(`wallet.renderCard.'), true, "Each card render must be error-isolated");
+
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes("override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean"), true);
+
+  // Behavioral check: rich real-card data passes app_state helpers without throwing
+  const stateMod = await import("../app/src/main/assets/web/app_state.mjs");
+  const realCards = [
+    { id: "c1", name: "公司门禁", kind: "uid", uid: "04:A1:B2:C3", theme: "#1a2b3c", pattern: "glyph", patternText: "门禁", group: "办公", pinned: true },
+    { id: "c2", name: "客厅 Wi-Fi", kind: "wifi", ndefBase64: "AAAA", bgImage: "bg_1.jpg", bgStyle: { opacity: 85, scale: 120, posX: 40, posY: 60, scrim: 45, blur: 4, ink: "light", hideName: false }, theme: "pearl", pattern: "wave" },
+    { id: "c3", name: "自定义纯图", kind: "url", payloadText: "https://example.com", ndefBase64: "BBBB", bgImage: "bg_2.jpg", bgStyle: { hideName: true }, theme: "sand" },
+  ];
+  assert.ok(stateMod.CARD_THEMES.includes(stateMod.pickNextCardTheme(realCards)));
+  assert.equal(stateMod.resolveCardGlyph(realCards[0]), "门禁");
+  assert.equal(stateMod.resolveCardGlyph(realCards[1]), "客");
+  assert.equal(stateMod.normalizeBgStyle(realCards[1].bgStyle).blur, 4);
+  assert.equal(stateMod.normalizeBgStyle(realCards[2].bgStyle).hideName, true);
+  assert.equal(stateMod.isLightHex("#ffffff"), true);
+  assert.equal(stateMod.isLightHex("#1a2b3c"), false);
 });

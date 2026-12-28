@@ -891,9 +891,35 @@ window.__vaultEvents.onShortcutAction = (info) => {
 };
 
 // ---------------------------------------------------------------------------
-// 5. Workshop, Pro Tools & Cloud Sync Controllers
+// 5. Fail-Safe Boot Helper + Workshop, Pro Tools & Cloud Sync Controllers
 // ---------------------------------------------------------------------------
-ctrls.lab = createLabController({
+const bootErrors = [];
+function runBootStep(stepName, fn) {
+  try {
+    return fn();
+  } catch (err) {
+    logError(`boot.${stepName}`, err);
+    const msg = err?.message || String(err || "未知初始化异常");
+    bootErrors.push(`${stepName}: ${msg}`);
+    return null;
+  }
+}
+
+function surfaceBootErrorsIfAny() {
+  if (!bootErrors.length) return;
+  const tip = el("wallet-tip");
+  if (tip) {
+    tip.hidden = false;
+    tip.textContent = `初始化部分异常（已安全降级）：${bootErrors[0]}`;
+  }
+}
+
+// Load persisted settings & cards before mounting ProTools so sticker assets / UID rules see live cards
+runBootStep("loadSettings", () => ctrls.settings?.loadSettings?.());
+runBootStep("applySettings", () => ctrls.settings?.applySettings?.());
+runBootStep("loadCards", () => loadCards());
+
+ctrls.lab = runBootStep("createLab", () => createLabController({
   el,
   rootEl,
   showToast,
@@ -914,9 +940,9 @@ ctrls.lab = createLabController({
     if (landscapeMedia.matches) selectSplitTab("write", true, true);
     else selectTab("write", true, true);
   },
-});
+}));
 
-ctrls.proTools = createProToolsController({
+ctrls.proTools = runBootStep("createProTools", () => createProToolsController({
   el,
   rootEl,
   showToast,
@@ -965,9 +991,9 @@ ctrls.proTools = createProToolsController({
       ctrls.settings?.triggerRootProbe?.(false);
     }
   },
-});
+}));
 
-ctrls.sync = initSyncAndSecurity({
+ctrls.sync = runBootStep("initSync", () => initSyncAndSecurity({
   el,
   showToast,
   sheet: (title, cancel) => ctrls.settings.sheet(title, cancel),
@@ -1001,30 +1027,28 @@ ctrls.sync = initSyncAndSecurity({
   },
   stopLabTools,
   isReadOnly: () => appState.cardsReadOnly,
-});
+}));
 
 // ---------------------------------------------------------------------------
-// 6. Cold-Start Boot Sequence
+// 6. Cold-Start Boot Sequence (fail-safe: NEVER strands html.is-booting or hides dock)
 // ---------------------------------------------------------------------------
-ctrls.settings.loadSettings();
-ctrls.settings.applySettings();
-loadCards();
-ctrls.wallet.renderWallet();
-ctrls.read.setCreateSwatch(pickNextCardTheme(appState.cards));
-ctrls.cardEditor.renderCreateBgPreview();
-ctrls.read.updateScanUi();
-ctrls.write.renderWriteSources();
-ctrls.read.updateClearButtonState();
-syncBackInterceptor();
-ctrls.settings.checkFirstLaunchDisclaimer();
+try {
+  runBootStep("renderWallet", () => ctrls.wallet?.renderWallet?.());
+  runBootStep("setCreateSwatch", () => ctrls.read?.setCreateSwatch?.(pickNextCardTheme(appState.cards)));
+  runBootStep("renderCreateBgPreview", () => ctrls.cardEditor?.renderCreateBgPreview?.());
+  runBootStep("updateScanUi", () => ctrls.read?.updateScanUi?.());
+  runBootStep("renderWriteSources", () => ctrls.write?.renderWriteSources?.());
+  runBootStep("updateClearButtonState", () => ctrls.read?.updateClearButtonState?.());
+  runBootStep("syncBackInterceptor", () => syncBackInterceptor());
+  runBootStep("checkFirstLaunchDisclaimer", () => ctrls.settings?.checkFirstLaunchDisclaimer?.());
+  surfaceBootErrorsIfAny();
 
-if (appState.userSettings.autoProbeRoot !== false) {
-  setTimeout(() => {
-    if (!appState.rootProbedOnce) ctrls.settings.triggerRootProbe(true);
-  }, 450);
-}
-
-(() => {
+  if (appState.userSettings.autoProbeRoot !== false) {
+    setTimeout(() => {
+      if (!appState.rootProbedOnce) ctrls.settings?.triggerRootProbe?.(true);
+    }, 450);
+  }
+} finally {
   let readyNotified = false;
   const finishBoot = () => {
     if (readyNotified) return;
@@ -1038,4 +1062,4 @@ if (appState.userSettings.autoProbeRoot !== false) {
   };
   requestAnimationFrame(finishBoot);
   setTimeout(finishBoot, 120);
-})();
+}

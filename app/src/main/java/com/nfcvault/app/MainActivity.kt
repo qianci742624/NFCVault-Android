@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.webkit.ConsoleMessage
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.appcompat.app.AlertDialog
 import android.webkit.WebViewDatabase
@@ -1527,7 +1528,17 @@ class MainActivity : AppCompatActivity() {
             nfcExecutor = nfcExecutor
         )
         webView.addJavascriptInterface(bridge, "NFCVault")
-        webView.webChromeClient = WebChromeClient()
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                val loc = "${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}"
+                when (consoleMessage.messageLevel()) {
+                    ConsoleMessage.MessageLevel.ERROR -> Log.e(TAG, "[WebView] ${consoleMessage.message()} ($loc)")
+                    ConsoleMessage.MessageLevel.WARNING -> Log.w(TAG, "[WebView] ${consoleMessage.message()} ($loc)")
+                    else -> Log.d(TAG, "[WebView] ${consoleMessage.message()} ($loc)")
+                }
+                return super.onConsoleMessage(consoleMessage)
+            }
+        }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView,
