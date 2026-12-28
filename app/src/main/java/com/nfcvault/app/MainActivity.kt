@@ -90,6 +90,8 @@ class MainActivity : AppCompatActivity() {
     private val bgRootRestoreRunning = AtomicBoolean(false)
     private var archivePass: CharArray? = null
     @Volatile private var pendingMfdExportBytes: ByteArray? = null
+    @Volatile private var pendingNtagBinExportBytes: ByteArray? = null
+    @Volatile private var pendingCsvExportText: String? = null
 
     private val m1DictImportLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -326,6 +328,137 @@ class MainActivity : AppCompatActivity() {
                         .put("message", e.message ?: "导入 .mfd 失败")
                 }
                 dispatchEvent("onMfdFile", res.toString())
+            }
+        }
+
+    private val ntagBinExportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            isPickingExternal = false
+            val bytes = pendingNtagBinExportBytes
+            pendingNtagBinExportBytes = null
+            if (uri == null || bytes == null) {
+                dispatchEvent("onNtagBinFile", JSONObject().put("cancel", true).toString())
+                return@registerForActivityResult
+            }
+            executeSafe(bgExecutor, "ntagBinExport") {
+                val res = try {
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: throw IOException("无法打开写入流")
+                    JSONObject().put("ok", true).put("action", "export").put("size", bytes.size)
+                        .put("message", "已导出 NTAG 内存转储（${bytes.size} B）")
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("action", "export")
+                        .put("message", "导出 .bin 失败：${e.message ?: "存储写入异常"}")
+                }
+                dispatchEvent("onNtagBinFile", res.toString())
+            }
+        }
+
+    private val ntagBinImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            isPickingExternal = false
+            if (uri == null) {
+                dispatchEvent("onNtagBinFile", JSONObject().put("cancel", true).toString())
+                return@registerForActivityResult
+            }
+            executeSafe(bgExecutor, "ntagBinImport") {
+                val res = try {
+                    val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(1024)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > 1024) {
+                                throw IllegalArgumentException("文件超过 1024 B，非标准 NTAG/Ultralight 内存转储")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: throw IOException("无法读取文件")
+                    if (bytes.size < 16 || bytes.size % 4 != 0) {
+                        throw IllegalArgumentException("文件大小 ${bytes.size} B 非 4 字节页对齐的 NTAG 转储")
+                    }
+                    val pages = bytes.size / 4
+                    JSONObject().apply {
+                        put("ok", true)
+                        put("action", "import")
+                        put("size", bytes.size)
+                        put("pages", pages)
+                        put("dumpBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        put("message", "已载入 NTAG .bin（${bytes.size} B · 共 $pages 页），点击「安全回写用户页」贴卡写入")
+                    }
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("action", "import")
+                        .put("message", e.message ?: "导入 .bin 失败")
+                }
+                dispatchEvent("onNtagBinFile", res.toString())
+            }
+        }
+
+    private val serialCsvExportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+            isPickingExternal = false
+            val text = pendingCsvExportText
+            pendingCsvExportText = null
+            if (uri == null || text == null) {
+                dispatchEvent("onSerialCsvFile", JSONObject().put("cancel", true).toString())
+                return@registerForActivityResult
+            }
+            executeSafe(bgExecutor, "csvExport") {
+                val res = try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    } ?: throw IOException("无法打开写入流")
+                    JSONObject().put("ok", true).put("action", "export")
+                        .put("message", "已导出批量写入清单 (.csv)")
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("action", "export")
+                        .put("message", "导出 CSV 失败：${e.message ?: "存储写入异常"}")
+                }
+                dispatchEvent("onSerialCsvFile", res.toString())
+            }
+        }
+
+    private val serialCsvImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            isPickingExternal = false
+            if (uri == null) {
+                dispatchEvent("onSerialCsvFile", JSONObject().put("cancel", true).toString())
+                return@registerForActivityResult
+            }
+            executeSafe(bgExecutor, "csvImport") {
+                val res = try {
+                    val raw = contentResolver.openInputStream(uri)?.use { stream ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        val maxBytes = 512 * 1024
+                        var total = 0
+                        while (total < maxBytes) {
+                            val toRead = minOf(buf.size, maxBytes - total)
+                            val n = stream.read(buf, 0, toRead)
+                            if (n < 0) break
+                            if (n > 0) {
+                                out.write(buf, 0, n)
+                                total += n
+                            }
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    } ?: throw IOException("无法读取 CSV 文件")
+                    JSONObject().apply {
+                        put("ok", true)
+                        put("action", "import")
+                        put("csvText", raw)
+                        put("message", "已读取 CSV 文件")
+                    }
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("action", "import")
+                        .put("message", e.message ?: "导入 CSV 失败")
+                }
+                dispatchEvent("onSerialCsvFile", res.toString())
             }
         }
 
@@ -1055,6 +1188,67 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 isPickingExternal = false
                 dispatchEvent("onMfdFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString())
+            }
+        }
+    }
+
+    internal fun launchNtagBinExport(dumpBase64: String, fileName: String) {
+        val bytes = try { Base64.decode(dumpBase64, Base64.DEFAULT) } catch (_: Exception) { null }
+        if (bytes == null || bytes.isEmpty()) {
+            dispatchEvent("onNtagBinFile", JSONObject().put("ok", false).put("message", "暂无可导出的 NTAG 转储数据").toString())
+            return
+        }
+        runOnUiThread {
+            pendingNtagBinExportBytes = bytes
+            isPickingExternal = true
+            try {
+                ntagBinExportLauncher.launch(fileName.ifBlank { "ntag-${System.currentTimeMillis()}.bin" })
+            } catch (_: Exception) {
+                isPickingExternal = false
+                pendingNtagBinExportBytes = null
+                dispatchEvent("onNtagBinFile", JSONObject().put("ok", false).put("message", "无法打开文件保存器").toString())
+            }
+        }
+    }
+
+    internal fun launchNtagBinImport() {
+        runOnUiThread {
+            isPickingExternal = true
+            try {
+                ntagBinImportLauncher.launch(arrayOf("*/*"))
+            } catch (_: Exception) {
+                isPickingExternal = false
+                dispatchEvent("onNtagBinFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString())
+            }
+        }
+    }
+
+    internal fun launchSerialCsvExport(csvText: String, fileName: String) {
+        if (csvText.isBlank()) {
+            dispatchEvent("onSerialCsvFile", JSONObject().put("ok", false).put("message", "暂无可导出的清单条目").toString())
+            return
+        }
+        runOnUiThread {
+            pendingCsvExportText = csvText
+            isPickingExternal = true
+            try {
+                serialCsvExportLauncher.launch(fileName.ifBlank { "nfcvault-batch-${System.currentTimeMillis()}.csv" })
+            } catch (_: Exception) {
+                isPickingExternal = false
+                pendingCsvExportText = null
+                dispatchEvent("onSerialCsvFile", JSONObject().put("ok", false).put("message", "无法打开文件保存器").toString())
+            }
+        }
+    }
+
+    internal fun launchSerialCsvImport() {
+        runOnUiThread {
+            isPickingExternal = true
+            try {
+                serialCsvImportLauncher.launch(arrayOf("text/*", "application/vnd.ms-excel", "*/*"))
+            } catch (_: Exception) {
+                isPickingExternal = false
+                dispatchEvent("onSerialCsvFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString())
             }
         }
     }

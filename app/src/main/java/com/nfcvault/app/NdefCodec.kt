@@ -186,6 +186,12 @@ object NdefCodec {
                 "bluetooth" -> {
                     buildBluetoothOobRecord(v1, v2)?.let { records.add(it) }
                 }
+                "mime" -> if (v1.isNotEmpty() && v2.isNotEmpty()) {
+                    val cleanMime = v1.lowercase()
+                    if (Regex("""^[a-z0-9.+_-]+/[a-z0-9.+_-]+$""").matches(cleanMime)) {
+                        records.add(NdefRecord.createMime(cleanMime, v2.toByteArray(Charsets.UTF_8)))
+                    }
+                }
                 "external" -> if (v1.isNotEmpty() && v2.isNotEmpty()) {
                     records.add(NdefRecord.createExternal(v1, v2, v3.toByteArray(Charsets.UTF_8)))
                 }

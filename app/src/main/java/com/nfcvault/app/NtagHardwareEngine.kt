@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.util.Base64
 import android.nfc.Tag
 import android.nfc.tech.NfcA
 import org.json.JSONArray
@@ -98,6 +99,7 @@ object NtagHardwareEngine {
 
             val counter = readCounterSafe(nfcA)
             val pagesArr = JSONArray()
+            val rawDumpBytes = ByteArray(spec.totalPages * 4)
             var p = 0
             while (p < spec.totalPages) {
                 val chunk: ByteArray? = try {
@@ -121,6 +123,9 @@ object NtagHardwareEngine {
                 for (k in 0 until pagesInChunk) {
                     val pageNum = p + k
                     val slice = chunk.copyOfRange(k * 4, k * 4 + 4)
+                    if (pageNum in 0 until spec.totalPages) {
+                        System.arraycopy(slice, 0, rawDumpBytes, pageNum * 4, 4)
+                    }
                     val ascii = slice.map { b ->
                         val c = b.toInt() and 0xFF
                         if (c in 0x20..0x7E) c.toChar() else '.'
@@ -156,6 +161,7 @@ object NtagHardwareEngine {
                 put("passwordProtected", auth0Val in 0 until spec.totalPages)
                 put("pack", packHex)
                 put("pages", pagesArr)
+                put("dumpBase64", Base64.encodeToString(rawDumpBytes, Base64.NO_WRAP))
                 put("message", "已读取 ${spec.model} 共 ${pagesArr.length()} 页")
             }
         } catch (e: Exception) {
@@ -193,6 +199,61 @@ object NtagHardwareEngine {
             }
         } catch (e: Exception) {
             fail("写入第 $pageIndex 页失败：${e.message ?: "可能已设密码或只读"}")
+        } finally {
+            try { nfcA.close() } catch (_: Exception) {}
+        }
+    }
+
+    fun writeUserPagesDump(tag: Tag, dumpBase64: String, passwordHex: String = ""): JSONObject {
+        val dumpBytes = try {
+            Base64.decode(dumpBase64, Base64.DEFAULT)
+        } catch (_: Exception) {
+            return fail("NTAG .bin 数据格式无效")
+        }
+        if (dumpBytes.size < 16 || dumpBytes.size > 1024 || dumpBytes.size % 4 != 0) {
+            return fail("NTAG .bin 文件大小异常（${dumpBytes.size} B，需为 16..1024 B 且按 4 字节页对齐）")
+        }
+        val nfcA = NfcA.get(tag) ?: return fail("当前卡片不支持 NfcA / NTAG 回写")
+        val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
+        return try {
+            nfcA.connect()
+            nfcA.timeout = 1400
+            val spec = detectSpec(nfcA)
+            val (authOk, authMsg) = authIfProvided(nfcA, passwordHex)
+            if (!authOk) return fail(authMsg)
+
+            val dumpPages = dumpBytes.size / 4
+            if (dumpPages <= spec.userStart) {
+                return fail(".bin 数据页数不足（仅 $dumpPages 页，未包含第 ${spec.userStart} 页及之后的用户数据）")
+            }
+            val startPage = spec.userStart
+            val endPage = minOf(spec.userEnd, dumpPages - 1)
+            var written = 0
+            for (page in startPage..endPage) {
+                val off = page * 4
+                writePageChecked(
+                    nfcA,
+                    page,
+                    dumpBytes[off],
+                    dumpBytes[off + 1],
+                    dumpBytes[off + 2],
+                    dumpBytes[off + 3],
+                    "P$page"
+                )
+                written += 1
+            }
+            JSONObject().apply {
+                put("ok", true)
+                put("tool", "ntag_write_dump")
+                put("uid", uidHex)
+                put("model", spec.model)
+                put("startPage", startPage)
+                put("endPage", endPage)
+                put("writtenPages", written)
+                put("message", "已安全回写 ${spec.model} 用户区 P$startPage..P$endPage（共 $written 页，已自动跳过 UID/锁定位/配置页）")
+            }
+        } catch (e: Exception) {
+            fail("回写 NTAG .bin 失败：${e.message ?: "贴纸移开过快或已设密码"}")
         } finally {
             try { nfcA.close() } catch (_: Exception) {}
         }

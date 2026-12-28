@@ -3347,6 +3347,10 @@ const INLINE_SCENE_META = {
   vcard: { label: "电子名片", ph: "如：张三的名片（留空自动命名）" },
   "smart-home": { label: "智能家居", ph: "如：睡前关灯 / 回家模式" },
   "auto-task": { label: "组合任务", ph: "如：睡前模式 / 车载模式" },
+  "pay-link": { label: "付款链接", ph: "如：PayPal 收款 / 咖啡打赏" },
+  "quick-link": { label: "搜索 / 社媒", ph: "如：我的主页 / 快捷搜索" },
+  "ice-card": { label: "紧急信息", ph: "如：ICE 紧急医疗卡" },
+  "print-tag": { label: "3D 打印耗材", ph: "如：PLA Matte Black" },
 };
 const BASE_NAME_PH = {
   url: "如：个人主页 / 快捷深链",
@@ -3454,6 +3458,24 @@ function estimateFormNdefBytes() {
   if (currentKind === "auto-task") {
     return proToolsCtrl?.hasAutoSteps?.() ? 36 : 0;
   }
+  if (currentKind === "pay-link") {
+    const h = (el("tpl-pay-handle")?.value || "").trim();
+    return h ? utf8ByteLength(h) + 28 : 0;
+  }
+  if (currentKind === "quick-link") {
+    const mode = proToolsCtrl?.getQuickLinkMode?.() || "search";
+    const v = (el(mode === "social" ? "tpl-ql-handle" : "tpl-ql-query")?.value || "").trim();
+    return v ? utf8ByteLength(v) * 2 + 34 : 0;
+  }
+  if (currentKind === "ice-card") {
+    const parts = ["tpl-ice-name", "tpl-ice-medical", "tpl-ice-phone", "tpl-ice-note"].map((id) => (el(id)?.value || "").trim());
+    if (!parts.some(Boolean)) return 0;
+    return parts.reduce((s, p) => s + (p ? utf8ByteLength(p) + 12 : 0), 34);
+  }
+  if (currentKind === "print-tag") {
+    const any = ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min"].some((id) => Boolean((el(id)?.value || "").trim()));
+    return any ? 150 : 0;
+  }
   return 0;
 }
 
@@ -3518,7 +3540,7 @@ function resetCreateFormInputs(deleteStagedBg = true) {
   el("input-uid").value = "";
   clearInlineVcardInputs();
   labCtrl?.clearTemplateForm?.("music-tpl");
-  for (const sk of ["app-launch", "car-nav", "bt-oob", "move-car", "smart-home", "auto-task"]) {
+  for (const sk of ["app-launch", "car-nav", "bt-oob", "move-car", "smart-home", "auto-task", "pay-link", "quick-link", "ice-card", "print-tag"]) {
     proToolsCtrl?.clearToolPaneInputs?.(sk);
   }
   if (deleteStagedBg && createBgFile) bridge?.deleteCardImage(createBgFile);
@@ -3549,7 +3571,10 @@ const READ_FORM_INPUT_IDS = [
   "lab-tpl-url", "tpl-app-uri", "tpl-app-pkg", "tpl-nav-dest", "tpl-nav-coords",
   "tpl-move-phone", "tpl-move-body", "tpl-bt-mac", "tpl-bt-devname",
   "rc-vc-name", "rc-vc-phone", "rc-vc-email", "rc-vc-url",
-  "tpl-home-sc-name", "tpl-home-wh-url"
+  "tpl-home-sc-name", "tpl-home-wh-url",
+  "tpl-pay-handle", "tpl-pay-amount", "tpl-ql-query", "tpl-ql-handle",
+  "tpl-ice-name", "tpl-ice-medical", "tpl-ice-phone", "tpl-ice-note",
+  "tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min"
 ];
 for (const id of READ_FORM_INPUT_IDS) {
   const inp = el(id);
@@ -4929,7 +4954,7 @@ window.__vaultEvents = {
       proToolsCtrl?.handleBatchSerialTagWritten?.(res);
       return;
     }
-    if (resSid.startsWith("lab_lock_")) {
+    if (resSid.startsWith("lab_lock_") || resSid.startsWith("lab_wipe_") || resSid.startsWith("lab_format_")) {
       if (typeof handleLabTagWritten === "function") handleLabTagWritten(res);
       return;
     }

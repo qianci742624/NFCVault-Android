@@ -574,6 +574,30 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
+    fun exportNtagBin(dumpBase64: String, fileName: String) {
+        if (isAppLocked()) return
+        activity.launchNtagBinExport(dumpBase64, fileName)
+    }
+
+    @JavascriptInterface
+    fun importNtagBin() {
+        if (isAppLocked()) return
+        activity.launchNtagBinImport()
+    }
+
+    @JavascriptInterface
+    fun exportSerialCsv(csvText: String, fileName: String) {
+        if (isAppLocked()) return
+        activity.launchSerialCsvExport(csvText, fileName)
+    }
+
+    @JavascriptInterface
+    fun importSerialCsv() {
+        if (isAppLocked()) return
+        activity.launchSerialCsvImport()
+    }
+
+    @JavascriptInterface
     fun getHceApduLogs(): String = NdefHceService.getCapturedLogsJson()
 
     @JavascriptInterface

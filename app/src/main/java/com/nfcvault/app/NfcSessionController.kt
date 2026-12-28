@@ -315,6 +315,11 @@ internal class NfcSessionController(
                     params.optString("hex", ""),
                     params.optString("password", "")
                 )
+                "ntag_write_dump" -> NtagHardwareEngine.writeUserPagesDump(
+                    tag,
+                    params.optString("dumpBase64", ""),
+                    params.optString("password", "")
+                )
                 "ntag_set_pwd" -> NtagHardwareEngine.setPassword(
                     tag,
                     params.optString("newPassword", ""),

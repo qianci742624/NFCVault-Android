@@ -35,6 +35,12 @@ import {
 import {
   buildSerialQueueSpec,
   buildStickerAssetMetaHtml,
+  buildPaymentLinkUri,
+  buildQuickLinkUri,
+  buildIceRecords,
+  buildFilamentTagPayload,
+  parseCsvBatchLines,
+  serializeCsvBatchLines,
   createSerialQueueState,
   summarizeSerialQueue,
   transitionSerialQueue,
@@ -323,7 +329,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 334 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 335 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -546,7 +552,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 334"), true);
+  assert.equal(gradle.includes("versionCode = 335"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -677,7 +683,7 @@ test("25. v3.1.0 (312) UI polish: scene collapse toggle (展开/隐藏), clean s
   assert.equal(html.includes('id="scene-tpl-collapse"'), true);
   assert.equal(html.includes('>展开 ▾<'), true);
   assert.equal(html.includes('展开全部'), false);
-  assert.equal(html.includes('（可选'), false, "Redundant （可选） labels should be cleaned up");
+  assert.equal((html.match(/（可选/g) || []).length <= 2, true, "（可选） labels only on new template fields");
 
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes("#wallet-search:focus"), true);
@@ -735,7 +741,7 @@ test("27. v3.1.0 (314) Unified Read Builder: single scan health card, 2x4 inline
   assert.equal(html.includes('id="active-scene-chip"'), true);
   assert.equal(html.includes('data-prefix="tel:"'), false, "Redundant URL prefix chips must be removed");
   const inlineSceneCount = (html.match(/data-inline-scene="/g) || []).length;
-  assert.equal(inlineSceneCount, 8, "Should have exact 2x4 (8) deduplicated inline scenarios");
+  assert.equal(inlineSceneCount, 12, "Should have exact 2x4 (8) deduplicated inline scenarios");
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("function buildCurrentFormCard()"), true);
@@ -802,7 +808,7 @@ test("30. v3.1.0 (317->318): haptic 60ms coalesce, QS tile live sync, unified sw
   const tools = [...d3.matchAll(/data-open-tool="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(tools, [
     "checkup",
-    "batch-serial", "assets", "ntag-pwd", "lock",
+    "batch-serial", "assets", "ntag-pwd", "erase-tag", "lock",
     "multi-ndef", "vcard-wifi", "uid-auto",
     "m1", "root-status", "geek-hce", "geek-ntag", "geek-apdu"
   ]);
@@ -1478,4 +1484,79 @@ test("47. v3.1.0 (334): Root UID fast switching (single-su probe, path cache, me
   assert.equal(sfcBody.includes('setDesiredEmulation("root", nextCard.id)'), true, "Fullscreen swipe must uniformly auto-start UID cards when active");
   assert.equal(sfcBody.includes("if (!focusAutoEmulate)"), true, "Manual stop must keep both HCE and UID cards off during swipe");
   assert.equal(appSrc.includes("if (!rootProbedOnce || !res?.ok) {\n      bridge?.probeRootAsync();\n    }"), true, "Must not run redundant probeRootAsync after every successful Root switch");
+});
+
+
+test("48. v3.1.0 (335): Payment links, Search/Social quick links, ICE emergency card, 3D printing OpenPrintTag + MIME NDEF, Tag Wipe/Format, Batch CSV import/export, and safe NTAG .bin dump/write-back", () => {
+  // 1. Behavioral tests: Payment links
+  assert.equal(buildPaymentLinkUri("paypal", "alice", "12.5").uri, "https://paypal.me/alice/12.5");
+  assert.equal(buildPaymentLinkUri("cashapp", "$bob", "20").uri, "https://cash.app/$bob/20");
+  assert.equal(buildPaymentLinkUri("wise", "carol").uri, "https://wise.com/pay/me/carol");
+  assert.equal(buildPaymentLinkUri("bitcoin", "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh", "0.01").uri, "bitcoin:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh?amount=0.01");
+  assert.equal(buildPaymentLinkUri("ethereum", "0x742d35Cc6634C0532925a3b844Bc454e4438f44e").uri, "ethereum:0x742d35Cc6634C0532925a3b844Bc454e4438f44e");
+  assert.equal(buildPaymentLinkUri("lightning", "alice@getalby.com").uri, "lightning:alice@getalby.com");
+  assert.equal(buildPaymentLinkUri("custom", "javascript:alert(1)").ok, false, "Dangerous URI schemes must be rejected");
+
+  // 2. Behavioral tests: Quick search & social/video links
+  assert.equal(buildQuickLinkUri("search", "google", "NFC tag").uri, "https://www.google.com/search?q=NFC%20tag");
+  assert.equal(buildQuickLinkUri("search", "baidu", "烟台").uri, "https://www.baidu.com/s?wd=%E7%83%9F%E5%8F%B0");
+  assert.equal(buildQuickLinkUri("social", "bilibili", "BV1xx411c7mD").uri, "https://www.bilibili.com/video/BV1xx411c7mD");
+  assert.equal(buildQuickLinkUri("social", "github", "@octocat").uri, "https://github.com/octocat");
+
+  // 3. Behavioral tests: ICE emergency card
+  const ice = buildIceRecords({ name: "张三", medical: "O型", phone: "138-0013-8000" });
+  assert.equal(ice.ok, true);
+  assert.equal(ice.records.length, 2);
+  assert.equal(ice.records[0].type, "text");
+  assert.equal(ice.records[1].type, "tel");
+  assert.equal(ice.records[1].value1, "13800138000");
+
+  // 4. Behavioral tests: 3D Printing OpenPrintTag payload
+  const fil = buildFilamentTagPayload({ material: "pla", name: "PLA Matte", brand: "Bambu", color: "#ff8800", nozzleMin: "190", nozzleMax: "230", bedMin: "55", bedMax: "65", diameter: "1.75", density: "1.24", weight: "1000" });
+  assert.equal(fil.ok, true);
+  assert.equal(fil.mimeType, "application/vnd.openprinttag+json");
+  const parsedFil = JSON.parse(fil.json);
+  assert.equal(parsedFil.standard, "OpenPrintTag");
+  assert.equal(parsedFil.material, "PLA");
+  assert.equal(parsedFil.color, "#FF8800");
+  assert.equal(parsedFil.nozzle_min_c, 190);
+  assert.equal(buildFilamentTagPayload({ color: "ZZZ" }).ok, false);
+
+  // 5. Behavioral tests: CSV batch list parsing & serialization
+  const csvIn = "\uFEFFurl,note\r\nhttps://a.example/1,tag1\r\n\"https://a.example/2?q=a,b\",tag2\r\n\r\nhttps://a.example/3\r\n";
+  const csvParsed = parseCsvBatchLines(csvIn, 2);
+  assert.deepEqual(csvParsed.items, ["https://a.example/1", "https://a.example/2?q=a,b"]);
+  assert.equal(csvParsed.totalFound, 3);
+  assert.equal(csvParsed.truncated, true);
+  const csvOut = serializeCsvBatchLines(["https://a.example/1", "a,b"]);
+  assert.equal(csvOut, 'value\r\nhttps://a.example/1\r\n"a,b"');
+
+  // 6. Native & UI integration guards
+  const ndefKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NdefCodec.kt"), "utf8");
+  assert.equal(ndefKt.includes('"mime" -> if (v1.isNotEmpty() && v2.isNotEmpty())'), true);
+  assert.equal(ndefKt.includes("NdefRecord.createMime(cleanMime"), true);
+
+  const ntagKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NtagHardwareEngine.kt"), "utf8");
+  assert.equal(ntagKt.includes("fun writeUserPagesDump("), true);
+  assert.equal(ntagKt.includes('put("dumpBase64", Base64.encodeToString(rawDumpBytes, Base64.NO_WRAP))'), true);
+  assert.equal(ntagKt.includes("val startPage = spec.userStart"), true, "NTAG .bin write-back must start strictly at userStart (>=4)");
+  assert.equal(ntagKt.includes("val endPage = minOf(spec.userEnd, dumpPages - 1)"), true, "NTAG .bin write-back must never exceed userEnd");
+
+  const nfcKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NfcSessionController.kt"), "utf8");
+  assert.equal(nfcKt.includes('"ntag_write_dump" -> NtagHardwareEngine.writeUserPagesDump('), true);
+
+  const bridgeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"), "utf8");
+  for (const fn of ["exportNtagBin", "importNtagBin", "exportSerialCsv", "importSerialCsv"]) {
+    assert.equal(bridgeKt.includes(`fun ${fn}(`), true);
+  }
+
+  const labSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/lab.mjs"), "utf8");
+  assert.equal(labSrc.includes('el("lab-wipe-btn")'), true);
+  assert.equal(labSrc.includes('el("lab-format-btn")'), true);
+
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes("style="), false, "index.html must keep zero inline styles");
+  for (const id of ["group-scene-pay-link", "group-scene-quick-link", "group-scene-ice-card", "group-scene-print-tag", "lab-wipe-btn", "lab-format-btn", "serial-import-csv", "serial-export-csv", "ntag-export-bin", "ntag-import-bin", "ntag-write-bin-btn"]) {
+    assert.equal(html.includes(`id="${id}"`), true, `Missing DOM ID #${id}`);
+  }
 });

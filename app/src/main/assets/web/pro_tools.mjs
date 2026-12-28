@@ -28,6 +28,11 @@ const TOOL_TITLES = {
   "auto-task": "组合自动化任务",
   "root-status": "Root 与射频状态",
   "geek-hce": "HCE 抓包与自定义 APDU",
+  "erase-tag": "擦除与格式化标签",
+  "pay-link": "付款链接",
+  "quick-link": "搜索 / 社媒",
+  "ice-card": "紧急信息",
+  "print-tag": "3D 打印耗材",
   "geek-ntag": "NTAG 底层内存页",
   "geek-apdu": "Raw APDU / NfcA 调试",
 };
@@ -46,6 +51,10 @@ const CLEARABLE_TOOLS = new Set([
   "uid-auto",
   "batch-serial",
   "auto-task",
+  "pay-link",
+  "quick-link",
+  "ice-card",
+  "print-tag",
 ]);
 
 const APP_LAUNCH_PRESETS = {
@@ -437,6 +446,209 @@ export function buildStickerAssetMetaHtml({ cardName = "", tagUid = "", timeText
   );
 }
 
+export function buildPaymentLinkUri(provider, rawHandle, rawAmount = "") {
+  const p = String(provider || "paypal").trim().toLowerCase();
+  const handle = String(rawHandle || "").trim();
+  const amount = String(rawAmount || "").trim().replace(/[^0-9.]/g, "");
+  if (!handle) return { ok: false, uri: "", error: "请输入收款账号、地址或链接" };
+  const cleanUser = handle.replace(/^[@$]+/, "").replace(/^https?:\/\/[^/]+\//i, "").replace(/^\/+/, "");
+  const encUser = encodeURIComponent(cleanUser);
+  let uri = "";
+  if (p === "paypal") uri = `https://paypal.me/${encUser}${amount ? "/" + encodeURIComponent(amount) : ""}`;
+  else if (p === "wise") uri = `https://wise.com/pay/me/${encUser}`;
+  else if (p === "revolut") uri = `https://revolut.me/${encUser}`;
+  else if (p === "monzo") uri = `https://monzo.me/${encUser}${amount ? "/" + encodeURIComponent(amount) : ""}`;
+  else if (p === "venmo") uri = `https://venmo.com/u/${encUser}${amount ? "?txn=pay&amount=" + encodeURIComponent(amount) : ""}`;
+  else if (p === "cashapp") uri = `https://cash.app/$${encUser}${amount ? "/" + encodeURIComponent(amount) : ""}`;
+  else if (p === "kofi") uri = `https://ko-fi.com/${encUser}`;
+  else if (p === "bmc") uri = `https://buymeacoffee.com/${encUser}`;
+  else if (p === "patreon") uri = `https://patreon.com/${encUser}`;
+  else if (p === "github") uri = `https://github.com/sponsors/${encUser}`;
+  else if (p === "bitcoin") {
+    const addr = handle.replace(/^bitcoin:/i, "").trim();
+    if (!/^[a-zA-Z0-9]{14,90}$/.test(addr)) return { ok: false, uri: "", error: "Bitcoin 地址格式无效" };
+    uri = `bitcoin:${addr}${amount ? "?amount=" + encodeURIComponent(amount) : ""}`;
+  } else if (p === "ethereum") {
+    const addr = handle.replace(/^ethereum:/i, "").trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) return { ok: false, uri: "", error: "Ethereum 地址需为 0x 开头的 42 位地址" };
+    uri = `ethereum:${addr}`;
+  } else if (p === "lightning") {
+    const ln = handle.replace(/^lightning:/i, "").trim();
+    if (!/^[a-zA-Z0-9@._-]{6,512}$/.test(ln)) return { ok: false, uri: "", error: "Lightning 地址或发票格式无效" };
+    uri = `lightning:${ln}`;
+  } else {
+    const fixed = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(handle) ? handle : `https://${handle}`;
+    if (/^(javascript|data|vbscript|file):/i.test(fixed)) {
+      return { ok: false, uri: "", error: "不支持该协议类型的收款链接" };
+    }
+    uri = fixed;
+  }
+  return { ok: true, uri, error: "" };
+}
+
+const SEARCH_ENGINE_URLS = {
+  google: (q) => `https://www.google.com/search?q=${q}`,
+  bing: (q) => `https://www.bing.com/search?q=${q}`,
+  baidu: (q) => `https://www.baidu.com/s?wd=${q}`,
+  duckduckgo: (q) => `https://duckduckgo.com/?q=${q}`,
+  wikipedia: (q) => `https://zh.wikipedia.org/wiki/Special:Search?search=${q}`,
+  github: (q) => `https://github.com/search?q=${q}`,
+  youtube: (q) => `https://www.youtube.com/results?search_query=${q}`,
+  x: (q) => `https://x.com/search?q=${q}`,
+  reddit: (q) => `https://www.reddit.com/search/?q=${q}`,
+  amazon: (q) => `https://www.amazon.com/s?k=${q}`,
+  wolfram: (q) => `https://www.wolframalpha.com/input?i=${q}`,
+};
+
+export function buildQuickLinkUri(mode, provider, rawValue) {
+  const m = mode === "social" ? "social" : "search";
+  const p = String(provider || "").trim().toLowerCase();
+  const val = String(rawValue || "").trim();
+  if (!val) return { ok: false, uri: "", error: m === "search" ? "请输入搜索关键词" : "请输入用户名或视频 ID" };
+  if (m === "search") {
+    const fn = SEARCH_ENGINE_URLS[p] || SEARCH_ENGINE_URLS.google;
+    return { ok: true, uri: fn(encodeURIComponent(val)), error: "" };
+  }
+  if (/^https?:\/\//i.test(val)) return { ok: true, uri: val, error: "" };
+  const clean = val.replace(/^@+/, "");
+  const enc = encodeURIComponent(clean);
+  if (p === "youtube") return { ok: true, uri: val.startsWith("@") ? `https://www.youtube.com/@${enc}` : `https://www.youtube.com/watch?v=${enc}`, error: "" };
+  if (p === "bilibili") {
+    if (/^BV[0-9A-Za-z]+$/i.test(clean)) return { ok: true, uri: `https://www.bilibili.com/video/${clean}`, error: "" };
+    if (/^\d+$/.test(clean)) return { ok: true, uri: `https://space.bilibili.com/${clean}`, error: "" };
+    return { ok: true, uri: `https://search.bilibili.com/all?keyword=${enc}`, error: "" };
+  }
+  if (p === "vimeo") return { ok: true, uri: `https://vimeo.com/${enc}`, error: "" };
+  if (p === "dailymotion") return { ok: true, uri: `https://www.dailymotion.com/video/${enc}`, error: "" };
+  if (p === "github") return { ok: true, uri: `https://github.com/${enc}`, error: "" };
+  if (p === "x") return { ok: true, uri: `https://x.com/${enc}`, error: "" };
+  if (p === "instagram") return { ok: true, uri: `https://www.instagram.com/${enc}`, error: "" };
+  if (p === "tiktok") return { ok: true, uri: `https://www.tiktok.com/@${enc}`, error: "" };
+  if (p === "telegram") return { ok: true, uri: `https://t.me/${enc}`, error: "" };
+  if (p === "linkedin") return { ok: true, uri: `https://www.linkedin.com/in/${enc}`, error: "" };
+  return { ok: true, uri: `https://${val}`, error: "" };
+}
+
+export function buildIceRecords({ name = "", medical = "", phone = "", note = "" } = {}) {
+  const n = String(name || "").trim();
+  const med = String(medical || "").trim();
+  const tel = String(phone || "").trim();
+  const extra = String(note || "").trim();
+  if (!n && !med && !tel && !extra) {
+    return { ok: false, records: [], summary: "", error: "请至少填写一项紧急信息或联系电话" };
+  }
+  const lines = ["ICE 紧急联系信息"];
+  if (n) lines.push(`姓名：${n}`);
+  if (med) lines.push(`医疗：${med}`);
+  if (tel) lines.push(`电话：${tel}`);
+  if (extra) lines.push(`备注：${extra}`);
+  const records = [{ type: "text", value1: lines.join("\n"), value2: "", value3: "", value4: "" }];
+  const cleanTel = tel.replace(/[^0-9+*#]/g, "");
+  if (cleanTel) {
+    records.push({ type: "tel", value1: cleanTel, value2: "", value3: "", value4: "" });
+  }
+  const summary = [n, med, tel].filter(Boolean).join(" · ") || extra;
+  return { ok: true, records, summary, error: "" };
+}
+
+export function buildFilamentTagPayload({
+  material = "PLA",
+  name = "",
+  brand = "",
+  color = "",
+  nozzleMin = "",
+  nozzleMax = "",
+  bedMin = "",
+  bedMax = "",
+  diameter = "",
+  density = "",
+  weight = "",
+} = {}) {
+  const mat = String(material || "PLA").trim().toUpperCase() || "PLA";
+  const matName = String(name || "").trim();
+  const brandName = String(brand || "").trim();
+  const cleanHex = String(color || "").trim().replace(/^#/, "").toUpperCase();
+  if (cleanHex && !/^[0-9A-F]{6}$/.test(cleanHex)) {
+    return { ok: false, json: "", summary: "", error: "颜色需为 6 位十六进制（如 FF8800）" };
+  }
+  const toNum = (v) => {
+    const s = String(v ?? "").trim();
+    if (!s) return null;
+    const num = Number(s);
+    return Number.isFinite(num) ? num : null;
+  };
+  const payload = { standard: "OpenPrintTag", material: mat };
+  if (matName) payload.name = matName;
+  if (brandName) payload.brand = brandName;
+  if (cleanHex) payload.color = `#${cleanHex}`;
+  const nMin = toNum(nozzleMin); if (nMin !== null) payload.nozzle_min_c = nMin;
+  const nMax = toNum(nozzleMax); if (nMax !== null) payload.nozzle_max_c = nMax;
+  const bMin = toNum(bedMin); if (bMin !== null) payload.bed_min_c = bMin;
+  const bMax = toNum(bedMax); if (bMax !== null) payload.bed_max_c = bMax;
+  const dia = toNum(diameter); if (dia !== null) payload.diameter_mm = dia;
+  const den = toNum(density); if (den !== null) payload.density_g_cm3 = den;
+  const wt = toNum(weight); if (wt !== null) payload.weight_g = wt;
+  const tempPart = nMin !== null || nMax !== null ? `${nMin ?? "?"}-${nMax ?? "?"}°C` : "";
+  const summary = [brandName, matName || mat, cleanHex ? `#${cleanHex}` : "", tempPart].filter(Boolean).join(" · ");
+  return { ok: true, mimeType: "application/vnd.openprinttag+json", json: JSON.stringify(payload), summary, error: "" };
+}
+
+export function parseCsvBatchLines(csvText, maxItems = SERIAL_MAX_ITEMS) {
+  const clean = String(csvText || "").replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"' && clean[i + 1] === '"') { cell += '"'; i += 1; }
+      else if (ch === '"') inQuotes = false;
+      else cell += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && clean[i + 1] === "\n") i += 1;
+      row.push(cell.trim());
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some(Boolean)) rows.push(row);
+
+  const HEADER_TOKENS = new Set(["value", "url", "uri", "text", "payload", "content", "内容", "链接", "条目"]);
+  const extracted = [];
+  rows.forEach((cols, idx) => {
+    const first = cols.find((c) => Boolean(c)) || "";
+    if (!first) return;
+    if (idx === 0 && HEADER_TOKENS.has(first.toLowerCase())) return;
+    extracted.push(first);
+  });
+  const cap = Math.max(1, Number(maxItems) || SERIAL_MAX_ITEMS);
+  return {
+    items: extracted.slice(0, cap),
+    totalFound: extracted.length,
+    truncated: extracted.length > cap,
+  };
+}
+
+export function serializeCsvBatchLines(items) {
+  const arr = Array.isArray(items) ? items : [];
+  const escapeCell = (raw) => {
+    const s = String(raw ?? "");
+    if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  return ["value", ...arr.map(escapeCell)].join("\r\n");
+}
+
 export function createProToolsController(ctx) {
   const {
     el,
@@ -480,6 +692,9 @@ export function createProToolsController(ctx) {
   let lastM1Uid = "";
   let lastM1Meta = null;
   let lastNtagPages = [];
+  let lastNtagDumpB64 = "";
+  let lastNtagUid = "";
+  let qlModeKey = "search";
   let multiRecords = [
     { type: "url", value1: "", value2: "", value3: "", value4: "" },
   ];
@@ -561,6 +776,7 @@ export function createProToolsController(ctx) {
       ["ntag-pwd-clear-btn", "ntag_clear_pwd", "解除保护", "取消等待"],
       ["ntag-dump-btn", "ntag_dump", "读取全部页", "停止读取"],
       ["ntag-write-page-btn", "ntag_write_page", "写入该页", "取消写入"],
+      ["ntag-write-bin-btn", "ntag_write_dump", "安全回写用户页", "取消回写"],
       ["m1-read-btn", "m1_read", "读取 M1 扇区", "取消读取"],
       ["m1-cuid-btn", "m1_write_cuid", "写入 CUID 0块", "取消写入"],
       ["m1-write-dump-btn", "m1_write_dump", "回写整卡", "取消写入"],
@@ -681,6 +897,28 @@ export function createProToolsController(ctx) {
     if (toolKey === "auto-task") {
       autoSteps = [{ type: "volume_media", value1: "50", value2: "" }];
       renderAutoSteps();
+      return;
+    }
+    if (toolKey === "pay-link") {
+      if (el("tpl-pay-handle")) el("tpl-pay-handle").value = "";
+      if (el("tpl-pay-amount")) el("tpl-pay-amount").value = "";
+      return;
+    }
+    if (toolKey === "quick-link") {
+      if (el("tpl-ql-query")) el("tpl-ql-query").value = "";
+      if (el("tpl-ql-handle")) el("tpl-ql-handle").value = "";
+      return;
+    }
+    if (toolKey === "ice-card") {
+      for (const id of ["tpl-ice-name", "tpl-ice-medical", "tpl-ice-phone", "tpl-ice-note"]) {
+        if (el(id)) el(id).value = "";
+      }
+      return;
+    }
+    if (toolKey === "print-tag") {
+      for (const id of ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max", "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight"]) {
+        if (el(id)) el(id).value = "";
+      }
       return;
     }
     if (toolKey === "uid-auto") {
@@ -1277,12 +1515,48 @@ export function createProToolsController(ctx) {
     armProTool("ntag_write_page", { page, hex, password }, "ntag-page-status", `已就绪：请贴近贴纸写入第 ${page} 页…`);
   });
 
+  el("ntag-export-bin")?.addEventListener("click", () => {
+    if (!lastNtagDumpB64) {
+      setStatus("ntag-page-status", "请先读取 NTAG 内存页或导入 .bin 文件", "error");
+      return;
+    }
+    const cleanUid = (lastNtagUid || "ntag").replace(/[^0-9A-Fa-f]/g, "");
+    bridge?.exportNtagBin?.(lastNtagDumpB64, `NTAG-${cleanUid || "dump"}.bin`);
+  });
+
+  el("ntag-import-bin")?.addEventListener("click", () => {
+    bridge?.importNtagBin?.();
+  });
+
+  el("ntag-write-bin-btn")?.addEventListener("click", () => {
+    if (!lastNtagDumpB64) {
+      setStatus("ntag-page-status", "请先读取源贴纸或导入 .bin 文件", "error");
+      return;
+    }
+    const password = (el("ntag-page-pwd")?.value || "").trim();
+    confirmTask(
+      "安全回写 NTAG 用户区？",
+      "仅覆盖目标贴纸第 4 页至用户区末页，自动跳过 UID、静态/动态锁定位与密码配置页，不会锁死贴纸。",
+      "确认进入回写",
+      () => {
+        armProTool("ntag_write_dump", { dumpBase64: lastNtagDumpB64, password }, "ntag-page-status", "已就绪：请将目标 NTAG 贴纸贴近手机背面安全回写用户页…");
+      },
+      false
+    );
+  });
+
   function renderNtagPages(res) {
     const wrap = el("ntag-pages-wrap");
     const list = el("ntag-pages-list");
     const meta = el("ntag-pages-meta");
     if (!wrap || !list) return;
     lastNtagPages = Array.isArray(res.pages) ? res.pages : [];
+    if (res.dumpBase64) {
+      lastNtagDumpB64 = res.dumpBase64;
+      lastNtagUid = res.uid || "";
+      if (el("ntag-export-bin")) el("ntag-export-bin").disabled = false;
+      if (el("ntag-write-bin-btn")) el("ntag-write-bin-btn").disabled = false;
+    }
     wrap.hidden = false;
     const cntTxt = res.counter >= 0 ? ` · 硬件计数 ${res.counter} 次` : "";
     const pwdTxt = res.passwordProtected ? " · 已设密码保护" : "";
@@ -1448,6 +1722,7 @@ export function createProToolsController(ctx) {
         ["sms", "发送短信"],
         ["mailto", "发送邮件"],
         ["geo", "地理坐标"],
+        ["mime", "自定义 MIME 数据"],
       ].map(([v, l]) => `<option value="${v}"${rec.type === v ? " selected" : ""}>${l}</option>`).join("");
       sel.addEventListener("change", () => {
         multiRecords[idx] = { type: sel.value, value1: "", value2: "", value3: "", value4: "" };
@@ -1475,6 +1750,7 @@ export function createProToolsController(ctx) {
         sms: "收件人号码",
         mailto: "收件人邮箱",
         geo: "纬度,经度（如 39.9042,116.4074）",
+        mime: "MIME 类型（如 text/plain 或 application/json）",
       }[rec.type] || "内容";
 
       const i1 = document.createElement("input");
@@ -1484,7 +1760,7 @@ export function createProToolsController(ctx) {
       i1.addEventListener("input", () => { multiRecords[idx].value1 = i1.value; });
       card.append(i1);
 
-      if (["wifi", "bluetooth", "sms", "mailto"].includes(rec.type)) {
+      if (["wifi", "bluetooth", "sms", "mailto", "mime"].includes(rec.type)) {
         const i2 = document.createElement("input");
         i2.type = "text";
         i2.placeholder = rec.type === "wifi"
@@ -1493,7 +1769,9 @@ export function createProToolsController(ctx) {
             ? "蓝牙设备名称（如 Marshall）"
             : rec.type === "sms"
               ? "短信正文"
-              : "邮件主题";
+              : rec.type === "mime"
+                ? "数据负载（纯文本或 JSON）"
+                : "邮件主题";
         i2.value = rec.value2 || "";
         i2.addEventListener("input", () => { multiRecords[idx].value2 = i2.value; });
         card.append(i2);
@@ -1970,7 +2248,7 @@ export function createProToolsController(ctx) {
       } else if (tool === "ntag_dump") {
         setStatus("ntag-page-status", msg, ok ? "ok" : "error");
         if (ok) renderNtagPages(res);
-      } else if (tool === "ntag_write_page") {
+      } else if (tool === "ntag_write_page" || tool === "ntag_write_dump") {
         setStatus("ntag-page-status", msg, ok ? "ok" : "error");
       } else if (tool === "m1_read") {
         setStatus("m1-status", msg, ok ? "ok" : "error");
@@ -2025,6 +2303,41 @@ export function createProToolsController(ctx) {
         setStatus("m1-status", res.message, "ok");
       }
       showToast(res.message || "操作完成", false);
+    },
+
+    onNtagBinFile(res) {
+      if (!res || res.cancel) return;
+      if (!res.ok) {
+        setStatus("ntag-page-status", res.message || ".bin 文件操作失败", "error");
+        return;
+      }
+      if (res.action === "import" && res.dumpBase64) {
+        lastNtagDumpB64 = res.dumpBase64;
+        if (el("ntag-export-bin")) el("ntag-export-bin").disabled = false;
+        if (el("ntag-write-bin-btn")) el("ntag-write-bin-btn").disabled = false;
+      }
+      setStatus("ntag-page-status", res.message || "操作完成", "ok");
+    },
+
+    onSerialCsvFile(res) {
+      if (!res || res.cancel) return;
+      if (!res.ok) {
+        setStatus("serial-status", res.message || "CSV 操作失败", "error");
+        return;
+      }
+      if (res.action === "import") {
+        const parsed = parseCsvBatchLines(res.csvText || "", SERIAL_MAX_ITEMS);
+        if (!parsed.items.length) {
+          setStatus("serial-status", "CSV 文件中未解析到有效条目", "error");
+          return;
+        }
+        if (el("serial-lines")) el("serial-lines").value = parsed.items.join("\n");
+        updateSerialListHint();
+        const extra = parsed.truncated ? `（原 ${parsed.totalFound} 条，已截取前 ${SERIAL_MAX_ITEMS} 条）` : "";
+        setStatus("serial-status", `已从 CSV 导入 ${parsed.items.length} 条清单${extra}`, "ok");
+        return;
+      }
+      setStatus("serial-status", res.message || "已导出 CSV 清单", "ok");
     },
 
     onApduPacket(pkt) {
@@ -2320,6 +2633,20 @@ export function createProToolsController(ctx) {
   }
 
   el("serial-lines")?.addEventListener("input", updateSerialListHint);
+
+  el("serial-import-csv")?.addEventListener("click", () => {
+    bridge?.importSerialCsv?.();
+  });
+
+  el("serial-export-csv")?.addEventListener("click", () => {
+    const spec = buildSerialQueue();
+    const items = spec.ok ? spec.queue : buildSerialQueueSpec({ mode: "list", linesText: el("serial-lines")?.value || "" }).queue;
+    if (!items.length) {
+      setStatus("serial-status", "当前清单为空，暂无可导出条目", "error");
+      return;
+    }
+    bridge?.exportSerialCsv?.(serializeCsvBatchLines(items), `nfcvault-batch-${items.length}.csv`);
+  });
 
   el("serial-mode-seg")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-serial-mode]");
@@ -2672,6 +2999,116 @@ export function createProToolsController(ctx) {
   renderAutoSteps();
 
 
+  el("tpl-ql-seg")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-ql-mode]");
+    if (!btn) return;
+    qlModeKey = btn.dataset.qlMode === "social" ? "social" : "search";
+    for (const b of el("tpl-ql-seg").querySelectorAll("button[data-ql-mode]")) {
+      const on = b.dataset.qlMode === qlModeKey;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+    if (el("tpl-ql-search-wrap")) el("tpl-ql-search-wrap").hidden = qlModeKey !== "search";
+    if (el("tpl-ql-social-wrap")) el("tpl-ql-social-wrap").hidden = qlModeKey !== "social";
+    onInlineFormMutated?.();
+    emitHaptic?.(false);
+  });
+
+  function buildPayLinkCard(overrideName = "") {
+    const provider = el("tpl-pay-provider")?.value || "paypal";
+    const handle = (el("tpl-pay-handle")?.value || "").trim();
+    const amount = (el("tpl-pay-amount")?.value || "").trim();
+    const built = buildPaymentLinkUri(provider, handle, amount);
+    if (!built.ok) {
+      const fs = el("form-status");
+      if (fs) { fs.textContent = built.error; fs.dataset.error = "true"; }
+      return null;
+    }
+    const b64 = bridge?.encodeNdef?.("url", built.uri, "") || "";
+    if (!b64) return null;
+    const providerLabel = el("tpl-pay-provider")?.selectedOptions?.[0]?.textContent?.split(" ")[0] || "收款";
+    const name = String(overrideName || el("card-name")?.value || "").trim() || `${providerLabel} 收款`;
+    return makeCardShell({ name, kind: "url", summary: built.uri, payloadText: built.uri, ndefBase64: b64, theme: "sand" });
+  }
+
+  function buildQuickLinkCard(overrideName = "") {
+    const provider = qlModeKey === "social" ? (el("tpl-ql-platform")?.value || "youtube") : (el("tpl-ql-engine")?.value || "google");
+    const val = qlModeKey === "social" ? (el("tpl-ql-handle")?.value || "") : (el("tpl-ql-query")?.value || "");
+    const built = buildQuickLinkUri(qlModeKey, provider, val);
+    if (!built.ok) {
+      const fs = el("form-status");
+      if (fs) { fs.textContent = built.error; fs.dataset.error = "true"; }
+      return null;
+    }
+    const b64 = bridge?.encodeNdef?.("url", built.uri, "") || "";
+    if (!b64) return null;
+    const defName = qlModeKey === "social" ? `${provider.toUpperCase()} 主页` : `搜索 · ${val.trim().slice(0, 14)}`;
+    const name = String(overrideName || el("card-name")?.value || "").trim() || defName;
+    return makeCardShell({ name, kind: "url", summary: built.uri, payloadText: built.uri, ndefBase64: b64, theme: "glacier" });
+  }
+
+  function buildIceCard(overrideName = "") {
+    const built = buildIceRecords({
+      name: el("tpl-ice-name")?.value || "",
+      medical: el("tpl-ice-medical")?.value || "",
+      phone: el("tpl-ice-phone")?.value || "",
+      note: el("tpl-ice-note")?.value || "",
+    });
+    if (!built.ok) {
+      const fs = el("form-status");
+      if (fs) { fs.textContent = built.error; fs.dataset.error = "true"; }
+      return null;
+    }
+    const b64 = bridge?.encodeMultiNdef?.(JSON.stringify(built.records), "") || "";
+    if (!b64) return null;
+    const iceName = (el("tpl-ice-name")?.value || "").trim();
+    const name = String(overrideName || el("card-name")?.value || "").trim() || (iceName ? `ICE · ${iceName}` : "紧急联系卡");
+    return makeCardShell({
+      name,
+      kind: "text",
+      summary: built.summary,
+      payloadText: built.records[0].value1,
+      ndefBase64: b64,
+      multiRecords: built.records,
+      theme: "clay",
+    });
+  }
+
+  function buildPrintTagCard(overrideName = "") {
+    const built = buildFilamentTagPayload({
+      material: el("tpl-3d-material")?.value || "PLA",
+      name: el("tpl-3d-name")?.value || "",
+      brand: el("tpl-3d-brand")?.value || "",
+      color: el("tpl-3d-color")?.value || "",
+      nozzleMin: el("tpl-3d-nozzle-min")?.value || "",
+      nozzleMax: el("tpl-3d-nozzle-max")?.value || "",
+      bedMin: el("tpl-3d-bed-min")?.value || "",
+      bedMax: el("tpl-3d-bed-max")?.value || "",
+      diameter: el("tpl-3d-dia")?.value || "",
+      density: el("tpl-3d-density")?.value || "",
+      weight: el("tpl-3d-weight")?.value || "",
+    });
+    if (!built.ok) {
+      const fs = el("form-status");
+      if (fs) { fs.textContent = built.error; fs.dataset.error = "true"; }
+      return null;
+    }
+    const records = [{ type: "mime", value1: built.mimeType, value2: built.json, value3: "", value4: "" }];
+    const b64 = bridge?.encodeMultiNdef?.(JSON.stringify(records), "") || "";
+    if (!b64) return null;
+    const defName = (el("tpl-3d-name")?.value || "").trim() || `${el("tpl-3d-material")?.value || "PLA"} 耗材`;
+    const name = String(overrideName || el("card-name")?.value || "").trim() || defName;
+    return makeCardShell({
+      name,
+      kind: "text",
+      summary: built.summary,
+      payloadText: built.json,
+      ndefBase64: b64,
+      multiRecords: records,
+      theme: "obsidian",
+    });
+  }
+
   function buildInlineSceneCard(sceneKey, overrideName = "") {
     if (sceneKey === "app-launch") return buildAppLaunchCard(overrideName);
     if (sceneKey === "car-nav") return buildCarNavCard(overrideName);
@@ -2679,6 +3116,10 @@ export function createProToolsController(ctx) {
     if (sceneKey === "move-car") return buildMoveCarCard(overrideName);
     if (sceneKey === "smart-home") return buildSmartHomeCard(overrideName);
     if (sceneKey === "auto-task") return buildAutoTaskCard(overrideName);
+    if (sceneKey === "pay-link") return buildPayLinkCard(overrideName);
+    if (sceneKey === "quick-link") return buildQuickLinkCard(overrideName);
+    if (sceneKey === "ice-card") return buildIceCard(overrideName);
+    if (sceneKey === "print-tag") return buildPrintTagCard(overrideName);
     return null;
   }
 
@@ -2689,6 +3130,10 @@ export function createProToolsController(ctx) {
     if (sceneKey === "move-car") return Boolean((el("tpl-move-phone")?.value || "").trim() || (el("tpl-move-body")?.value || "").trim());
     if (sceneKey === "smart-home") return Boolean((el("tpl-home-sc-name")?.value || "").trim() || (el("tpl-home-wh-url")?.value || "").trim());
     if (sceneKey === "auto-task") return collectValidAutoSteps().length > 0;
+    if (sceneKey === "pay-link") return Boolean((el("tpl-pay-handle")?.value || "").trim());
+    if (sceneKey === "quick-link") return Boolean((el("tpl-ql-query")?.value || "").trim() || (el("tpl-ql-handle")?.value || "").trim());
+    if (sceneKey === "ice-card") return ["tpl-ice-name", "tpl-ice-medical", "tpl-ice-phone", "tpl-ice-note"].some((id) => Boolean((el(id)?.value || "").trim()));
+    if (sceneKey === "print-tag") return ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min"].some((id) => Boolean((el(id)?.value || "").trim()));
     return false;
   }
 
@@ -2701,6 +3146,7 @@ export function createProToolsController(ctx) {
     getMoveMode: () => moveModeKey,
     getHomeMode: () => homeModeKey,
     getNavApp: () => navAppKey,
+    getQuickLinkMode: () => qlModeKey,
     hasAutoSteps: () => collectValidAutoSteps().length > 0,
     openToolSheet,
     handleBatchSerialTagWritten,

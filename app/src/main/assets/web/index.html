@@ -278,6 +278,26 @@
                     <strong>组合任务</strong>
                     <small>多步本机动作</small>
                   </button>
+                  <button type="button" class="scene-tile" data-inline-scene="pay-link">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M14.8 9.2c-.5-.8-1.5-1.2-2.8-1.2-1.6 0-2.7.8-2.7 2 0 2.6 5.5 1.3 5.5 4 0 1.3-1.2 2-2.8 2-1.4 0-2.4-.5-3-1.3M12 6.5v11"/></svg></span>
+                    <strong>付款链接</strong>
+                    <small>收款码 / 加密地址</small>
+                  </button>
+                  <button type="button" class="scene-tile" data-inline-scene="quick-link">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+                    <strong>搜索 / 社媒</strong>
+                    <small>搜索引擎 / 个人主页</small>
+                  </button>
+                  <button type="button" class="scene-tile" data-inline-scene="ice-card">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg></span>
+                    <strong>紧急信息</strong>
+                    <small>ICE 医疗 / 紧急拨号</small>
+                  </button>
+                  <button type="button" class="scene-tile" data-inline-scene="print-tag">
+                    <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8M9 11h6l-1.5 3h-3L9 11Z"/><path d="M5 18h14M7 21h10"/></svg></span>
+                    <strong>3D 打印耗材</strong>
+                    <small>OpenPrintTag 线材</small>
+                  </button>
                 </div>
               </div>
             </div>
@@ -415,6 +435,128 @@
                 <div class="lab-btn-row">
                   <button type="button" class="btn-ghost compact-action" id="auto-add-step">＋ 添加动作</button>
                   <button type="button" class="btn-ghost compact-action" id="auto-test-btn">试运行</button>
+                </div>
+              </div>
+
+              <!-- Inline Scene 9: Payment Link -->
+              <div id="group-scene-pay-link" class="inline-scene-pane" hidden>
+                <div class="lab-fields">
+                  <label class="field">
+                    <span>收款平台 / 协议</span>
+                    <select id="tpl-pay-provider">
+                      <option value="paypal">PayPal (paypal.me)</option>
+                      <option value="wise">Wise (wise.com/pay)</option>
+                      <option value="revolut">Revolut (revolut.me)</option>
+                      <option value="monzo">Monzo (monzo.me)</option>
+                      <option value="venmo">Venmo</option>
+                      <option value="cashapp">Cash App ($cashtag)</option>
+                      <option value="kofi">Ko-fi</option>
+                      <option value="bmc">Buy Me a Coffee</option>
+                      <option value="patreon">Patreon</option>
+                      <option value="github">GitHub Sponsors</option>
+                      <option value="bitcoin">Bitcoin (BTC)</option>
+                      <option value="ethereum">Ethereum (ETH)</option>
+                      <option value="lightning">Lightning (闪电网络)</option>
+                      <option value="custom">自定义收款链接</option>
+                    </select>
+                  </label>
+                  <label class="field"><span>收款账号 / 钱包地址 / 链接</span><input id="tpl-pay-handle" type="text" placeholder="如：yourname 或 bc1q..." spellcheck="false" autocomplete="off" autocapitalize="none"></label>
+                  <label class="field"><span>预设金额（可选）</span><input id="tpl-pay-amount" type="text" inputmode="decimal" placeholder="留空由付款方输入" spellcheck="false" autocomplete="off"></label>
+                </div>
+              </div>
+
+              <!-- Inline Scene 10: Quick Search & Social/Video -->
+              <div id="group-scene-quick-link" class="inline-scene-pane" hidden>
+                <div class="seg-control seg-2" id="tpl-ql-seg" role="tablist">
+                  <button type="button" class="seg-choice is-active" data-ql-mode="search" aria-pressed="true">快捷搜索</button>
+                  <button type="button" class="seg-choice" data-ql-mode="social" aria-pressed="false">社媒 / 视频</button>
+                </div>
+                <div id="tpl-ql-search-wrap" class="lab-fields">
+                  <label class="field">
+                    <span>搜索引擎</span>
+                    <select id="tpl-ql-engine">
+                      <option value="google">Google</option>
+                      <option value="bing">Bing</option>
+                      <option value="baidu">百度</option>
+                      <option value="duckduckgo">DuckDuckGo</option>
+                      <option value="wikipedia">Wikipedia</option>
+                      <option value="github">GitHub</option>
+                      <option value="youtube">YouTube</option>
+                      <option value="x">X (Twitter)</option>
+                      <option value="reddit">Reddit</option>
+                      <option value="amazon">Amazon</option>
+                      <option value="wolfram">WolframAlpha</option>
+                    </select>
+                  </label>
+                  <label class="field"><span>搜索关键词</span><input id="tpl-ql-query" type="text" placeholder="如：NFCVault 或产品型号" autocomplete="off"></label>
+                </div>
+                <div id="tpl-ql-social-wrap" class="lab-fields" hidden>
+                  <label class="field">
+                    <span>平台</span>
+                    <select id="tpl-ql-platform">
+                      <option value="youtube">YouTube (频道或视频链接)</option>
+                      <option value="bilibili">哔哩哔哩 (空间 UID / BV 号)</option>
+                      <option value="vimeo">Vimeo</option>
+                      <option value="dailymotion">Dailymotion</option>
+                      <option value="github">GitHub 主页</option>
+                      <option value="x">X (Twitter)</option>
+                      <option value="instagram">Instagram</option>
+                      <option value="tiktok">TikTok</option>
+                      <option value="telegram">Telegram</option>
+                      <option value="linkedin">LinkedIn</option>
+                    </select>
+                  </label>
+                  <label class="field"><span>用户名 / 频道 / 视频 ID</span><input id="tpl-ql-handle" type="text" placeholder="如：@username 或 BV1xx..." spellcheck="false" autocomplete="off" autocapitalize="none"></label>
+                </div>
+              </div>
+
+              <!-- Inline Scene 11: Emergency Info (ICE) -->
+              <div id="group-scene-ice-card" class="inline-scene-pane" hidden>
+                <div class="lab-fields">
+                  <label class="field"><span>姓名 / 称呼</span><input id="tpl-ice-name" type="text" placeholder="如：张明" autocomplete="off"></label>
+                  <label class="field"><span>血型 / 过敏史 / 医疗备注</span><input id="tpl-ice-medical" type="text" placeholder="如：O型 · 青霉素过敏" autocomplete="off"></label>
+                  <label class="field"><span>紧急联系电话（同时写入一键拨号）</span><input id="tpl-ice-phone" type="tel" placeholder="如：13800138000" autocomplete="off"></label>
+                  <label class="field"><span>其他说明（可选）</span><input id="tpl-ice-note" type="text" placeholder="如：紧急联系人（家属）" autocomplete="off"></label>
+                </div>
+              </div>
+
+              <!-- Inline Scene 12: 3D Printing Filament Tag (OpenPrintTag) -->
+              <div id="group-scene-print-tag" class="inline-scene-pane" hidden>
+                <div class="lab-fields">
+                  <div class="tpl-grid-2">
+                    <label class="field">
+                      <span>材料类型</span>
+                      <select id="tpl-3d-material">
+                        <option value="PLA">PLA</option>
+                        <option value="PETG">PETG</option>
+                        <option value="ABS">ABS</option>
+                        <option value="ASA">ASA</option>
+                        <option value="TPU">TPU</option>
+                        <option value="PA">PA (尼龙)</option>
+                        <option value="PC">PC</option>
+                        <option value="PVA">PVA</option>
+                        <option value="HIPS">HIPS</option>
+                      </select>
+                    </label>
+                    <label class="field"><span>颜色 (Hex)</span><input id="tpl-3d-color" type="text" maxlength="7" placeholder="#FF8800" spellcheck="false" autocomplete="off"></label>
+                  </div>
+                  <div class="tpl-grid-2">
+                    <label class="field"><span>材料名称</span><input id="tpl-3d-name" type="text" placeholder="如：PLA Matte Black" autocomplete="off"></label>
+                    <label class="field"><span>品牌</span><input id="tpl-3d-brand" type="text" placeholder="如：Bambu / eSUN" autocomplete="off"></label>
+                  </div>
+                  <div class="tpl-grid-2">
+                    <label class="field"><span>喷嘴最低 (°C)</span><input id="tpl-3d-nozzle-min" type="number" min="100" max="450" placeholder="190"></label>
+                    <label class="field"><span>喷嘴最高 (°C)</span><input id="tpl-3d-nozzle-max" type="number" min="100" max="450" placeholder="230"></label>
+                  </div>
+                  <div class="tpl-grid-2">
+                    <label class="field"><span>热床最低 (°C)</span><input id="tpl-3d-bed-min" type="number" min="0" max="160" placeholder="55"></label>
+                    <label class="field"><span>热床最高 (°C)</span><input id="tpl-3d-bed-max" type="number" min="0" max="160" placeholder="65"></label>
+                  </div>
+                  <div class="serial-num-row">
+                    <label class="field"><span>线径 (mm)</span><input id="tpl-3d-dia" type="text" inputmode="decimal" placeholder="1.75"></label>
+                    <label class="field"><span>密度 (g/cm³)</span><input id="tpl-3d-density" type="text" inputmode="decimal" placeholder="1.24"></label>
+                    <label class="field"><span>重量 (g)</span><input id="tpl-3d-weight" type="number" min="1" max="10000" placeholder="1000"></label>
+                  </div>
                 </div>
               </div>
 
@@ -1078,6 +1220,11 @@
           <span class="row-copy"><strong>NTAG 密码保护</strong><small>32-bit 可逆写保护与读写锁</small></span>
           <span class="row-chev" aria-hidden="true">›</span>
         </button>
+        <button type="button" class="nfc-tool-row" data-open-tool="erase-tag">
+          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14"/></svg>
+          <span class="row-copy"><strong>擦除与格式化标签</strong><small>清空可写 NDEF 内容或格式化空白贴纸</small></span>
+          <span class="row-chev" aria-hidden="true">›</span>
+        </button>
         <button type="button" class="nfc-tool-row is-danger" data-open-tool="lock">
           <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>
           <span class="row-copy"><strong>永久只读锁定</strong><small>物理不可逆防改写</small></span>
@@ -1361,6 +1508,18 @@
       </div>
 
       <!-- Workshop Tool: Permanent Read-Only Lock -->
+      <!-- Workshop Tool: Erase / Format NDEF Tag -->
+      <div class="tool-pane" data-tool-pane="erase-tag" hidden>
+        <div class="lab-card-plain">
+          <p class="micro-note">清空会向可写 NDEF 贴纸写入空白记录并回读验证；格式化仅用于未初始化的空白贴纸，均不影响已物理锁死的标签。</p>
+          <div class="lab-btn-row">
+            <button type="button" class="btn-soft" id="lab-wipe-btn">清空 NDEF 内容</button>
+            <button type="button" class="btn-soft" id="lab-format-btn">格式化空白贴纸</button>
+          </div>
+          <p class="micro-note lab-status" id="lab-erase-status" hidden></p>
+        </div>
+      </div>
+
       <div class="tool-pane" data-tool-pane="lock" hidden>
         <div class="lab-card-plain">
           <p class="micro-note danger-text">警告：永久只读锁定物理不可逆！锁死后该贴纸永久无法再修改或清空。若只想防误改，请改用「NTAG 密码保护」。</p>
@@ -1529,6 +1688,10 @@
           <div id="serial-list-wrap" class="lab-fields" hidden>
             <label class="field"><span>写入清单（每行一条，单批最多 200 条）</span><textarea id="serial-lines" rows="4" placeholder="https://example.com/item-1&#10;https://example.com/item-2&#10;https://example.com/item-3" spellcheck="false"></textarea></label>
             <p class="micro-note" id="serial-list-hint">有效条目：0 / 200</p>
+            <div class="lab-btn-row">
+              <button type="button" class="btn-ghost compact-action" id="serial-import-csv">导入 CSV 清单</button>
+              <button type="button" class="btn-ghost compact-action" id="serial-export-csv">导出当前 CSV</button>
+            </div>
           </div>
           <div class="lab-btn-row">
             <button type="button" class="btn-primary" id="serial-start-btn">开始连续写入</button>
@@ -1707,6 +1870,11 @@
                 <input id="ntag-write-page-num" type="number" min="4" max="225" placeholder="页号(≥4)" class="narrow-input">
                 <input id="ntag-write-page-hex" type="text" maxlength="11" placeholder="4 字节 Hex（如 00 00 00 00）" spellcheck="false">
                 <button type="button" class="btn-soft compact-action" id="ntag-write-page-btn">写入该页</button>
+              </div>
+              <div class="lab-btn-row-3">
+                <button type="button" class="btn-ghost compact-action" id="ntag-export-bin" disabled>导出 .bin</button>
+                <button type="button" class="btn-ghost compact-action" id="ntag-import-bin">导入 .bin</button>
+                <button type="button" class="btn-soft compact-action" id="ntag-write-bin-btn" disabled>安全回写用户页</button>
               </div>
             </div>
             <p class="micro-note lab-status" id="ntag-page-status" hidden></p>

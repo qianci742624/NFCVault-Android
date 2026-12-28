@@ -223,13 +223,17 @@ export function createLabController(ctx) {
   function syncLabButtons() {
     const lkBtn = el("lab-lock-btn");
     if (lkBtn) lkBtn.textContent = labMode === "lock" ? "取消锁定" : "锁定贴纸";
+    const wpBtn = el("lab-wipe-btn");
+    if (wpBtn) wpBtn.textContent = labMode === "wipe" ? "取消清空" : "清空 NDEF 内容";
+    const fmtBtn = el("lab-format-btn");
+    if (fmtBtn) fmtBtn.textContent = labMode === "format" ? "取消格式化" : "格式化空白贴纸";
   }
 
   function stopLabTools(silent = false) {
     const prev = labMode;
     labMode = null;
     labWriteSessionId = "";
-    if (prev === "lock") {
+    if (prev === "lock" || prev === "wipe" || prev === "format") {
       try { bridge?.stopWriteMode?.(); } catch (err) { logError("lab.stopWrite", err); }
     }
     if (labHceActive) {
@@ -248,14 +252,15 @@ export function createLabController(ctx) {
 
   function handleLabTagWritten(res) {
     const resSid = String(res?.sessionId || "");
-    const isLabSid = resSid.startsWith("lab_lock_");
-    if (labMode !== "lock") {
+    const isLabSid = resSid.startsWith("lab_lock_") || resSid.startsWith("lab_wipe_") || resSid.startsWith("lab_format_");
+    const activeMode = labMode;
+    if (activeMode !== "lock" && activeMode !== "wipe" && activeMode !== "format") {
       return isLabSid;
     }
     if (!labWriteSessionId || !resSid || resSid !== labWriteSessionId) {
       return isLabSid;
     }
-    if (res?.label && res.label !== "lock") {
+    if (res?.label && res.label !== activeMode) {
       return isLabSid;
     }
     const opId = res?.opId;
@@ -274,7 +279,8 @@ export function createLabController(ctx) {
     labMode = null;
     labWriteSessionId = "";
     syncLabButtons();
-    setLabStatus("lab-lock-status", msg, ok ? "ok" : "error");
+    const statusId = activeMode === "lock" ? "lab-lock-status" : "lab-erase-status";
+    setLabStatus(statusId, msg, ok ? "ok" : "error");
     return true;
   }
 
@@ -395,6 +401,67 @@ export function createLabController(ctx) {
         setLabStatus("lab-lock-status", "已就绪：请将要永久锁死的贴纸贴近手机背面…", "error");
       },
       true
+    );
+  });
+
+  function armLabWriteOp(opMode, title, desc, confirmLabel, readyText) {
+    if (labMode === opMode) {
+      stopLabTools(true);
+      setLabStatus("lab-erase-status", "");
+      return;
+    }
+    if (!hwState.nfcEnabled) {
+      setLabStatus("lab-erase-status", "请先开启系统 NFC", "error");
+      return;
+    }
+    if (typeof bridge?.startWriteModeWithGuard !== "function") {
+      setLabStatus("lab-erase-status", "当前环境不支持安全会话写入", "error");
+      return;
+    }
+    confirmTask(
+      title,
+      desc,
+      confirmLabel,
+      () => {
+        stopProTools?.(true);
+        stopLabTools(true);
+        const emptyB64 = bridge?.encodeNdef?.("empty", "", "") || "";
+        if (!emptyB64) {
+          setLabStatus("lab-erase-status", "初始化空 NDEF 指令失败", "error");
+          return;
+        }
+        const sid = `lab_${opMode}_${++labWriteSeq}_${Date.now().toString(36)}`;
+        const ok = bridge.startWriteModeWithGuard(emptyB64, opMode, sid, "");
+        if (!ok) {
+          setLabStatus("lab-erase-status", "无法启动写入模式，请检查系统 NFC", "error");
+          return;
+        }
+        labMode = opMode;
+        labWriteSessionId = sid;
+        syncLabButtons();
+        setLabStatus("lab-erase-status", readyText);
+      },
+      true
+    );
+  }
+
+  el("lab-wipe-btn")?.addEventListener("click", () => {
+    armLabWriteOp(
+      "wipe",
+      "确认清空贴纸 NDEF？",
+      "将向可写贴纸写入空白 NDEF 记录并覆盖原有内容（仅作用于可写贴纸，不改变物理锁定位）。",
+      "确认进入清空",
+      "已就绪：请将要清空的可写 NFC 贴纸贴近手机背面…"
+    );
+  });
+
+  el("lab-format-btn")?.addEventListener("click", () => {
+    armLabWriteOp(
+      "format",
+      "确认格式化空白贴纸？",
+      "仅对尚未初始化 NDEF 的空白贴纸生效；若贴纸已支持 NDEF 将自动拦截不改原内容。",
+      "确认进入格式化",
+      "已就绪：请将未格式化的空白 NFC 贴纸贴近手机背面…"
     );
   });
 
@@ -572,7 +639,7 @@ export function createLabController(ctx) {
   return {
     stopLabTools,
     isScanActive: () => false,
-    isWriteActive: () => labMode === "lock",
+    isWriteActive: () => labMode === "lock" || labMode === "wipe" || labMode === "format",
     handleLabTagScanned,
     handleLabTagWritten,
     syncLabButtons,
