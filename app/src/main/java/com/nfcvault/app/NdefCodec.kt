@@ -399,6 +399,7 @@ object NdefCodec {
         var canMakeReadOnly = false
         var ndefType = ""
         var recordCount = 0
+        var ndefReadStatus = "not_ndef"
 
         try {
             val ndef = Ndef.get(tag)
@@ -408,11 +409,13 @@ object NdefCodec {
                 canMakeReadOnly = try { ndef.canMakeReadOnly() } catch (_: Exception) { false }
                 ndefType = ndef.type ?: ""
                 var msg = ndef.cachedNdefMessage
+                var ioFailed = false
                 if (msg == null) {
                     try {
                         ndef.connect()
                         msg = ndef.ndefMessage
                     } catch (_: Exception) {
+                        ioFailed = true
                     } finally {
                         try { ndef.close() } catch (_: Exception) {}
                     }
@@ -426,10 +429,16 @@ object NdefCodec {
                         ndefKind = parsed.first
                         summary = parsed.second
                         payloadText = parsed.third
+                        ndefReadStatus = "has_ndef"
+                    } else {
+                        ndefReadStatus = "empty_ndef"
                     }
+                } else {
+                    ndefReadStatus = if (ioFailed) "read_error" else "empty_ndef"
                 }
             }
         } catch (_: Exception) {
+            ndefReadStatus = "read_error"
         }
 
         val chipModel = detectChipModel(tag, sakHex, maxSize, techs)
@@ -493,6 +502,7 @@ object NdefCodec {
             }
             put("techs", techs.joinToString(" · "))
             put("hasNdef", hasNdef)
+            put("ndefReadStatus", ndefReadStatus)
             put("ndefSize", rawNdefBytes?.size ?: 0)
             put("maxSize", maxSize)
             put("writable", writable)

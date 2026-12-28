@@ -426,6 +426,7 @@ function stopWriteAndScanBeforeTools() {
     updateWriteUi();
   }
   if (hwState.scanMode) {
+    activeReadScanSessionId = "";
     try { bridge?.setScanMode?.(false); } catch (err) { logError("app.stopScan", err); }
     hwState.scanMode = false;
     updateScanUi();
@@ -550,6 +551,8 @@ let userSettings = {
 };
 let inlineCardId = "";
 let rootProbedOnce = false;
+let rootAvailable = false;
+let transitFormFilled = false;
 let rootProbing = false;
 function triggerRootProbe(silent = false) {
   if (rootProbing || !bridge?.probeRootAsync) return;
@@ -753,7 +756,11 @@ function emitHaptic(heavy = false) {
 }
 
 function syncWalletBadges() {
-  syncWalletEmulationBadges(cards, { inlineCardId, focusCardId });
+  syncWalletEmulationBadges(cards, {
+    inlineCardId,
+    focusCardId,
+    transitioningCardId: transition?.targetCardId || "",
+  });
 }
 
 const densityButtons = [...document.querySelectorAll(".density-btn")];
@@ -1546,16 +1553,38 @@ function paintAdapter() {
 }
 
 // A completed command and an enabled adapter are separate signals.
+let focusRootDebounceTimer = 0;
+
+function cancelFocusRootAutoStart() {
+  if (focusRootDebounceTimer) {
+    clearTimeout(focusRootDebounceTimer);
+    focusRootDebounceTimer = 0;
+  }
+}
+
 function settleTransition(timeout = false) {
   if (!transition) return;
-  const result = transition.result;
+  const op = transition;
+  const result = op.result;
   if (!timeout && (!result || !hwState.nfcEnabled)) return;
-  clearTimeout(transition.timer);
+  clearTimeout(op.timer);
   transition = null;
-  paintAdapter();
   const rawMsg = timeout ? "NFC 状态确认超时，请检查系统开关" :
     result.message || (result.ok ? "操作完成" : "操作失败");
   const isErr = timeout || !result.ok;
+  if (!isErr) {
+    if (op.isRestore) {
+      hwState.activeRootCardId = "";
+    } else if (op.targetCardId) {
+      hwState.activeRootCardId = op.targetCardId;
+      rootAvailable = true;
+    }
+  } else if (op.targetCardId && inlineCardId === op.targetCardId) {
+    inlineCardId = "";
+  }
+  paintAdapter();
+  syncWalletBadges();
+  if (focusCardId) renderFocusStage();
   setRootStatus(rawMsg, isErr);
   if (isErr) {
     const logEl = el("root-log");
@@ -1564,20 +1593,31 @@ function settleTransition(timeout = false) {
     if (logEl && detail) logEl.textContent = `[${stamp}] ${detail}`;
     const shortLine = rawMsg.split(/\r?\n/)[0].trim();
     const toastMsg = shortLine.length > 26
-      ? "Root 操作失败，详细日志见高级设置"
-      : `${shortLine}（日志见高级设置）`;
+      ? "Root 操作失败，详细日志见 NFC 工具"
+      : `${shortLine}（日志见 NFC 工具）`;
     showToast(toastMsg, true);
   } else {
     showToast(rawMsg, false);
   }
 }
+
 function changeUid(card = null) {
-  if (transition) return;
-  if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
-  const op = {label:card ? "正在切换卡片…" : "正在还原 NFC…"};
+  if (transition) return false;
+  if (!hwState.nfcEnabled) { showToast("请先开启系统 NFC", true); return false; }
+  if (card && hwState.activeHceId) {
+    try { bridge?.stopHceEmulation?.(); } catch (err) { logError("app.stopHceBeforeRoot", err); }
+    hwState.activeHceId = "";
+  }
+  const op = {
+    label: card ? "正在开启 Root 模拟…" : "正在还原 NFC…",
+    targetCardId: card ? card.id : "",
+    isRestore: !card,
+  };
   transition = op;
   op.timer = setTimeout(() => { if (transition === op) settleTransition(true); }, 20000);
   paintAdapter();
+  syncWalletBadges();
+  if (focusCardId) renderFocusStage();
   try {
     if (card) {
       if (typeof bridge.applyRootUidFullAsync === "function") {
@@ -1585,25 +1625,27 @@ function changeUid(card = null) {
       } else {
         bridge.applyRootUidAsync(card.id, card.uid, card.sak || "");
       }
+    } else {
+      bridge.restoreRootUidAsync();
     }
-    else bridge.restoreRootUidAsync();
+    return true;
   } catch {
-    op.result = {ok:false, message:"无法启动操作"};
+    op.result = { ok: false, message: "无法启动操作" };
     settleTransition();
+    return false;
   }
 }
 
 function stopEmulationOnly(withHaptic = false) {
+  cancelFocusRootAutoStart();
   hwState.lastApduStatus = "";
   const prevRootCard = hwState.activeRootCardId;
   hwState.activeHceId = "";
+  hwState.activeRootCardId = "";
   inlineCardId = "";
-  bridge?.stopHceEmulation();
+  try { bridge?.stopHceEmulation?.(); } catch (err) { logError("app.stopHce", err); }
   if (prevRootCard) {
-    const c = cards.find((item) => item.id === prevRootCard);
-    if (!c || !c.ndefBase64) {
-      changeUid();
-    }
+    changeUid(null);
   }
   if (withHaptic) emitHaptic(false);
   syncWalletBadges();
@@ -1611,6 +1653,10 @@ function stopEmulationOnly(withHaptic = false) {
 
 function toggleInlineEmulation(card) {
   if (!card) return;
+  if (transition) {
+    showToast(transition.label || "正在切换 NFC，请稍候…", false);
+    return;
+  }
   const isActive = card.id === hwState.activeHceId || card.id === hwState.activeRootCardId;
   if (isActive) {
     stopEmulationOnly(true);
@@ -1618,11 +1664,30 @@ function toggleInlineEmulation(card) {
   }
   hwState.lastApduStatus = "";
   if (card.ndefBase64) {
+    const hadRoot = Boolean(hwState.activeRootCardId);
+    hwState.activeRootCardId = "";
     inlineCardId = card.id;
     hwState.activeHceId = card.id;
     emitHaptic(false);
     bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64);
+    if (hadRoot) {
+      changeUid(null);
+    }
     syncWalletBadges();
+  } else if (card.uid) {
+    if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+    if (rootProbedOnce && !rootAvailable) return showToast("未检测到 Root 权限，无法开启卡号模拟", true);
+    if (hwState.activeHceId) {
+      try { bridge?.stopHceEmulation?.(); } catch (err) { logError("app", err); }
+      hwState.activeHceId = "";
+    }
+    inlineCardId = card.id;
+    emitHaptic(false);
+    const started = changeUid(card);
+    if (!started) {
+      inlineCardId = "";
+      syncWalletBadges();
+    }
   } else {
     openEditSheet(card.id);
   }
@@ -1661,14 +1726,17 @@ function startEmulatingCard(card) {
     return;
   }
 
+  cancelFocusRootAutoStart();
   // Switching from Card A (inline) -> Card B (fullscreen) clears Card A's inline ownership
   if (inlineCardId && inlineCardId !== card.id) {
     inlineCardId = "";
   }
   const token = ++focusSessionToken;
+  const prevRootId = hwState.activeRootCardId;
   focusCardId = card.id;
   if (card.ndefBase64) {
     hwState.activeHceId = card.id;
+    if (prevRootId && prevRootId !== card.id) hwState.activeRootCardId = "";
   } else if (hwState.activeHceId && hwState.activeHceId !== card.id) {
     try { bridge?.stopHceEmulation?.(); } catch (err) { logError("app", err); }
     hwState.activeHceId = "";
@@ -1687,6 +1755,13 @@ function startEmulatingCard(card) {
     emitHaptic(false);
     if (card.ndefBase64) {
       try { bridge?.activateHceCard(card.id, card.name || "NFC 贴纸", card.ndefBase64); } catch (err) { logError("app", err); }
+      if (prevRootId && prevRootId !== card.id) {
+        changeUid(null);
+      }
+    } else if (card.uid && hwState.activeRootCardId !== card.id) {
+      if (hwState.nfcEnabled && (!rootProbedOnce || rootAvailable)) {
+        changeUid(card);
+      }
     }
     try { bridge?.setKeepScreenOn?.(Boolean(userSettings.keepAwake)); } catch (err) { logError("app", err); }
     syncBackInterceptor();
@@ -1697,11 +1772,16 @@ function startEmulatingCard(card) {
 function stopAllEmulationAndCloseFocus(releaseRect = null) {
   if (transition) return showToast(transition.label);
   if (!focusCardId) return;
+  cancelFocusRootAutoStart();
   cancelFocusAnimations();
   const token = ++focusSessionToken;
   const closingId = focusCardId;
   const keepInline = Boolean(closingId && closingId === inlineCardId);
-  const active = closingId && [hwState.activeRootCardId, hwState.activeHceId].includes(closingId);
+  const active = Boolean(
+    (closingId && [hwState.activeRootCardId, hwState.activeHceId].includes(closingId)) ||
+    hwState.activeRootCardId ||
+    hwState.activeHceId
+  );
   focusCardId = null;
   el("focus-tap-badge").classList.remove("is-visible");
   el("focus-beacon").classList.remove("is-tapped");
@@ -1794,7 +1874,9 @@ function renderFocusStage() {
   // Never light up top-right green halo inside fullscreen card (top beacon already owns active feedback)
   el("focus-card-wave")?.classList.remove("is-active");
   const preview = !isHce && !isRoot && !!card.uid && !card.ndefBase64;
-  el("start-uid").hidden = !preview || !!transition;
+  const autoPending = Boolean(focusRootDebounceTimer);
+  const noRoot = rootProbedOnce && !rootAvailable;
+  el("start-uid").hidden = !preview || !!transition || autoPending || noRoot;
   el("start-uid").disabled = !hwState.nfcEnabled;
   el("stop-focus").hidden = !transition;
   el("stop-focus").disabled = true;
@@ -1803,8 +1885,12 @@ function renderFocusStage() {
     el("focus-status").textContent = transition.label;
   } else if (!hwState.nfcEnabled) {
     el("focus-status").textContent = "系统 NFC 未开启";
+  } else if (autoPending) {
+    el("focus-status").textContent = "即将自动开启 Root 模拟…";
+  } else if (preview && noRoot) {
+    el("focus-status").textContent = "需要 Root 权限才能模拟物理卡号";
   } else if (preview) {
-    el("focus-status").textContent = "开始模拟以接管 NFC";
+    el("focus-status").textContent = "轻点下方按钮重试 Root 模拟";
   } else {
     el("focus-status").textContent = "";
   }
@@ -1850,12 +1936,29 @@ function switchFocusCard(delta) {
   if (focusOpenRenderTimer) { clearTimeout(focusOpenRenderTimer); focusOpenRenderTimer = null; }
   const token = ++focusSwitchToken;
 
+  cancelFocusRootAutoStart();
   // Update target card immediately so rapid successive swipes step cleanly through cards
   focusCardId = nextCard.id;
   hwState.lastApduStatus = "";
   if (nextCard.ndefBase64) {
     hwState.activeHceId = nextCard.id;
     try { bridge?.activateHceCard(nextCard.id, nextCard.name || "NFC 贴纸", nextCard.ndefBase64); } catch (err) { logError("app", err); }
+    if (hwState.activeRootCardId && hwState.activeRootCardId !== nextCard.id) {
+      focusRootDebounceTimer = setTimeout(() => {
+        focusRootDebounceTimer = 0;
+        if (focusCardId === nextCard.id && !transition && hwState.activeRootCardId) {
+          hwState.activeRootCardId = "";
+          changeUid(null);
+        }
+      }, 500);
+    }
+  } else if (nextCard.uid && hwState.activeRootCardId !== nextCard.id && hwState.nfcEnabled && (!rootProbedOnce || rootAvailable)) {
+    focusRootDebounceTimer = setTimeout(() => {
+      focusRootDebounceTimer = 0;
+      if (focusCardId === nextCard.id && !transition && hwState.activeRootCardId !== nextCard.id) {
+        changeUid(nextCard);
+      }
+    }, 500);
   }
 
   const outAnim = fc.animate(
@@ -2050,7 +2153,7 @@ function renderWallet() {
     right.className = "wallet-card-right";
 
 
-    if (card.ndefBase64) {
+    if (card.ndefBase64 || card.uid) {
       const quickBtn = document.createElement("button");
       quickBtn.type = "button";
       quickBtn.className = "quick-emulate-btn" + (isHce || isRoot ? " is-active" : "");
@@ -2284,8 +2387,9 @@ function updateWriteUi() {
   const title = el("write-radar-title"), note = el("write-radar-sub");
   const radar = el("write-radar");
   const cancelSyncBtn = el("write-cancel-sync");
+  const settling = writeSessionCtrl.isSettling();
   const available = Boolean(resolved) || cards.some((c) => Boolean(c.ndefBase64)) || (!scannedWriteDismissed && Boolean(scannedData?.hasNdef));
-  const canToggle = armed || (Boolean(resolved) && hwState.nfcEnabled);
+  const canToggle = armed || (!settling && Boolean(resolved) && hwState.nfcEnabled);
 
   if (radar) {
     radar.classList.toggle("is-scanning", armed);
@@ -2323,7 +2427,9 @@ function updateWriteUi() {
   } else {
     const selectedIsTemp = selectedWriteSourceId === "__draft__" || selectedWriteSourceId === "__scanned__";
     title.textContent = resolved ? `等待写入 · ${resolved.label}` : available ? "等待选择写入卡片" : "暂无可写入内容";
-    note.textContent = syncUid
+    note.textContent = settling
+      ? "正在核对上次写入结果，请稍候…"
+      : syncUid
       ? `待单次同步至标签 ${syncUid}（轻点此处重试）`
       : resolved
         ? (selectedIsTemp ? "临时卡片（未保存至卡包）· 轻点此处开始写入" : "轻点此处开始写入，将标签靠近设备背面")
@@ -2338,6 +2444,10 @@ function beginWrite(type, bytes, options = {}) {
   if (hwState.writeMode || writeSessionCtrl.isLocked()) {
     const cur = writeSessionCtrl.getActive();
     showToast(cur?.label ? `正在写入「${cur.label}」，请先停止后再切换` : "正在写入中，请先停止当前写入", true);
+    return false;
+  }
+  if (writeSessionCtrl.isSettling()) {
+    showToast("正在核对上次写入结果，请稍候…", false);
     return false;
   }
   const resolved = (type === "batch" || type === "write") ? resolveWritePayload(options.sourceId || selectedWriteSourceId) : null;
@@ -2611,6 +2721,10 @@ function toggleWriteMode() {
     emitHaptic(false);
     return;
   }
+  if (writeSessionCtrl.isSettling()) {
+    showToast("正在核对上次写入结果，请稍候…", false);
+    return;
+  }
   if (pendingStickerSync && pendingStickerSync.cardId === selectedWriteSourceId) {
     const data = resolveWritePayload(pendingStickerSync.cardId);
     if (!data?.ndefBase64) {
@@ -2646,6 +2760,7 @@ el("write-radar")?.addEventListener("click", (e) => {
   toggleWriteMode();
 });
 el("write-radar")?.addEventListener("keydown", (e) => {
+  if (e.target !== e.currentTarget || e.repeat) return;
   if (e.key === "Enter" || e.key === " ") {
     e.preventDefault();
     if (el("write-radar")?.getAttribute("aria-disabled") !== "true") toggleWriteMode();
@@ -2954,9 +3069,15 @@ function setScanPreviewCompact(compact) {
   if (bar) bar.hidden = !scanPreviewCompact;
   if (body) body.hidden = scanPreviewCompact;
   if (scanPreviewCompact && scannedData && el("scan-compact-text")) {
-    const chip = scannedData.health?.chipFamily || scannedData.chipModel || "NFC 标签";
-    const uid = scannedData.uid ? ` · ${scannedData.uid}` : "";
-    el("scan-compact-text").textContent = `已读：${chip}${uid}`;
+    if (scannedData.transitInfo?.ok) {
+      const tName = proToolsCtrl?.buildTransitCardName?.(scannedData.transitInfo) || scannedData.transitInfo.cardName || "智能卡";
+      const tUid = scannedData.transitInfo.uidMasked ? ` · ${scannedData.transitInfo.uidMasked}` : "";
+      el("scan-compact-text").textContent = `已读：${tName}${tUid}`;
+    } else {
+      const chip = scannedData.health?.chipFamily || scannedData.chipModel || "NFC 标签";
+      const uid = scannedData.uid ? ` · ${scannedData.uid}` : "";
+      el("scan-compact-text").textContent = `已读：${chip}${uid}`;
+    }
   }
 }
 
@@ -3002,6 +3123,9 @@ function updateScanUi() {
     : "轻点开始读取，将标签靠近设备背面";
 }
 
+let readScanSeq = 0;
+let activeReadScanSessionId = "";
+
 function toggleScanMode() {
   if (!hwState.nfcEnabled) {
     showToast("请先开启系统 NFC", true);
@@ -3016,11 +3140,18 @@ function toggleScanMode() {
     }
     stopLabTools?.(true);
     stopProTools?.(true);
+    activeReadScanSessionId = `read_scan_${++readScanSeq}_${Date.now().toString(36)}`;
+  } else {
+    activeReadScanSessionId = "";
   }
   hwState.scanMode = next;
   updateScanUi();
   try {
-    bridge?.setScanMode?.(next);
+    if (next && typeof bridge?.startScanSession === "function") {
+      bridge.startScanSession(activeReadScanSessionId, "read");
+    } else {
+      bridge?.setScanMode?.(next);
+    }
   } catch (err) {
     logError("app.toggleScanMode", err);
   }
@@ -3054,7 +3185,8 @@ function isInlineSceneKind(k) {
 function syncUidFieldVisibility() {
   const grp = el("group-uid");
   if (!grp) return;
-  grp.hidden = !(currentKind === "uid" || Boolean(scannedData));
+  const isUnfilledTransit = Boolean(scannedData?.transitInfo?.ok) && !transitFormFilled;
+  grp.hidden = isUnfilledTransit || !(currentKind === "uid" || Boolean(scannedData));
 }
 
 function utf8ByteLength(str) {
@@ -3217,8 +3349,11 @@ function clearCreateForm(showFeedback = false, deleteStagedBg = true) {
   createBgStyle = { ...DEFAULT_BG_STYLE };
   renderCreateBgPreview();
   scannedData = null;
+  transitFormFilled = false;
   scannedWriteDismissed = false;
   scanPreviewCompact = false;
+  proToolsCtrl?.renderReadTransitCard?.(null);
+  if (el("scan-generic-rows")) el("scan-generic-rows").hidden = false;
   syncReadHeroCard();
   setCreateSwatch(pickNextCardTheme());
   setFormStatus(showFeedback ? "已清除当前填写内容" : "", false);
@@ -3306,6 +3441,9 @@ function setKind(kind, opts = {}) {
 for (const btn of document.querySelectorAll(".kind-btn")) {
   btn.addEventListener("click", () => {
     scannedData = null;
+    transitFormFilled = false;
+    proToolsCtrl?.renderReadTransitCard?.(null);
+    if (el("scan-generic-rows")) el("scan-generic-rows").hidden = false;
     scanPreviewCompact = false;
     syncReadHeroCard();
     setKind(btn.dataset.kind);
@@ -3385,7 +3523,7 @@ function buildInlineVcardObject(overrideName = "") {
     pattern: getDefaultCardPattern(),
     bgImage: createBgFile,
     bgStyle: createBgFile ? normalizeBgStyle(createBgStyle) : null,
-    hideInfo: false,
+    hideInfo: Boolean(scannedData?.transitInfo?.ok),
     createdAt: Date.now(),
   };
 }
@@ -4479,13 +4617,20 @@ window.__vaultEvents = {
     const prevHceId = hwState.activeHceId;
     const prevRootId = hwState.activeRootCardId;
     Object.assign(hwState, state);
-    if (!hwState.writeMode) {
-      writeSessionCtrl.markHardwareIdle();
+    if (transition?.isRestore) {
+      hwState.activeRootCardId = "";
     }
-    if (!hwState.activeHceId && !hwState.activeRootCardId) {
+    if (!hwState.writeMode) {
+      writeSessionCtrl.markHardwareIdle(() => {
+        updateWriteUi();
+      }, 6000);
+    }
+    if (!hwState.activeHceId && !hwState.activeRootCardId && !transition?.targetCardId) {
       inlineCardId = "";
     } else if (hwState.activeHceId && hwState.activeHceId !== prevHceId && !focusCardId) {
       inlineCardId = hwState.activeHceId;
+    } else if (hwState.activeRootCardId && hwState.activeRootCardId !== prevRootId && !focusCardId) {
+      inlineCardId = hwState.activeRootCardId;
     }
     const nfcOn = Boolean(hwState.nfcSupported && hwState.nfcEnabled);
     settleTransition();
@@ -4507,7 +4652,11 @@ window.__vaultEvents = {
 
   onIncomingTag(info) {
     if (task.open) { dismissTask(); return; }
-    if (typeof handleLabTagScanned === "function" && handleLabTagScanned(info)) return;
+    // External system tag discovery NEVER satisfies an active Lab clone/inspect tool
+    if (proToolsCtrl?.isToolSheetOpen?.() || labCtrl?.isScanActive?.()) {
+      showToast("当前工具等待中，已忽略外部系统标签唤起", false);
+      return;
+    }
     if (panel.open || editSheetOpen || focusCardId || hasReadFormContent()) {
       showToast("当前内容已保留，请结束编辑后再读取", true);
       return;
@@ -4522,7 +4671,15 @@ window.__vaultEvents = {
   },
 
   onTagScanned(info) {
-    if (typeof handleLabTagScanned === "function" && handleLabTagScanned(info)) return;
+    const scanSid = String(info?.scanSessionId || "");
+    if (scanSid.startsWith("lab_scan_") || labCtrl?.isScanActive?.()) {
+      if (typeof handleLabTagScanned === "function") handleLabTagScanned(info);
+      return;
+    }
+    if (scanSid && activeReadScanSessionId && scanSid !== activeReadScanSessionId) {
+      return;
+    }
+    activeReadScanSessionId = "";
     recordRead(info);
     if (hwState.scanMode) { try { bridge?.setScanMode?.(false); } catch (err) { logError("app", err); } }
     if (panel.open || task.open) return;
@@ -4530,15 +4687,25 @@ window.__vaultEvents = {
   },
 
   onTagWritten(res) {
-    if (typeof proToolsCtrl?.handleBatchSerialTagWritten === "function" && proToolsCtrl.handleBatchSerialTagWritten(res)) return;
-    if (typeof handleLabTagWritten === "function" && handleLabTagWritten(res)) return;
+    const resSid = String(res?.sessionId || "");
+    // Strictly dispatch by sessionId ownership so callbacks NEVER cross between tools!
+    if (resSid.startsWith("serial_")) {
+      proToolsCtrl?.handleBatchSerialTagWritten?.(res);
+      return;
+    }
+    if (resSid.startsWith("lab_lock_")) {
+      if (typeof handleLabTagWritten === "function") handleLabTagWritten(res);
+      return;
+    }
+    if (!resSid) {
+      // Anonymous/legacy callback with no sessionId is rejected by all guarded write tools
+      logError("write.unownedCallback", res?.label || "unknown");
+      return;
+    }
 
     const resolvedCb = writeSessionCtrl.resolveCallback(res);
     // Reject late/stale callbacks from previous sessions & duplicate opId deliveries BEFORE touching UI/counters!
-    if (resolvedCb.stale || resolvedCb.duplicate) {
-      return;
-    }
-    if (res?.sessionId && !resolvedCb.matched) {
+    if (!resolvedCb.matched || resolvedCb.stale || resolvedCb.duplicate) {
       return;
     }
 
@@ -4623,6 +4790,7 @@ window.__vaultEvents = {
     rootProbing = false;
     rootProbedOnce = true;
     const ok = Boolean(info.hasRoot);
+    rootAvailable = ok;
     const btn = el("root-refresh");
     if (btn) {
       btn.disabled = false;
@@ -4674,7 +4842,7 @@ window.__vaultEvents = {
         const logEl = el("root-log");
         if (logEl && !res?.log) logEl.textContent = `[${new Date().toLocaleTimeString()}] ${rawMsg}`;
         const shortLine = rawMsg.split(/\r?\n/)[0].trim();
-        showToast(shortLine.length > 26 ? "Root 操作失败，详细日志见高级设置" : `${shortLine}（日志见高级设置）`, true);
+        showToast(shortLine.length > 26 ? "Root 操作失败，详细日志见 NFC 工具" : `${shortLine}（日志见 NFC 工具）`, true);
       } else {
         showToast(rawMsg, false);
       }
@@ -4881,7 +5049,18 @@ function applyScannedInfoToForm(info, fromHistory = false) {
   scanPreviewCompact = false;
   syncReadHeroCard();
 
-  proToolsCtrl?.renderReadTransitCard?.(info.transitInfo?.ok ? info.transitInfo : null);
+  const isTransitOrBank = Boolean(info.transitInfo?.ok);
+  transitFormFilled = false;
+  proToolsCtrl?.renderReadTransitCard?.(isTransitOrBank ? info.transitInfo : null);
+  const genericRows = el("scan-generic-rows");
+  if (genericRows) genericRows.hidden = isTransitOrBank;
+  if (isTransitOrBank) {
+    syncUidFieldVisibility();
+    setFormStatus("已离线识别卡片（敏感信息已脱敏），如需存卡请点「填充到表单」", false);
+    updateClearButtonState();
+    renderWriteSources();
+    return;
+  }
 
   const h = info?.health && typeof info.health === "object" ? info.health : null;
   const warns = Array.isArray(h?.warnings) ? h.warnings : [];
@@ -4972,7 +5151,9 @@ function applyScannedInfoToForm(info, fromHistory = false) {
     const asset = info.uid && typeof proToolsCtrl !== "undefined" && proToolsCtrl ? proToolsCtrl.lookupStickerAsset(info.uid, info) : null;
     if (asset && asset.card) {
       assetBar.hidden = false;
-      if (asset.syncReason === "tag_empty") {
+      if (asset.syncReason === "read_error") {
+        assetTxt.textContent = `已关联卡包「${asset.card.name}」· 本次未能读取标签内容，请重新贴近`;
+      } else if (asset.syncReason === "tag_empty") {
         assetTxt.textContent = `已关联卡包「${asset.card.name}」· 标签当前无内容，待同步`;
       } else if (asset.syncReason === "tag_modified") {
         assetTxt.textContent = `已关联卡包「${asset.card.name}」· 实读内容与卡包不一致，待同步`;
@@ -5014,9 +5195,12 @@ function applyScannedInfoToForm(info, fromHistory = false) {
   }
 
   if (fromHistory || !el("card-name").value.trim()) {
+    const uidPrefix = info.isM1
+      ? "M1 门禁卡"
+      : (info.isNtag && h?.chipFamily ? `${h.chipFamily.replace(/^NXP\s+/i, "")} 标签` : "门禁卡");
     el("card-name").value = info.hasNdef
       ? (info.kind === "wifi" ? (info.payloadText || nextAutoCardName("Wi-Fi 贴纸")) : nextAutoCardName("NFC 贴纸"))
-      : nextAutoCardName("门禁卡");
+      : nextAutoCardName(uidPrefix);
   }
   const msg = fromHistory
     ? (dup ? `已从历史回填（卡包中已有「${dup.name}」）` : "已从历史回填，可保存或直接写入")
@@ -5475,22 +5659,6 @@ window.onQrCardScanned = (raw) => importShareCode(raw);
 // ---------------------------------------------------------------------------
 // Modular Controllers: Lab (#detail-5) & Sync/Security (AppLock, BgHCE, WebDAV)
 // ---------------------------------------------------------------------------
-function openAdvSection(subTab = "query") {
-  proToolsCtrl?.closeToolSheet?.();
-  stopWriteAndScanBeforeTools();
-  const originTab = currentTab;
-  const cameFromOtherTab = !landscapeMedia.matches && originTab !== "settings";
-  const cameFromLandscapeOutside = landscapeMedia.matches && !settingsSheetOpen;
-  detailReturnScrollY = cameFromOtherTab ? (window.scrollY || document.documentElement.scrollTop || 0) : 0;
-  if (landscapeMedia.matches) setSettingsSheetOpen(true);
-  else selectTab("settings", false);
-  detailReturnTab = cameFromOtherTab ? originTab : null;
-  detailReturnWasDrawer = cameFromLandscapeOutside;
-  const btn = document.querySelector('[data-detail="3"]');
-  openDetail(btn, { keepAdvTab: true, preserveReturn: true });
-  proToolsCtrl?.switchAdvTab?.(subTab);
-}
-
 labCtrl = createLabController({
   el,
   rootEl,
@@ -5524,7 +5692,18 @@ proToolsCtrl = createProToolsController({
   renderWallet,
   renderWriteSources,
   openDetail,
-  openAdvSection,
+  onFillTransitToForm(res, smartName) {
+    if (!res || !res.uid) return;
+    transitFormFilled = true;
+    setKind("uid", { keepExpandedPreview: true });
+    el("input-uid").value = res.uid;
+    el("card-name").value = smartName || res.cardName || "智能卡";
+    syncUidFieldVisibility();
+    updateClearButtonState();
+    setFormStatus(`已填充「${el("card-name").value}」到表单，可保存至卡包`, false);
+    showToast(`已填充「${el("card-name").value}」`, false);
+    el("card-name")?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  },
   selectWriteWithCard(cardId) {
     pendingStickerSync = null;
     selectedWriteSourceId = cardId;

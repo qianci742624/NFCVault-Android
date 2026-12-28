@@ -202,9 +202,9 @@ export function createLabController(ctx) {
   } = ctx;
 
   let labMode = null;
-  let labCloneBytes = "";
-  let labCloneSummary = "";
-  let labCloneCount = 0;
+  let labWriteSeq = 0;
+  let labWriteSessionId = "";
+  const labSeenOps = new Set();
   let labHceKind = "vcard";
   let labHceActive = false;
   let lastMusicDirectScheme = "";
@@ -218,78 +218,9 @@ export function createLabController(ctx) {
     node.classList.toggle("is-ok", state === "ok");
   }
 
-  function clearInspectResult() {
-    const panelEl = el("lab-inspect-result");
-    if (panelEl) panelEl.hidden = true;
-    if (el("insp-chip")) el("insp-chip").textContent = "—";
-    if (el("insp-uid")) el("insp-uid").textContent = "—";
-    if (el("insp-atqa")) el("insp-atqa").textContent = "—";
-    if (el("insp-type")) el("insp-type").textContent = "—";
-    if (el("insp-records")) el("insp-records").textContent = "0";
-    if (el("insp-summary")) el("insp-summary").textContent = "—";
-    if (el("insp-badges")) el("insp-badges").innerHTML = "";
-    if (el("insp-cap-wrap")) el("insp-cap-wrap").hidden = true;
-    setLabStatus("lab-inspect-status", "");
-  }
-
-  function clearTemplateForm(key) {
-    if (key === "music-tpl") {
-      if (el("lab-tpl-url")) el("lab-tpl-url").value = "";
-      if (el("lab-tpl-fetch-cover")) el("lab-tpl-fetch-cover").checked = false;
-      lastMusicDirectScheme = "";
-      if (el("lab-tpl-preview-row")) el("lab-tpl-preview-row").hidden = true;
-      if (el("lab-tpl-copy-scheme")) el("lab-tpl-copy-scheme").hidden = true;
-      setLabStatus("lab-tpl-preview", "");
-    } else if (key === "vcard-wifi") {
-      for (const id of ["lab-vc-name", "lab-vc-phone", "lab-vc-email", "lab-vc-url", "lab-wf-ssid", "lab-wf-pass"]) {
-        if (el(id)) el(id).value = "";
-      }
-      setLabStatus("lab-hce-status", "安卓原生支持 vCard / Wi-Fi 弹窗；iPhone 后台碰一碰仅自动弹网址");
-    }
-  }
-
-  function updateMusicPreview() {
-    const raw = (el("lab-tpl-url")?.value || "").trim();
-    const rowEl = el("lab-tpl-preview-row");
-    const copyBtn = el("lab-tpl-copy-scheme");
-    if (!raw) {
-      lastMusicDirectScheme = "";
-      if (rowEl) rowEl.hidden = true;
-      if (copyBtn) copyBtn.hidden = true;
-      setLabStatus("lab-tpl-preview", "");
-      return;
-    }
-    const resolved = resolveMusicCardTarget(raw);
-    if (!resolved) {
-      lastMusicDirectScheme = "";
-      if (rowEl) rowEl.hidden = true;
-      if (copyBtn) copyBtn.hidden = true;
-      setLabStatus("lab-tpl-preview", "");
-      return;
-    }
-    if (resolved.extractedTitle && el("card-name") && !el("card-name").value.trim()) {
-      el("card-name").value = resolved.extractedTitle;
-    }
-    onInlineFormMutated?.();
-    lastMusicDirectScheme = resolved.directScheme || "";
-    if (rowEl) rowEl.hidden = false;
-    if (copyBtn) copyBtn.hidden = !lastMusicDirectScheme;
-    setLabStatus("lab-tpl-preview", resolved.note, "ok");
-  }
+  function clearInspectResult() {}
 
   function syncLabButtons() {
-    const inspBtn = el("lab-inspect-btn");
-    if (inspBtn) {
-      inspBtn.textContent = labMode === "inspect" ? "停止体检" : "开始体检";
-      inspBtn.classList.toggle("is-scanning", labMode === "inspect");
-    }
-    const crBtn = el("lab-clone-read");
-    if (crBtn) crBtn.textContent = labMode === "clone-read" ? "取消读取" : "1. 读取源贴纸";
-    const cwBtn = el("lab-clone-write");
-    if (cwBtn) {
-      cwBtn.disabled = !labCloneBytes && labMode !== "clone-write";
-      cwBtn.textContent = labMode === "clone-write" ? "停止克隆" : "2. 写入目标贴纸";
-    }
     const lkBtn = el("lab-lock-btn");
     if (lkBtn) lkBtn.textContent = labMode === "lock" ? "取消锁定" : "锁定贴纸";
   }
@@ -297,9 +228,8 @@ export function createLabController(ctx) {
   function stopLabTools(silent = false) {
     const prev = labMode;
     labMode = null;
-    if (prev === "inspect" || prev === "clone-read") {
-      try { bridge?.setScanMode?.(false); } catch (err) { logError("lab.stopScan", err); }
-    } else if (prev === "clone-write" || prev === "lock") {
+    labWriteSessionId = "";
+    if (prev === "lock") {
       try { bridge?.stopWriteMode?.(); } catch (err) { logError("lab.stopWrite", err); }
     }
     if (labHceActive) {
@@ -312,101 +242,40 @@ export function createLabController(ctx) {
     if (!silent && prev) showToast("已退出当前贴纸工具", false);
   }
 
-  function handleLabTagScanned(info) {
-    if (labMode !== "inspect" && labMode !== "clone-read") return false;
-    try { bridge?.setScanMode?.(false); } catch (err) { logError("lab.scanDone", err); }
-
-    if (labMode === "inspect") {
-      labMode = null;
-      syncLabButtons();
-      const panelEl = el("lab-inspect-result");
-      if (panelEl) panelEl.hidden = false;
-      el("insp-chip").textContent = info.chipModel || "通用 NFC 标签";
-      el("insp-uid").textContent = info.uid || "—";
-      el("insp-atqa").textContent = [info.atqa || "—", info.sak || "—"].join(" / ");
-      el("insp-type").textContent = info.ndefType || info.techs || "—";
-      const recNum = info.recordCount ?? (info.hasNdef ? 1 : 0);
-      const cntTxt = typeof info.nfcCounter === "number" && info.nfcCounter >= 0 ? ` · 已扫 ${info.nfcCounter} 次` : "";
-      el("insp-records").textContent = `${recNum} 条${cntTxt}`;
-      el("insp-summary").textContent = info.summary || "空白或无 NDEF 内容";
-
-      const badges = el("insp-badges");
-      badges.innerHTML = "";
-      const addBadge = (txt, warn = false) => {
-        const s = document.createElement("span");
-        s.className = "lab-badge" + (warn ? " is-warn" : "");
-        s.textContent = txt;
-        badges.appendChild(s);
-      };
-      if (info.maxSize > 0) {
-        addBadge(info.writable ? "可写入" : "已只读锁死", !info.writable);
-        if (info.writable && info.canMakeReadOnly) addBadge("支持锁定");
-      } else {
-        addBadge("非 NDEF / 未格式化", true);
-      }
-      if (typeof lookupStickerAsset === "function" && info.uid) {
-        const asset = lookupStickerAsset(info.uid);
-        if (asset) {
-          addBadge(asset.outOfSync ? `关联「${asset.card?.name || asset.cardName}」· 待同步` : `已关联「${asset.card?.name || asset.cardName}」`, asset.outOfSync);
-        }
-      }
-      const used = Number(info.ndefSize) || 0;
-      const max = Number(info.maxSize) || 0;
-      const pct = max > 0 ? Math.min(100, Math.round((used / max) * 100)) : 0;
-      el("insp-cap-wrap").hidden = max <= 0;
-      el("insp-cap-text").textContent = max > 0 ? `${used} / ${max} B (${pct}%)` : "—";
-      el("insp-cap-fill").style.width = `${pct}%`;
-      setLabStatus("lab-inspect-status", "");
-      return true;
-    }
-
-    if (labMode === "clone-read") {
-      labMode = null;
-      if (!info.hasNdef || !info.ndefBase64) {
-        labCloneBytes = "";
-        labCloneSummary = "";
-        syncLabButtons();
-        setLabStatus("lab-clone-status", "源贴纸没有可复制的 NDEF 内容（门禁 UID 无法克隆）", "error");
-        return true;
-      }
-      labCloneBytes = info.ndefBase64;
-      labCloneSummary = info.summary || "NDEF 数据";
-      labCloneCount = 0;
-      syncLabButtons();
-      setLabStatus(
-        "lab-clone-status",
-        `已读取源贴纸（${info.ndefSize || 0} B · ${labCloneSummary}），请点「2. 写入目标贴纸」`,
-        "ok"
-      );
-      return true;
-    }
+  function handleLabTagScanned() {
     return false;
   }
 
   function handleLabTagWritten(res) {
-    if (labMode !== "clone-write" && labMode !== "lock") return false;
+    const resSid = String(res?.sessionId || "");
+    const isLabSid = resSid.startsWith("lab_lock_");
+    if (labMode !== "lock") {
+      return isLabSid;
+    }
+    if (!labWriteSessionId || !resSid || resSid !== labWriteSessionId) {
+      return isLabSid;
+    }
+    if (res?.label && res.label !== "lock") {
+      return isLabSid;
+    }
+    const opId = res?.opId;
+    if (opId !== undefined && opId !== null && String(opId) !== "") {
+      const key = `${labWriteSessionId}:${opId}`;
+      if (labSeenOps.has(key)) return true;
+      labSeenOps.add(key);
+      if (labSeenOps.size > 200) {
+        const first = labSeenOps.values().next().value;
+        labSeenOps.delete(first);
+      }
+    }
+
     const ok = Boolean(res?.ok);
     const msg = res?.message || (ok ? "操作成功" : "操作失败");
-
-    if (labMode === "clone-write") {
-      if (ok) {
-        labCloneCount += 1;
-        setLabStatus("lab-clone-status", `已连续克隆 ${labCloneCount} 张 · ${msg}（可继续贴下一张）`, "ok");
-      } else {
-        labMode = null;
-        syncLabButtons();
-        setLabStatus("lab-clone-status", msg, "error");
-      }
-      return true;
-    }
-
-    if (labMode === "lock") {
-      labMode = null;
-      syncLabButtons();
-      setLabStatus("lab-lock-status", msg, ok ? "ok" : "error");
-      return true;
-    }
-    return false;
+    labMode = null;
+    labWriteSessionId = "";
+    syncLabButtons();
+    setLabStatus("lab-lock-status", msg, ok ? "ok" : "error");
+    return true;
   }
 
   function buildLabHcePayload() {
@@ -498,54 +367,6 @@ export function createLabController(ctx) {
     };
   }
 
-  el("lab-inspect-btn")?.addEventListener("click", () => {
-    if (labMode === "inspect") {
-      stopLabTools(true);
-      setLabStatus("lab-inspect-status", "");
-      return;
-    }
-    if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
-    clearInspectResult();
-    stopProTools?.(true);
-        stopLabTools(true);
-    labMode = "inspect";
-    syncLabButtons();
-    setLabStatus("lab-inspect-status", "请将 NFC 贴纸贴近手机背面…", "ok");
-    try { bridge?.setScanMode?.(true); } catch (err) { logError("lab.startInspect", err); showToast("无法启动读取模式", true); }
-  });
-
-  el("lab-clone-read")?.addEventListener("click", () => {
-    if (labMode === "clone-read") {
-      stopLabTools(true);
-      setLabStatus("lab-clone-status", "已取消读取");
-      return;
-    }
-    if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
-    stopProTools?.(true);
-        stopLabTools(true);
-    labMode = "clone-read";
-    syncLabButtons();
-    setLabStatus("lab-clone-status", "请将「源贴纸」贴近手机背面…", "ok");
-    try { bridge?.setScanMode?.(true); } catch (err) { logError("lab.startCloneRead", err); showToast("无法启动读取模式", true); }
-  });
-
-  el("lab-clone-write")?.addEventListener("click", () => {
-    if (labMode === "clone-write") {
-      stopLabTools(true);
-      setLabStatus("lab-clone-status", labCloneCount > 0 ? `克隆已结束，共完成 ${labCloneCount} 张` : "已停止克隆");
-      return;
-    }
-    if (!labCloneBytes) return showToast("请先读取源贴纸", true);
-    if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
-    stopProTools?.(true);
-        stopLabTools(true);
-    const ok = bridge?.startWriteMode?.(labCloneBytes, "batch");
-    if (!ok) return showToast("无法启动写入模式", true);
-    labMode = "clone-write";
-    syncLabButtons();
-    setLabStatus("lab-clone-status", "请将空白/可写「目标贴纸」贴近手机背面（支持连续克隆）…", "ok");
-  });
-
   el("lab-lock-btn")?.addEventListener("click", () => {
     if (labMode === "lock") {
       stopLabTools(true);
@@ -553,6 +374,9 @@ export function createLabController(ctx) {
       return;
     }
     if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+    if (typeof bridge?.startWriteModeWithGuard !== "function") {
+      return showToast("当前环境不支持安全会话锁定", true);
+    }
     confirmTask(
       "确认永久只读锁定？",
       "此操作物理不可逆！锁死后该贴纸将永久变为只读，任何工具都无法再次修改或清空。请确认当前贴纸内容已无误。",
@@ -562,9 +386,11 @@ export function createLabController(ctx) {
         stopLabTools(true);
         const emptyB64 = bridge?.encodeNdef?.("empty", "", "") || "";
         if (!emptyB64) return showToast("初始化锁定指令失败", true);
-        const ok = bridge?.startWriteMode?.(emptyB64, "lock");
+        const sid = `lab_lock_${++labWriteSeq}_${Date.now().toString(36)}`;
+        const ok = bridge.startWriteModeWithGuard(emptyB64, "lock", sid, "");
         if (!ok) return showToast("无法启动锁定模式", true);
         labMode = "lock";
+        labWriteSessionId = sid;
         syncLabButtons();
         setLabStatus("lab-lock-status", "已就绪：请将要永久锁死的贴纸贴近手机背面…", "error");
       },
@@ -700,6 +526,8 @@ export function createLabController(ctx) {
 
   return {
     stopLabTools,
+    isScanActive: () => false,
+    isWriteActive: () => labMode === "lock",
     handleLabTagScanned,
     handleLabTagWritten,
     syncLabButtons,

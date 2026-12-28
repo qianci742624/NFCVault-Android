@@ -211,6 +211,16 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
+    fun startScanSession(sessionId: String, purpose: String): Boolean {
+        return nfcController.startScanSession(sessionId, purpose)
+    }
+
+    @JavascriptInterface
+    fun stopScanSession(sessionId: String) {
+        nfcController.stopScanSession(sessionId)
+    }
+
+    @JavascriptInterface
     fun startWriteMode(ndefBase64: String, label: String): Boolean {
         return nfcController.startWriteMode(ndefBase64, label, "", "")
     }
@@ -227,7 +237,12 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun stopWriteMode() {
-        nfcController.stopWriteMode()
+        nfcController.stopWriteMode("")
+    }
+
+    @JavascriptInterface
+    fun stopWriteSession(sessionId: String) {
+        nfcController.stopWriteMode(sessionId)
     }
 
     @JavascriptInterface
@@ -302,9 +317,9 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun getAppVersion(): String = try {
         val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
-        info.versionName ?: "3.0.0"
+        info.versionName.orEmpty()
     } catch (_: Exception) {
-        "3.0.0"
+        ""
     }
 
     @JavascriptInterface

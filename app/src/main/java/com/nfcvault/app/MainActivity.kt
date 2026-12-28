@@ -339,6 +339,9 @@ class MainActivity : AppCompatActivity() {
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(initialBg)
             isHapticFeedbackEnabled = hapticEnabled
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            }
         }
         webView = object : WebView(this) {
             override fun performHapticFeedback(feedbackConstant: Int): Boolean {
@@ -366,6 +369,9 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             isHapticFeedbackEnabled = hapticEnabled
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            }
             setBackgroundColor(initialBg)
             overScrollMode = View.OVER_SCROLL_NEVER
             alpha = 1f
@@ -1005,6 +1011,8 @@ class MainActivity : AppCompatActivity() {
             displayZoomControls = false
             useWideViewPort = true
             loadWithOverviewMode = true
+            @Suppress("DEPRECATION")
+            saveFormData = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
 

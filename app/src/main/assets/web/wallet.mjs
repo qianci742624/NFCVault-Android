@@ -53,6 +53,7 @@ export function syncWalletEmulationBadges(cards, opts = {}) {
   const activeRootId = hwState.activeRootCardId || "";
   const inlineCardId = opts.inlineCardId || "";
   const focusCardId = opts.focusCardId || "";
+  const transitioningCardId = opts.transitioningCardId || "";
   const cardById = new Map((Array.isArray(cards) ? cards : []).map((c) => [c.id, c]));
 
   for (const elCard of stack.querySelectorAll(".wallet-card")) {
@@ -70,13 +71,18 @@ export function syncWalletEmulationBadges(cards, opts = {}) {
     elCard.classList.toggle("is-hce-active", isHce);
     elCard.classList.toggle("is-root-active", isRoot);
 
+    const isTransitioning = Boolean(id && id === transitioningCardId);
     const badge = elCard.querySelector(".quick-emulate-btn, .card-wave-badge");
     if (badge) {
       updateBadgeRipples(badge, isInlineVisible);
+      badge.classList.toggle("is-transitioning", isTransitioning && !isInlineVisible);
       if (badge.classList.contains("quick-emulate-btn")) {
         badge.setAttribute("aria-pressed", String(isInlineVisible));
         if (card) {
-          badge.setAttribute("aria-label", isInlineVisible ? `停止模拟 ${card.name}` : `模拟 ${card.name}`);
+          badge.setAttribute(
+            "aria-label",
+            isTransitioning ? `正在切换 ${card.name}` : isInlineVisible ? `停止模拟 ${card.name}` : `模拟 ${card.name}`
+          );
         }
       }
     }

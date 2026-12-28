@@ -49,6 +49,9 @@ internal class NfcSessionController(
     @Volatile private var proToolParamsJson: String = "{}"
     @Volatile private var proToolSessionId: String = ""
     private var proToolSeq: Long = 0L
+    @Volatile private var scanSessionId: String = ""
+    @Volatile private var scanPurpose: String = ""
+    private var scanSessionSeq: Long = 0L
     @Volatile private var readerModeActive: Boolean = false
     @Volatile private var listenOnlyActive: Boolean = false
     @Volatile private var preferredServiceActive: Boolean = false
@@ -410,11 +413,20 @@ internal class NfcSessionController(
             return
         }
 
-        // MODE_READ: record brief shield window so lifting the sticker never triggers system jump
+        // MODE_READ: snapshot scan session token BEFORE tag I/O so late scans carry their original owner
+        val opScanSid: String
+        val opScanPurpose: String
+        synchronized(this) {
+            if (!foreground || nfcMode != MODE_READ) return
+            opScanSid = scanSessionId
+            opScanPurpose = scanPurpose
+        }
         justWrittenUid = uidHex
         ignoreUntil = SystemClock.elapsedRealtime() + READ_DEBOUNCE_MS
         postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
         val inspected = NdefCodec.inspectTag(tag)
+        if (opScanSid.isNotEmpty()) inspected.put("scanSessionId", opScanSid)
+        if (opScanPurpose.isNotEmpty()) inspected.put("scanPurpose", opScanPurpose)
         nfcExecutor.execute { hapticTick(false) }
         dispatchEvent("onTagScanned", inspected.toString())
     }
@@ -451,6 +463,8 @@ internal class NfcSessionController(
             lastTagUid = ""
             lastTagAtMs = 0L
             cancelWrite()
+            scanSessionId = ""
+            scanPurpose = ""
             proToolMode = toolName
             proToolParamsJson = paramsJson.ifBlank { "{}" }
             proToolSessionId = incomingSid.ifBlank { "nat_pro_${++proToolSeq}" }
@@ -520,15 +534,43 @@ internal class NfcSessionController(
 
     fun setScanMode(enabled: Boolean) {
         if (enabled) {
-            mainHandler.removeCallbacks(releaseShieldRunnable)
-            postScanShieldUntil = 0L
+            startScanSession("", "read")
+        } else {
+            stopScanSession("")
         }
+    }
+
+    fun startScanSession(sessionId: String, purpose: String = "read"): Boolean {
+        if (!foreground || nfcAdapter?.isEnabled != true) return false
+        mainHandler.removeCallbacks(releaseShieldRunnable)
+        postScanShieldUntil = 0L
         synchronized(this) {
+            if (!foreground) return false
             lastTagUid = ""
             lastTagAtMs = 0L
             cancelWrite()
             clearProToolInternal()
-            nfcMode = if (enabled) MODE_READ else MODE_IDLE
+            scanSessionId = sessionId.ifBlank { "nat_scan_${++scanSessionSeq}" }
+            scanPurpose = purpose.ifBlank { "read" }
+            nfcMode = MODE_READ
+        }
+        nfcExecutor.execute {
+            syncNfcRoutingInternal()
+            pushHardwareStatus()
+        }
+        return true
+    }
+
+    fun stopScanSession(expectedSessionId: String = "") {
+        synchronized(this) {
+            if (expectedSessionId.isNotEmpty() && scanSessionId.isNotEmpty() && scanSessionId != expectedSessionId) {
+                return
+            }
+            lastTagUid = ""
+            lastTagAtMs = 0L
+            if (nfcMode == MODE_READ) nfcMode = MODE_IDLE
+            scanSessionId = ""
+            scanPurpose = ""
         }
         nfcExecutor.execute {
             syncNfcRoutingInternal()
@@ -571,6 +613,8 @@ internal class NfcSessionController(
             lastTagUid = ""
             lastTagAtMs = 0L
             clearProToolInternal()
+            scanSessionId = ""
+            scanPurpose = ""
             pendingWriteBytes = decoded
             pendingWriteLabel = label
             pendingWriteSessionId = sessionId
@@ -584,8 +628,11 @@ internal class NfcSessionController(
         return true
     }
 
-    fun stopWriteMode() {
+    fun stopWriteMode(expectedSessionId: String = "") {
         synchronized(this) {
+            if (expectedSessionId.isNotEmpty() && pendingWriteSessionId.isNotEmpty() && pendingWriteSessionId != expectedSessionId) {
+                return
+            }
             lastTagUid = ""
             lastTagAtMs = 0L
             cancelWrite()

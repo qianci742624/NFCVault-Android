@@ -258,7 +258,15 @@ export function createWriteSessionController() {
   let seq = 0;
   let active = null;
   let settling = null;
+  let settlingTimer = 0;
   const seenOps = new Set();
+
+  function clearSettlingTimer() {
+    if (settlingTimer) {
+      clearTimeout(settlingTimer);
+      settlingTimer = 0;
+    }
+  }
 
   return {
     getActive() {
@@ -270,9 +278,18 @@ export function createWriteSessionController() {
     isLocked() {
       return Boolean(active);
     },
+    isSettling() {
+      return Boolean(settling);
+    },
+    isBusy() {
+      return Boolean(active || settling);
+    },
     start({ sourceId = "", label = "", ndefBase64 = "", operation = "batch", targetSnapshot = null }, startNativeFn) {
       if (active) {
         return { ok: false, reason: "locked", active };
+      }
+      if (settling) {
+        return { ok: false, reason: "settling", active: settling };
       }
       if (!ndefBase64) {
         return { ok: false, reason: "empty", active: null };
@@ -285,7 +302,6 @@ export function createWriteSessionController() {
         operation: String(operation || "batch"),
         targetSnapshot: targetSnapshot ? Object.freeze({ ...targetSnapshot }) : null,
       });
-      settling = null;
       active = snapshot;
       let started = false;
       try {
@@ -300,23 +316,43 @@ export function createWriteSessionController() {
       }
       return { ok: true, session: snapshot };
     },
-    markHardwareIdle() {
+    markHardwareIdle(onTimeout = null, timeoutMs = 6000) {
       if (active) {
-        settling = active;
+        const moved = active;
+        settling = moved;
         active = null;
+        clearSettlingTimer();
+        if (timeoutMs > 0) {
+          settlingTimer = setTimeout(() => {
+            settlingTimer = 0;
+            if (settling && settling.sessionId === moved.sessionId) {
+              const expired = settling;
+              settling = null;
+              if (typeof onTimeout === "function") onTimeout(expired);
+            }
+          }, timeoutMs);
+        }
       }
     },
     resolveCallback(res) {
       const resSid = String(res?.sessionId || "");
+      const resLabel = String(res?.label || "");
       let target = null;
       let fromSettling = false;
-      if (active && (!resSid || resSid === active.sessionId)) {
+      // Strict non-empty sessionId ownership check: untagged callbacks NEVER claim guarded sessions!
+      if (!resSid) {
+        return { matched: false, stale: true, duplicate: false, session: null };
+      }
+      if (active && resSid === active.sessionId) {
         target = active;
-      } else if (settling && resSid && resSid === settling.sessionId) {
+      } else if (settling && resSid === settling.sessionId) {
         target = settling;
         fromSettling = true;
       } else {
-        return { matched: false, stale: Boolean(resSid), duplicate: false, session: null };
+        return { matched: false, stale: true, duplicate: false, session: null };
+      }
+      if (resLabel && target.operation && resLabel !== target.operation) {
+        return { matched: false, stale: true, duplicate: false, session: null };
       }
       const opId = res?.opId;
       if (opId !== undefined && opId !== null && String(opId) !== "") {
@@ -331,11 +367,13 @@ export function createWriteSessionController() {
         }
       }
       if (fromSettling) {
+        clearSettlingTimer();
         settling = null;
       }
       return { matched: true, stale: false, duplicate: false, session: target };
     },
     stop() {
+      clearSettlingTimer();
       active = null;
       settling = null;
     },

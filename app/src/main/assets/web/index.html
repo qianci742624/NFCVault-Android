@@ -175,8 +175,10 @@
                     <div><span>有效期</span><span id="rt-exp">—</span></div>
                   </div>
                   <div id="rt-logs" class="transit-logs"></div>
+                  <button id="rt-fill-form" type="button" class="btn-soft compact-action" hidden>填充到表单</button>
                 </div>
 
+                <div id="scan-generic-rows">
                 <!-- Consolidated Single Tag Health & Inspection Summary -->
                 <div id="scan-health-top" class="inspect-top" hidden>
                   <strong id="scan-chip-name">—</strong>
@@ -208,6 +210,7 @@
                   <button id="scan-ctx-m1" type="button" class="mini-action accent-action" hidden>查看 M1 扇区 →</button>
                   <button id="scan-ctx-ntag-pwd" type="button" class="mini-action" hidden>NTAG 密码保护</button>
                   <button id="scan-ctx-ntag-pages" type="button" class="mini-action" hidden>底层内存页 →</button>
+                </div>
                 </div>
               </div>
             </div>
@@ -279,10 +282,10 @@
               </div>
             </div>
 
-            <form id="card-form" class="clean-form">
+            <form id="card-form" class="clean-form" autocomplete="off">
               <div class="field-group">
                 <label for="card-name">名称</label>
-                <input id="card-name" placeholder="如：个人主页 / 门禁卡 / 客厅 Wi-Fi" maxlength="32">
+                <input id="card-name" placeholder="如：个人主页 / 门禁卡 / 客厅 Wi-Fi" maxlength="32" autocomplete="off" autocorrect="off" spellcheck="false">
               </div>
 
               <!-- Base 1: URL -->
@@ -294,7 +297,7 @@
               <!-- Base 2: Text -->
               <div id="group-text" class="field-group" hidden>
                 <label for="input-text">文本</label>
-                <input id="input-text" placeholder="触发后展示的文本" maxlength="240">
+                <input id="input-text" placeholder="触发后展示的文本" maxlength="240" autocomplete="off">
               </div>
 
               <!-- Base 3: Wi-Fi -->
@@ -348,21 +351,21 @@
                   <button type="button" class="seg-choice" data-nav-app="apple" aria-pressed="false">Apple</button>
                 </div>
                 <div class="lab-fields">
-                  <label class="field"><span>目的地名称或地址</span><input id="tpl-nav-dest" type="text" placeholder="如：天安门 / 某某小区南门"></label>
-                  <label class="field"><span>经纬度坐标</span><input id="tpl-nav-coords" type="text" placeholder="纬度,经度，如 39.9042,116.4074" spellcheck="false"></label>
+                  <label class="field"><span>目的地名称或地址</span><input id="tpl-nav-dest" type="text" placeholder="如：天安门 / 某某小区南门" autocomplete="off"></label>
+                  <label class="field"><span>经纬度坐标</span><input id="tpl-nav-coords" type="text" placeholder="纬度,经度，如 39.9042,116.4074" spellcheck="false" autocomplete="off"></label>
                 </div>
               </div>
 
               <!-- Inline Scene 4: Phone / SMS -->
               <div id="group-scene-move-car" class="inline-scene-pane" hidden>
-                <div class="seg-control" id="tpl-move-seg" role="tablist">
+                <div class="seg-control seg-2" id="tpl-move-seg" role="tablist">
                   <button type="button" class="seg-choice is-active" data-move-mode="tel" aria-pressed="true">拨号</button>
                   <button type="button" class="seg-choice" data-move-mode="sms" aria-pressed="false">预设短信</button>
                 </div>
                 <div class="lab-fields">
-                  <label class="field"><span>联系电话</span><input id="tpl-move-phone" type="tel" placeholder="如：13800138000"></label>
+                  <label class="field"><span>联系电话</span><input id="tpl-move-phone" type="tel" placeholder="如：13800138000" autocomplete="off"></label>
                   <div id="tpl-move-sms-wrap" hidden>
-                    <label class="field"><span>预设短信内容</span><input id="tpl-move-body" type="text" placeholder="如：您好，请联系我一下"></label>
+                    <label class="field"><span>预设短信内容</span><input id="tpl-move-body" type="text" placeholder="如：您好，请联系我一下" autocomplete="off"></label>
                   </div>
                 </div>
               </div>
@@ -371,29 +374,29 @@
               <div id="group-scene-bt-oob" class="inline-scene-pane" hidden>
                 <div class="lab-fields">
                   <label class="field"><span>蓝牙 MAC 地址</span><input id="tpl-bt-mac" type="text" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off"></label>
-                  <label class="field"><span>蓝牙设备名称</span><input id="tpl-bt-devname" type="text" placeholder="如：Marshall Acton III"></label>
+                  <label class="field"><span>蓝牙设备名称</span><input id="tpl-bt-devname" type="text" placeholder="如：Marshall Acton III" autocomplete="off"></label>
                 </div>
               </div>
 
               <!-- Inline Scene 6: Electronic vCard -->
               <div id="group-scene-vcard" class="inline-scene-pane" hidden>
                 <div class="lab-fields">
-                  <label class="field"><span>姓名 / 昵称</span><input id="rc-vc-name" type="text" placeholder="如：张三"></label>
-                  <label class="field"><span>手机号</span><input id="rc-vc-phone" type="tel" placeholder="如：13800138000"></label>
-                  <label class="field"><span>邮箱</span><input id="rc-vc-email" type="email" placeholder="name@example.com"></label>
-                  <label class="field"><span>个人主页 / 链接</span><input id="rc-vc-url" type="url" placeholder="https://"></label>
+                  <label class="field"><span>姓名 / 昵称</span><input id="rc-vc-name" type="text" placeholder="如：张三" autocomplete="off"></label>
+                  <label class="field"><span>手机号</span><input id="rc-vc-phone" type="tel" placeholder="如：13800138000" autocomplete="off"></label>
+                  <label class="field"><span>邮箱</span><input id="rc-vc-email" type="email" placeholder="name@example.com" autocomplete="off"></label>
+                  <label class="field"><span>个人主页 / 链接</span><input id="rc-vc-url" type="url" placeholder="https://" autocomplete="off"></label>
                 </div>
               </div>
 
               <!-- Inline Scene 7: Smart Home / Shortcuts -->
               <div id="group-scene-smart-home" class="inline-scene-pane" hidden>
-                <div class="seg-control" id="tpl-home-seg" role="tablist">
+                <div class="seg-control seg-2" id="tpl-home-seg" role="tablist">
                   <button type="button" class="seg-choice is-active" data-home-mode="shortcut" aria-pressed="true">快捷指令</button>
                   <button type="button" class="seg-choice" data-home-mode="webhook" aria-pressed="false">Webhook</button>
                 </div>
                 <div class="lab-fields">
                   <div id="tpl-home-sc-wrap">
-                    <label class="field"><span>快捷指令名称（iOS Shortcuts）</span><input id="tpl-home-sc-name" type="text" placeholder="如：睡前模式"></label>
+                    <label class="field"><span>快捷指令名称（iOS Shortcuts）</span><input id="tpl-home-sc-name" type="text" placeholder="如：睡前模式" autocomplete="off"></label>
                   </div>
                   <div id="tpl-home-wh-wrap" hidden>
                     <label class="field"><span>Webhook 或自动化触发链接</span><input id="tpl-home-wh-url" type="url" placeholder="https://ha.local/api/webhook/bedtime" spellcheck="false" autocomplete="off"></label>
@@ -492,16 +495,15 @@
             <div class="divider-line"></div>
 
             <div class="write-source-head">
-              <div><h3>写入来源</h3><p class="micro-note" id="source-count" aria-live="polite"></p></div>
+              <div><h3 class="write-section-title">写入来源</h3><p class="micro-note" id="source-count" aria-live="polite"></p></div>
               <button type="button" id="new-source" class="mini-action accent-action">＋ 新建</button>
             </div>
             <div id="write-source-list" class="write-source-list" role="radiogroup" aria-label="写入来源"></div>
             <div class="divider-line"></div>
-            <h3 class="group-caption">贴纸维护</h3>
+            <h3 class="write-section-title">贴纸维护</h3>
             <div class="menu-card tools">
-              <button class="tool" type="button" id="write-format-btn"><strong>格式化空白贴纸</strong><small>初始化为 NDEF，已格式化的贴纸会跳过</small></button>
-              <button class="tool" type="button" id="write-wipe-btn"><strong>清空贴纸内容</strong><small>清除已有 NDEF 记录，保留贴纸 UID</small></button>
-              <button class="tool tool-single" type="button" id="write-more-tools"><strong>NFC 工具</strong></button>
+              <button class="tool" type="button" id="write-format-btn"><strong>格式化空白贴纸</strong><small>初始化为 NDEF，跳过已格式化的贴纸</small></button>
+              <button class="tool" type="button" id="write-wipe-btn"><strong>清空贴纸内容</strong><small>清除 NDEF 记录，保留贴纸 UID</small></button>
             </div>
           </section>
           </div>
@@ -590,10 +592,10 @@
     </div>
 
     <button type="button" class="vault-link" id="edit-info" hidden>卡片详情 <span>›</span></button>
-    <form id="edit-form" class="clean-form">
+    <form id="edit-form" class="clean-form" autocomplete="off">
       <div class="field-group">
         <label for="edit-name">名称</label>
-        <input id="edit-name" maxlength="32" required>
+        <input id="edit-name" maxlength="32" autocomplete="off" autocorrect="off" spellcheck="false" required>
       </div>
 
       <div id="edit-group-url" class="field-group" hidden>
@@ -605,7 +607,7 @@
 
       <div id="edit-group-text" class="field-group" hidden>
         <label for="edit-text">文本</label>
-        <input id="edit-text" maxlength="240">
+        <input id="edit-text" maxlength="240" autocomplete="off">
       </div>
 
       <div id="edit-group-wifi" class="field-group" hidden>
@@ -1042,11 +1044,6 @@
 <section class="detail" id="detail-3" hidden>
       <p class="group-caption nfc-tool-caption" data-tool-group="query">查询与诊断</p>
       <div class="menu-card nfc-tool-group">
-        <button type="button" class="nfc-tool-row" data-open-tool="transit-query">
-          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M2.5 10h19M7 15h4"/></svg>
-          <span class="row-copy"><strong>银行卡 / 交通卡查询</strong><small>余额与刷卡流水离线查询</small></span>
-          <span class="row-chev" aria-hidden="true">›</span>
-        </button>
         <button type="button" class="nfc-tool-row" data-open-tool="checkup">
           <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
           <span class="row-copy"><strong>标签体检与探测</strong><small>芯片信息、容量占用、锁定与魔术卡探测</small></span>
@@ -1056,11 +1053,6 @@
 
       <p class="group-caption nfc-tool-caption" data-tool-group="workshop">读写与维护</p>
       <div class="menu-card nfc-tool-group">
-        <button type="button" class="nfc-tool-row" data-open-tool="clone">
-          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          <span class="row-copy"><strong>NDEF 标签复制</strong><small>原样复制 NDEF 数据，支持连续写入</small></span>
-          <span class="row-chev" aria-hidden="true">›</span>
-        </button>
         <button type="button" class="nfc-tool-row" data-open-tool="batch-serial">
           <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/><path d="m17 16 2 2 4-4"/></svg>
           <span class="row-copy"><strong>批量编号写入</strong><small>递增模板或清单连续写入</small></span>
@@ -1111,12 +1103,7 @@
         </button>
         <button type="button" class="nfc-tool-row" data-open-tool="root-status">
           <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7v5c0 4.8 3.4 8.5 8 10 4.6-1.5 8-5.2 8-10V7l-8-4Z"/><path d="M9.5 12.2 11.3 14l3.5-3.8"/></svg>
-          <span class="row-copy"><strong>Root 与射频状态</strong><small>设备检测、NFC 配置文件与 UID 还原（需 Root）</small></span>
-          <span class="row-chev" aria-hidden="true">›</span>
-        </button>
-        <button type="button" class="nfc-tool-row" data-open-tool="geek-rf">
-          <svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4l2-5 4 10 2-5h4"/></svg>
-          <span class="row-copy"><strong>Root 射频参数覆盖</strong><small>手动配置 UID / ATQA / SAK / ATS（需 Root）</small></span>
+          <span class="row-copy"><strong>Root 与射频状态</strong><small>设备检测、配置文件、射频参数覆盖与 UID 还原（需 Root）</small></span>
           <span class="row-chev" aria-hidden="true">›</span>
         </button>
         <button type="button" class="nfc-tool-row" data-open-tool="geek-hce">
@@ -1295,7 +1282,7 @@
       <div class="tool-pane" data-tool-pane="vcard-wifi" hidden>
         <div class="lab-card-plain">
           <p class="micro-note">生成电子名片或访客 Wi-Fi，支持直接 HCE 模拟或存入卡包。</p>
-          <div class="seg-control" id="lab-hce-seg" role="tablist">
+          <div class="seg-control seg-2" id="lab-hce-seg" role="tablist">
             <button type="button" class="seg-choice is-active" data-lab-hce="vcard" aria-pressed="true">电子名片</button>
             <button type="button" class="seg-choice" data-lab-hce="wifi" aria-pressed="false">访客 Wi-Fi</button>
           </div>
@@ -1336,18 +1323,6 @@
             <button type="button" class="btn-primary" id="multi-write-btn">创建并写入贴纸</button>
             <button type="button" class="btn-soft" id="multi-save-btn">存入卡包</button>
           </div>
-        </div>
-      </div>
-
-      <!-- Workshop Tool: One-Tap Clone -->
-      <div class="tool-pane" data-tool-pane="clone" hidden>
-        <div class="lab-card-plain">
-          <p class="micro-note">原样复制贴纸 NDEF 数据，支持连续写入（不含硬件 UID）。</p>
-          <div class="lab-btn-row">
-            <button type="button" class="btn-soft" id="lab-clone-read">1. 读取源贴纸</button>
-            <button type="button" class="btn-primary" id="lab-clone-write" disabled>2. 写入目标贴纸</button>
-          </div>
-          <p class="micro-note lab-status" id="lab-clone-status">先点击「1. 读取源贴纸」并贴近原贴纸</p>
         </div>
       </div>
 
@@ -1488,69 +1463,9 @@
         </div>
       </div>
 
-      <!-- Tool: Bank / Transit Card Query -->
-      <div class="tool-pane" data-tool-pane="transit-query" hidden>
-        <div class="lab-card-plain">
-          <div class="lab-head">
-            <div>
-              <strong>余额与刷卡流水查询</strong>
-              <p class="micro-note">支持全国交通联合、北上广深等公交卡，以及银联闪付电子现金、Visa / Mastercard / Amex / JCB</p>
-            </div>
-            <button type="button" class="mini-action accent-action" id="transit-read-btn">贴卡查询</button>
-          </div>
-          <p class="micro-note lab-status" id="transit-status" hidden></p>
-          <div id="transit-result" class="transit-card-box" hidden>
-            <div class="transit-head-row">
-              <strong id="transit-name" class="transit-title">—</strong>
-              <button id="transit-eye-btn" type="button" class="eye-toggle-btn" aria-label="显示完整卡号与隐私信息" aria-pressed="false" title="显示/隐藏隐私信息">
-                <svg class="eye-icon-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 10.5c2.4 4 5.7 6 9.5 6s7.1-2 9.5-6"/><path d="M6.2 14.3 4.5 17"/><path d="M12 16.5V19.6"/><path d="M17.8 14.3 19.5 17"/></svg>
-                <svg class="eye-icon-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
-              </button>
-            </div>
-            <button id="transit-no" type="button" class="transit-pan-btn" title="展开明文后轻点复制">—</button>
-            <div class="transit-bal-row">
-              <div id="transit-balance" class="transit-bal" hidden>—</div>
-              <p id="transit-balance-note" class="micro-note transit-bal-note"></p>
-            </div>
-            <div class="inspect-grid">
-              <div><span>UID</span><code id="transit-uid">—</code></div>
-              <div><span>有效期</span><span id="transit-exp">—</span></div>
-            </div>
-            <div id="transit-logs" class="transit-logs"></div>
-            <button id="transit-save-card" type="button" class="btn-soft compact-action" hidden>存入卡包（保留 UID / RF 参数）</button>
-          </div>
-        </div>
-      </div>
-
       <!-- Tool: Unified Tag Health Check & Magic Card Probe -->
       <div class="tool-pane" data-tool-pane="checkup" hidden>
         <div class="lab-card-plain">
-          <div class="lab-head">
-            <div>
-              <strong>芯片型号与状态体检</strong>
-              <p class="micro-note">识别 NTAG / M1 芯片、容量占用、硬件扫描计数、只读状态与卡包资产关联</p>
-            </div>
-            <button type="button" class="mini-action accent-action" id="lab-inspect-btn">开始体检</button>
-          </div>
-          <p class="micro-note lab-status" id="lab-inspect-status" hidden></p>
-          <div id="lab-inspect-result" class="inspect-panel" hidden>
-            <div class="inspect-top">
-              <strong id="insp-chip">—</strong>
-              <div class="lab-badges" id="insp-badges"></div>
-            </div>
-            <div class="cap-wrap" id="insp-cap-wrap">
-              <div class="cap-head"><span>容量占用</span><span id="insp-cap-text">0 / 0 B</span></div>
-              <div class="cap-bar"><div class="cap-fill" id="insp-cap-fill" style="width:0%"></div></div>
-            </div>
-            <div class="inspect-grid">
-              <div><span>UID</span><code id="insp-uid">—</code></div>
-              <div><span>ATQA / SAK</span><code id="insp-atqa">—</code></div>
-              <div><span>协议类型</span><span id="insp-type">—</span></div>
-              <div><span>记录数 / 计数</span><span id="insp-records">0</span></div>
-              <div class="inspect-wide"><span>当前内容</span><span id="insp-summary">—</span></div>
-            </div>
-          </div>
-          <div class="divider-line"></div>
           <div class="lab-head">
             <div>
               <strong>无损贴纸体检 &amp; 魔术卡探测</strong>
@@ -1574,6 +1489,7 @@
               <div><span>容量 / 计数</span><span id="checkup-cap-txt">—</span></div>
               <div><span>SAK / ATQA</span><code id="checkup-rf">—</code></div>
               <div><span>协议栈</span><span id="checkup-techs">—</span></div>
+              <div class="inspect-wide" id="checkup-asset-row" hidden><span>卡包关联</span><span id="checkup-asset">—</span></div>
             </div>
             <div id="checkup-warnings" class="checkup-warnings" hidden></div>
           </div>
@@ -1584,11 +1500,11 @@
       <div class="tool-pane" data-tool-pane="batch-serial" hidden>
         <div class="lab-card-plain">
           <p class="micro-note">按序列号或清单连续写卡，每张成功后自动跳下一条。</p>
-          <div class="seg-control" id="serial-mode-seg" role="tablist">
+          <div class="seg-control seg-2" id="serial-mode-seg" role="tablist">
             <button type="button" class="seg-choice is-active" data-serial-mode="pattern" aria-pressed="true">自增模板</button>
             <button type="button" class="seg-choice" data-serial-mode="list" aria-pressed="false">多行清单</button>
           </div>
-          <div class="seg-control" id="serial-kind-seg" role="tablist">
+          <div class="seg-control seg-2" id="serial-kind-seg" role="tablist">
             <button type="button" class="seg-choice is-active" data-serial-kind="url" aria-pressed="true">网址 / 深链</button>
             <button type="button" class="seg-choice" data-serial-kind="text" aria-pressed="false">纯文本</button>
           </div>
@@ -1601,11 +1517,17 @@
             </div>
           </div>
           <div id="serial-list-wrap" class="lab-fields" hidden>
-            <label class="field"><span>写入清单（每行一条网址或文本）</span><textarea id="serial-lines" rows="4" placeholder="https://example.com/item-1&#10;https://example.com/item-2&#10;https://example.com/item-3" spellcheck="false"></textarea></label>
+            <label class="field"><span>写入清单（每行一条，单批最多 200 条）</span><textarea id="serial-lines" rows="4" placeholder="https://example.com/item-1&#10;https://example.com/item-2&#10;https://example.com/item-3" spellcheck="false"></textarea></label>
+            <p class="micro-note" id="serial-list-hint">有效条目：0 / 200</p>
           </div>
           <div class="lab-btn-row">
             <button type="button" class="btn-primary" id="serial-start-btn">开始连续写入</button>
             <button type="button" class="btn-soft" id="serial-skip-btn" hidden>跳过当前条</button>
+          </div>
+          <div id="serial-recovery-bar" class="lab-btn-row-3" hidden>
+            <button type="button" class="btn-primary compact-action" id="serial-confirm-next">确认并继续</button>
+            <button type="button" class="btn-soft compact-action" id="serial-retry-item">重试本条</button>
+            <button type="button" class="btn-ghost compact-action" id="serial-restart-btn">从头开始</button>
           </div>
           <p class="micro-note lab-status" id="serial-status" hidden></p>
           <div id="serial-log" class="asset-list"></div>
@@ -1692,14 +1614,17 @@
             </details>
           </div>
         </div>
-        </div>
-      </div>
 
-      <!-- Tool: Root Full RF Manual Override -->
-      <div class="tool-pane" data-tool-pane="geek-rf" hidden>
-        <div class="lab-card-plain">
-          <p class="micro-note">需要 Root 权限。一键应用 M1 / NTAG / DESFire / CPU 门禁射频参数。</p>
-          <div class="uri-presets" id="root-rf-presets">
+          <details class="adv-fold" id="geek-fold-rf">
+            <summary class="adv-fold-sum">
+              <div>
+                <strong>Root 全量射频手动覆盖</strong>
+                <small class="micro-note">M1 / NTAG / DESFire / CPU 门禁参数预设</small>
+              </div>
+              <span class="adv-fold-arrow" aria-hidden="true">▾</span>
+            </summary>
+            <div class="adv-fold-body">
+              <div class="uri-presets" id="root-rf-presets">
               <button type="button" class="uri-chip" data-rf-preset="m1_1k">M1 1K</button>
               <button type="button" class="uri-chip" data-rf-preset="m1_4k">M1 4K</button>
               <button type="button" class="uri-chip" data-rf-preset="ntag215">NTAG215</button>
@@ -1713,6 +1638,8 @@
               <input id="root-rf-ats" type="text" placeholder="ATS 历史字节（Hex）" spellcheck="false">
             </div>
             <button id="root-rf-apply-btn" type="button" class="btn-soft compact-action">应用自定义全量 RF</button>
+            </div>
+          </details>
         </div>
       </div>
 

@@ -315,7 +315,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 319 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 322 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -538,7 +538,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 319"), true);
+  assert.equal(gradle.includes("versionCode = 322"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -624,7 +624,7 @@ test("22. Anti-white-flash cold start (boot.js + is-booting + postVisualStateCal
 
 test("23. v3.1.0 checks: 3 UI polish fixes + wallet groups + optional music cover + desktop widget + sticker checkup + batch serial + M1 key dict + local automation", () => {
   const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
-  assert.equal(html.includes('id="write-more-tools"'), true);
+  assert.equal(html.includes('id="write-more-tools"'), false, "Redundant Write-page NFC Tools shortcut removed in favor of single Settings entry");
   assert.equal(html.includes('class="qr-divider"'), true);
   assert.ok(html.indexOf('data-detail="2"') < html.indexOf('data-detail="4"'), "NFC 与交互 must appear before 备份与恢复");
   assert.equal(html.includes('id="edit-group"'), true);
@@ -793,10 +793,10 @@ test("30. v3.1.0 (317->318): haptic 60ms coalesce, QS tile live sync, unified sw
   assert.deepEqual(groups, ["query", "workshop", "pro", "geek"]);
   const tools = [...d3.matchAll(/data-open-tool="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(tools, [
-    "transit-query", "checkup",
-    "clone", "batch-serial", "assets", "ntag-pwd", "lock",
+    "checkup",
+    "batch-serial", "assets", "ntag-pwd", "lock",
     "multi-ndef", "vcard-wifi", "uid-auto",
-    "m1", "root-status", "geek-rf", "geek-hce", "geek-ntag", "geek-apdu"
+    "m1", "root-status", "geek-hce", "geek-ntag", "geek-apdu"
   ]);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
@@ -827,7 +827,7 @@ test("31. v3.1.0 (318) Review P0/P1 & Minimalist Radars: out-of-order settling, 
     "Confirm dialog Back handling must run before closing tool sheet"
   );
   assert.equal(appSrc.includes("stopWriteAndScanBeforeTools()"), true);
-  assert.equal(appSrc.includes("writeSessionCtrl.markHardwareIdle()"), true);
+  assert.equal(appSrc.includes("writeSessionCtrl.markHardwareIdle("), true);
   assert.equal(appSrc.includes("group: next.group || c.group ||"), true, "Updating duplicate card must preserve group");
   assert.equal(appSrc.includes("isTempItem && isGlobalInfoHidden()"), true, "Global privacy hide must mask temp write sources");
   assert.equal(appSrc.includes("Math.hypot(dx, dy) > 10"), true, "Grid layout drag must support horizontal drag");
@@ -864,4 +864,112 @@ test("32. v3.1.0 (319): fix WalletWidgetProvider topCards scope, remove radar lo
   assert.equal(appSrc.includes("长按清除内容"), false, "Long-press clear hint must be removed");
   assert.equal(appSrc.includes('el("scan-collapse-btn")'), true);
   assert.equal(appSrc.includes('el("scan-body-clear-btn")'), true);
+});
+
+
+test("33. v3.1.0 (320) Session Ownership & Boundary Hardening: strict write/scan tokens, settling retry guard, keyboard exit-sync, serial transition/unverified recovery & checkup reset", () => {
+  // 1. Runtime test: writeSessionCtrl blocks retry during settling and rejects sessionless/mismatched-label callbacks
+  const ctrl = createWriteSessionController();
+  const s1 = ctrl.start({ sourceId: "c0", label: "Card A", ndefBase64: "QUFB", operation: "write" }, () => true);
+  assert.equal(s1.ok, true);
+  ctrl.markHardwareIdle(null, 0);
+  assert.equal(ctrl.isLocked(), false);
+  assert.equal(ctrl.isSettling(), true);
+
+  const retryWhileSettling = ctrl.start({ sourceId: "c0", label: "Card A", ndefBase64: "QUFB", operation: "write" }, () => true);
+  assert.equal(retryWhileSettling.ok, false, "Must reject starting a new write while previous single-shot session is settling");
+  assert.equal(retryWhileSettling.reason, "settling");
+
+  const emptySid = ctrl.resolveCallback({ ok: true, opId: 1, label: "write" });
+  assert.equal(emptySid.matched, false, "Sessionless callback must never claim guarded write session");
+
+  const wrongLabel = ctrl.resolveCallback({ ok: true, sessionId: s1.session.sessionId, opId: 1, label: "batch" });
+  assert.equal(wrongLabel.matched, false, "Mismatched operation label must be rejected");
+
+  const settled = ctrl.resolveCallback({ ok: true, sessionId: s1.session.sessionId, opId: 7, label: "write" });
+  assert.equal(settled.matched, true, "Original settling session callback must settle cleanly");
+  assert.equal(ctrl.isSettling(), false);
+
+  // 2. Static checks across native & web modules
+  const nfcKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NfcSessionController.kt"), "utf8");
+  assert.equal(nfcKt.includes("fun startScanSession("), true);
+  assert.equal(nfcKt.includes("fun stopScanSession("), true);
+  assert.equal(nfcKt.includes('inspected.put("scanSessionId", opScanSid)'), true);
+
+  const ndefKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NdefCodec.kt"), "utf8");
+  assert.equal(ndefKt.includes('put("ndefReadStatus", ndefReadStatus)'), true);
+  assert.equal(ndefKt.includes('"read_error"'), true);
+
+  const labSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/lab.mjs"), "utf8");
+  assert.equal(labSrc.includes("lab_lock_"), true, "Permanent lock must allocate guarded sessionId");
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("if (e.target !== e.currentTarget || e.repeat) return;"), true, "Write radar keydown must ignore bubbled child button Enter/Space");
+  assert.equal(appSrc.includes('resSid.startsWith("serial_")'), true, "onTagWritten must strictly route by sessionId prefix");
+  assert.equal(appSrc.includes('resSid.startsWith("lab_lock_")'), true);
+  assert.equal(appSrc.includes("writeSessionCtrl.isSettling()"), true);
+
+  const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
+  assert.equal(proSrc.includes("function clearCheckupResult()"), true);
+  assert.equal(proSrc.includes('serialState = "transitioning"'), true);
+  assert.equal(proSrc.includes('serialState = "paused_unverified"'), true);
+  assert.equal(proSrc.includes("SERIAL_MAX_ITEMS"), true);
+  assert.equal(proSrc.includes('syncReason = "read_error"'), true);
+});
+
+
+test("34. v3.1.0 (321) Streamlined UI Polish: unified Write section headings, single NFC Tools entry, 5x seg-2 two-column controls, wrapping detail title & clean getAppVersion", () => {
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('id="write-more-tools"'), false);
+  assert.equal((html.match(/class="write-section-title"/g) || []).length, 2);
+  for (const sid of ["tpl-move-seg", "tpl-home-seg", "lab-hce-seg", "serial-mode-seg", "serial-kind-seg"]) {
+    assert.equal(html.includes(`class="seg-control seg-2" id="${sid}"`), true, `${sid} must use seg-2`);
+  }
+  assert.equal(html.includes('id="detail-7"'), false, "Keep About section directly on Settings home without extra subpage");
+
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes('[data-panel="write"] .write-section-title'), true);
+  assert.equal(css.includes('.seg-2 .seg-choice'), true);
+  assert.equal(css.includes('.lab-subtabs'), false, "Obsolete .lab-subtabs CSS should be cleaned up");
+  assert.equal(css.includes('.write-more-link'), false, "Obsolete .write-more-link CSS should be cleaned up");
+
+  const bridgeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"), "utf8");
+  assert.equal(bridgeKt.includes('"3.0.0"'), false, "getAppVersion must not hardcode stale 3.0.0 fallback");
+});
+
+
+test("35. v3.1.0 (322) Final Streamline + Autofill Off + Bank Card Privacy/Manual Fill + Frictionless Root Emulation", () => {
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes("IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS"), true, "WebView must disable cross-app Android Autofill");
+  assert.equal(mainKt.includes("saveFormData = false"), true);
+
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('id="card-form" class="clean-form" autocomplete="off"'), true);
+  assert.equal(html.includes('id="rt-fill-form"'), true, "Bank/transit card must provide explicit 填充到表单 button");
+  assert.equal(html.includes('id="scan-generic-rows"'), true, "Generic tag rows must be isolated/hidden on bank/transit scan");
+  assert.equal(html.includes('id="checkup-asset"'), true, "Unified checkup must include linked sticker asset status");
+  assert.equal(html.includes('id="lab-inspect-btn"'), false, "Old duplicate lab-inspect must be removed");
+  assert.equal(html.includes('data-open-tool="transit-query"'), false, "Duplicate standalone transit-query tool must be removed");
+  assert.equal(html.includes('data-open-tool="clone"'), false, "Duplicate standalone clone tool must be removed");
+  assert.equal(html.includes('data-open-tool="geek-rf"'), false, "geek-rf must be folded into root-status");
+  assert.equal(html.includes('id="geek-fold-rf"'), true, "RF manual override fold must live inside root-status");
+
+  assert.equal(fs.existsSync(path.resolve("tools")), false, "Obsolete tools/ directory must be removed");
+
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes(".workshop-grid"), false);
+  assert.equal(css.includes(".read-quick-strip"), false);
+  assert.equal(css.includes(".scan-health-box"), false);
+  assert.equal(css.includes(".quick-emulate-btn.is-transitioning"), true);
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("function openAdvSection("), false, "Dead openAdvSection must be removed");
+  assert.equal(appSrc.includes("if (card.ndefBase64 || card.uid) {"), true, "Root-only cards must have clickable inline quick-emulate-btn");
+  assert.equal(appSrc.includes("cancelFocusRootAutoStart()"), true, "Fullscreen Root swipe 500ms debounce must be wired");
+  assert.equal(appSrc.includes("const isTransitOrBank = Boolean(info.transitInfo?.ok);"), true);
+  assert.equal(appSrc.includes("onFillTransitToForm(res, smartName)"), true);
+
+  const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
+  assert.equal(proSrc.includes("function buildTransitCardName(res)"), true);
+  assert.equal(proSrc.includes("lookupStickerAsset(res.uid, res)"), true, "Unified checkup must verify live sticker asset");
 });
