@@ -221,15 +221,15 @@ object NtagHardwareEngine {
             val cfg0 = cfgRead.copyOfRange(0, 4)
             val cfg1 = cfgRead.copyOfRange(4, 8)
 
-            // 1. Write PWD (4 bytes)
-            nfcA.transceive(byteArrayOf(0xA2.toByte(), spec.pwdPage.toByte(), newPwd[0], newPwd[1], newPwd[2], newPwd[3]))
-            // 2. Write PACK ('V','L', 0, 0)
-            nfcA.transceive(byteArrayOf(0xA2.toByte(), spec.packPage.toByte(), 0x56, 0x4C, 0x00, 0x00))
-            // 3. Write ACCESS (bit7 = PROT: 1=read+write protect, 0=write protect only; AUTHLIM=0 unlimited)
-            val accessByte = if (protectRead) 0x80.toByte() else 0x00.toByte()
-            nfcA.transceive(byteArrayOf(0xA2.toByte(), spec.cfg1Page.toByte(), accessByte, cfg1[1], cfg1[2], cfg1[3]))
+            // 1. Write PWD (4 bytes) with 0x0A ACK check
+            writePageChecked(nfcA, spec.pwdPage, newPwd[0], newPwd[1], newPwd[2], newPwd[3], "PWD")
+            // 2. Write PACK ('V','L', 0, 0) with 0x0A ACK check
+            writePageChecked(nfcA, spec.packPage, 0x56, 0x4C, 0x00, 0x00, "PACK")
+            // 3. Write ACCESS: preserve lower 7 bits (NFC_CNT_EN / AUTHLIM etc.) and set bit7 = PROT
+            val accessByte = ((cfg1[0].toInt() and 0x7F) or (if (protectRead) 0x80 else 0x00)).toByte()
+            writePageChecked(nfcA, spec.cfg1Page, accessByte, cfg1[1], cfg1[2], cfg1[3], "ACCESS")
             // 4. Write AUTH0 = 0x04 (protect all user data pages starting from page 4)
-            nfcA.transceive(byteArrayOf(0xA2.toByte(), spec.cfg0Page.toByte(), cfg0[0], cfg0[1], cfg0[2], 0x04))
+            writePageChecked(nfcA, spec.cfg0Page, cfg0[0], cfg0[1], cfg0[2], 0x04, "AUTH0")
 
             JSONObject().apply {
                 put("ok", true)
@@ -262,9 +262,10 @@ object NtagHardwareEngine {
             val cfg0 = cfgRead.copyOfRange(0, 4)
             val cfg1 = cfgRead.copyOfRange(4, 8)
 
-            // Disable AUTH0 (0xFF) & clear PROT bit
-            nfcA.transceive(byteArrayOf(0xA2.toByte(), spec.cfg0Page.toByte(), cfg0[0], cfg0[1], cfg0[2], 0xFF.toByte()))
-            nfcA.transceive(byteArrayOf(0xA2.toByte(), spec.cfg1Page.toByte(), 0x00, cfg1[1], cfg1[2], cfg1[3]))
+            // Disable AUTH0 (0xFF) & clear PROT bit while preserving lower 7 ACCESS bits
+            writePageChecked(nfcA, spec.cfg0Page, cfg0[0], cfg0[1], cfg0[2], 0xFF.toByte(), "AUTH0")
+            val clearedAccess = (cfg1[0].toInt() and 0x7F).toByte()
+            writePageChecked(nfcA, spec.cfg1Page, clearedAccess, cfg1[1], cfg1[2], cfg1[3], "ACCESS")
 
             JSONObject().apply {
                 put("ok", true)
@@ -300,6 +301,23 @@ object NtagHardwareEngine {
             fail("密码验证失败：${e.message ?: "认证拒绝"}")
         } finally {
             try { nfcA.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun writePageChecked(
+        nfcA: NfcA,
+        page: Int,
+        b0: Byte,
+        b1: Byte,
+        b2: Byte,
+        b3: Byte,
+        label: String
+    ) {
+        val resp = nfcA.transceive(byteArrayOf(0xA2.toByte(), page.toByte(), b0, b1, b2, b3))
+        val ackOk = resp != null && resp.isNotEmpty() && (resp[0].toInt() and 0x0F) == 0x0A
+        if (!ackOk) {
+            val got = if (resp == null || resp.isEmpty()) "无应答" else NdefCodec.bytesToHex(resp, " ")
+            throw IllegalStateException("$label 页写入被拒绝（未收到 ACK 0x0A，返回：$got）")
         }
     }
 

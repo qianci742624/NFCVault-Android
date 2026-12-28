@@ -1,5 +1,8 @@
 package com.nfcvault.app
 
+import android.util.Log
+import android.content.IntentFilter
+import android.content.BroadcastReceiver
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -22,6 +25,49 @@ import androidx.core.content.ContextCompat
  * bar notification with a one-tap "停止模拟" button.
  */
 class HceKeepAliveService : Service() {
+
+    private var screenOffRegistered = false
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_SCREEN_OFF) return
+            val store = VaultStore(applicationContext)
+            if (!store.isStopHceOnLockEnabled()) return
+            if (store.getActiveHceCardId().isNotEmpty()) {
+                store.clearActiveHce()
+                notifyExternalHceStateChanged(applicationContext)
+                onStoppedFromNotification?.invoke()
+            }
+            stopSelfSafely()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        try {
+            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(screenOffReceiver, filter)
+            }
+            screenOffRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "register screenOffReceiver failed", e)
+        }
+    }
+
+    override fun onDestroy() {
+        if (screenOffRegistered) {
+            try {
+                unregisterReceiver(screenOffReceiver)
+            } catch (e: Exception) {
+                Log.w(TAG, "unregister screenOffReceiver failed", e)
+            }
+            screenOffRegistered = false
+        }
+        super.onDestroy()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -57,7 +103,8 @@ class HceKeepAliveService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "startForeground denied", e)
             // Gracefully fall back without crashing if OS denies FGS start
             stopSelf()
             return START_NOT_STICKY
@@ -69,7 +116,8 @@ class HceKeepAliveService : Service() {
     private fun stopSelfSafely() {
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "stopForeground failed", e)
         }
         stopSelf()
     }
@@ -118,6 +166,7 @@ class HceKeepAliveService : Service() {
     }
 
     companion object {
+        private const val TAG = "HceKeepAliveService"
         private const val CHANNEL_ID = "nfcvault_hce_bg"
         private const val NOTIFICATION_ID = 4301
         private const val ACTION_SYNC = "com.nfcvault.app.action.SYNC_BG_HCE"
@@ -144,7 +193,8 @@ class HceKeepAliveService : Service() {
                 }
                 try {
                     ContextCompat.startForegroundService(appCtx, intent)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "startForegroundService failed", e)
                 }
             } else {
                 stop(appCtx)
@@ -158,7 +208,8 @@ class HceKeepAliveService : Service() {
                     appCtx,
                     ComponentName(appCtx, NfcQuickTileService::class.java)
                 )
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "requestTileRefresh failed", e)
             }
         }
 
@@ -166,7 +217,8 @@ class HceKeepAliveService : Service() {
             val appCtx = context.applicationContext
             try {
                 appCtx.stopService(Intent(appCtx, HceKeepAliveService::class.java))
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "stopService failed", e)
             }
             requestTileRefresh(appCtx)
         }

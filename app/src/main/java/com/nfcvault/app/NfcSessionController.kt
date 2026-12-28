@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import java.util.concurrent.RejectedExecutionException
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -63,8 +64,20 @@ internal class NfcSessionController(
     @Volatile private var postScanShieldUntil: Long = 0L
     @Volatile private var foreground: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun executeSafe(executor: ExecutorService, label: String, task: () -> Unit): Boolean {
+        if (executor.isShutdown) return false
+        return try {
+            executor.execute(task)
+            true
+        } catch (e: RejectedExecutionException) {
+            Log.w(TAG, "Executor rejected NFC task [$label]", e)
+            false
+        }
+    }
+
     private val releaseShieldRunnable = Runnable {
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             if (foreground && nfcMode == MODE_IDLE && store.getActiveHceCardId().isEmpty()) {
                 syncNfcRoutingInternal(force = true)
             }
@@ -79,7 +92,7 @@ internal class NfcSessionController(
             if (!foreground || intent.action != NfcAdapter.ACTION_ADAPTER_STATE_CHANGED) return
             val state = intent.getIntExtra(NfcAdapter.EXTRA_ADAPTER_STATE, -1)
             if (state == NfcAdapter.STATE_ON && nfcAdapter?.isEnabled == true) {
-                nfcExecutor.execute {
+                executeSafe(nfcExecutor, "nfc") {
                     syncNfcRoutingInternal(force = true)
                     pushHardwareStatus()
                 }
@@ -121,7 +134,7 @@ internal class NfcSessionController(
 
         deliverIncoming()
         NdefHceService.onTapCompleted = {
-            nfcExecutor.execute { hapticTick(false) }
+            executeSafe(nfcExecutor, "nfc") { hapticTick(false) }
             dispatchEvent("onEmulationTapped", "{}")
         }
         NdefHceService.onApduStatus = { msg ->
@@ -131,19 +144,19 @@ internal class NfcSessionController(
             dispatchEvent("onApduPacket", packetJson)
         }
         HceKeepAliveService.onStoppedFromNotification = {
-            nfcExecutor.execute {
+            executeSafe(nfcExecutor, "nfc") {
                 if (foreground) syncNfcRoutingInternal(force = true)
                 pushHardwareStatus()
                 dispatchEvent("onBackgroundStopped", "{}")
             }
         }
         HceKeepAliveService.onExternalHceStateChanged = {
-            nfcExecutor.execute {
+            executeSafe(nfcExecutor, "nfc") {
                 if (foreground) syncNfcRoutingInternal(force = true)
                 pushHardwareStatus()
             }
         }
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             HceKeepAliveService.sync(activity.applicationContext, store)
             syncNfcRoutingInternal(force = true)
             pushHardwareStatus()
@@ -171,7 +184,7 @@ internal class NfcSessionController(
         // Only issue NFC teardown IPC if we actually enabled a hardware mode;
         // avoids forcing NfcService RF polling restart when idle (e.g., sticker launching Alipay).
         if (readerModeActive || listenOnlyActive || preferredServiceActive) {
-            nfcExecutor.execute {
+            executeSafe(nfcExecutor, "nfc") {
                 disableReaderModeIfActive()
                 resetDiscoveryTechIfActive()
                 unsetPreferredServiceIfActive()
@@ -183,22 +196,22 @@ internal class NfcSessionController(
         if (!store.isBackgroundEmulationEnabled()) {
             if (store.getActiveHceCardId().isNotEmpty()) {
                 store.clearActiveHce()
-                nfcExecutor.execute { HceKeepAliveService.stop(activity.applicationContext) }
+                executeSafe(nfcExecutor, "nfc") { HceKeepAliveService.stop(activity.applicationContext) }
                 dispatchEvent("onBackgroundStopped", "{}")
             }
         } else if (store.getActiveHceCardId().isNotEmpty()) {
-            nfcExecutor.execute { HceKeepAliveService.sync(activity.applicationContext, store) }
+            executeSafe(nfcExecutor, "nfc") { HceKeepAliveService.sync(activity.applicationContext, store) }
         }
     }
 
     fun syncKeepAliveAsync() {
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             HceKeepAliveService.sync(activity.applicationContext, store)
         }
     }
 
     fun syncExternalStateOnFocus() {
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             if (foreground) syncNfcRoutingInternal(force = true)
             pushHardwareStatus()
         }
@@ -207,7 +220,7 @@ internal class NfcSessionController(
     fun onDestroy(isChangingConfigurations: Boolean = false) {
         HceKeepAliveService.onStoppedFromNotification = null
         HceKeepAliveService.onExternalHceStateChanged = null
-        mainHandler.removeCallbacks(releaseShieldRunnable)
+        mainHandler.removeCallbacksAndMessages(null)
         if (!isChangingConfigurations && !store.isBackgroundEmulationEnabled()) {
             store.clearActiveHce()
             HceKeepAliveService.stop(activity.applicationContext)
@@ -243,11 +256,11 @@ internal class NfcSessionController(
         if (SystemClock.elapsedRealtime() < ignoreUntil && uid == justWrittenUid) return
         cancelWrite()
         nfcMode = MODE_IDLE
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             syncNfcRoutingInternal()
             pushHardwareStatus()
         }
-        bgExecutor.execute {
+        executeSafe(bgExecutor, "bg") {
             val info = try {
                 NdefCodec.inspectTag(tag)
             } catch (e: Exception) {
@@ -289,7 +302,7 @@ internal class NfcSessionController(
             if (toolName == "uid_auto") {
                 val inspected = NdefCodec.inspectTag(tag)
                 inspected.put("tool", "uid_auto")
-                nfcExecutor.execute { hapticTick(false) }
+                executeSafe(nfcExecutor, "nfc") { hapticTick(false) }
                 dispatchEvent("onUidAutoTag", inspected.toString())
                 return
             }
@@ -362,7 +375,7 @@ internal class NfcSessionController(
                 }
             }
             dispatchEvent("onProToolResult", result.toString())
-            nfcExecutor.execute {
+            executeSafe(nfcExecutor, "nfc") {
                 hapticTick(ok)
                 syncNfcRoutingInternal()
                 pushHardwareStatus()
@@ -405,7 +418,7 @@ internal class NfcSessionController(
             }
             val ok = result.optBoolean("ok")
             dispatchEvent("onTagWritten", result.toString())
-            nfcExecutor.execute {
+            executeSafe(nfcExecutor, "nfc") {
                 hapticTick(ok)
                 if (nfcMode != MODE_WRITE) syncNfcRoutingInternal()
                 pushHardwareStatus()
@@ -427,7 +440,7 @@ internal class NfcSessionController(
         val inspected = NdefCodec.inspectTag(tag)
         if (opScanSid.isNotEmpty()) inspected.put("scanSessionId", opScanSid)
         if (opScanPurpose.isNotEmpty()) inspected.put("scanPurpose", opScanPurpose)
-        nfcExecutor.execute { hapticTick(false) }
+        executeSafe(nfcExecutor, "nfc") { hapticTick(false) }
         dispatchEvent("onTagScanned", inspected.toString())
     }
 
@@ -470,7 +483,7 @@ internal class NfcSessionController(
             proToolSessionId = incomingSid.ifBlank { "nat_pro_${++proToolSeq}" }
             nfcMode = MODE_PRO_TOOL
         }
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             syncNfcRoutingInternal()
             pushHardwareStatus()
         }
@@ -483,7 +496,7 @@ internal class NfcSessionController(
             lastTagAtMs = 0L
             clearProToolInternal()
         }
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             syncNfcRoutingInternal()
             pushHardwareStatus()
         }
@@ -554,7 +567,7 @@ internal class NfcSessionController(
             scanPurpose = purpose.ifBlank { "read" }
             nfcMode = MODE_READ
         }
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             syncNfcRoutingInternal()
             pushHardwareStatus()
         }
@@ -572,7 +585,7 @@ internal class NfcSessionController(
             scanSessionId = ""
             scanPurpose = ""
         }
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             syncNfcRoutingInternal()
             pushHardwareStatus()
         }
@@ -621,7 +634,7 @@ internal class NfcSessionController(
             pendingWriteExpectedTag = expectedObj
             nfcMode = MODE_WRITE
         }
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             syncNfcRoutingInternal()
             pushHardwareStatus()
         }
@@ -637,7 +650,7 @@ internal class NfcSessionController(
             lastTagAtMs = 0L
             cancelWrite()
         }
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             syncNfcRoutingInternal()
             pushHardwareStatus()
         }
@@ -655,7 +668,7 @@ internal class NfcSessionController(
         store.setActiveHceCard(cardId, ndefBase64, cardName)
         requestQuickTileUpdate()
         WalletWidgetProvider.requestUpdate(activity.applicationContext)
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             HceKeepAliveService.sync(activity.applicationContext, store)
             syncNfcRoutingInternal()
             pushHardwareStatus()
@@ -667,7 +680,7 @@ internal class NfcSessionController(
         store.clearActiveHce()
         requestQuickTileUpdate()
         WalletWidgetProvider.requestUpdate(activity.applicationContext)
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             HceKeepAliveService.stop(activity.applicationContext)
             syncNfcRoutingInternal()
             pushHardwareStatus()
@@ -676,7 +689,7 @@ internal class NfcSessionController(
 
     fun setBackgroundEmulation(enabled: Boolean) {
         store.setBackgroundEmulationEnabled(enabled)
-        nfcExecutor.execute {
+        executeSafe(nfcExecutor, "nfc") {
             if (enabled) {
                 HceKeepAliveService.sync(activity.applicationContext, store)
             } else {

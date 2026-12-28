@@ -3,7 +3,7 @@
  */
 
 import { bridge, hwState, registerVaultEvents } from "./nfc.mjs";
-import { logError } from "./storage.mjs";
+import { escapeHtml, logError } from "./storage.mjs";
 
 const ASSET_TRACK_KEY = "nfcvault-sticker-assets-v1";
 const UID_AUTO_KEY = "nfcvault-uid-automation-v1";
@@ -425,6 +425,18 @@ export function transitionSerialQueue(prevState, event) {
   return { state: prev, logEntry: null, outcome: "ignored" };
 }
 
+export function buildStickerAssetMetaHtml({ cardName = "", tagUid = "", timeText = "", outOfSync = false, cardMissing = false } = {}) {
+  const badgeHtml = cardMissing
+    ? `<span class="lab-badge is-warn">原卡已删</span>`
+    : outOfSync
+      ? `<span class="lab-badge is-warn">待同步</span>`
+      : `<span class="lab-badge">已同步</span>`;
+  return (
+    `<div class="asset-title-line"><strong>${escapeHtml(cardName)}</strong>${badgeHtml}</div>` +
+    `<span class="micro-note">贴纸 UID ${escapeHtml(tagUid)} · ${escapeHtml(timeText)}</span>`
+  );
+}
+
 export function createProToolsController(ctx) {
   const {
     el,
@@ -718,13 +730,13 @@ export function createProToolsController(ctx) {
     btn.setAttribute("aria-expanded", String(expanded));
     btn.textContent = expanded ? "隐藏 ▴" : "展开 ▾";
     if (persist) {
-      try { localStorage.setItem(SCENE_EXPANDED_KEY, expanded ? "1" : "0"); } catch {}
+      try { localStorage.setItem(SCENE_EXPANDED_KEY, expanded ? "1" : "0"); } catch (err) { console.warn("[NFCVault:pro.saveScene]", err); }
     }
   }
 
   (() => {
     let savedExpanded = false;
-    try { savedExpanded = localStorage.getItem(SCENE_EXPANDED_KEY) === "1"; } catch {}
+    try { savedExpanded = localStorage.getItem(SCENE_EXPANDED_KEY) === "1"; } catch (err) { console.warn("[NFCVault:pro.loadScene]", err); }
     applySceneGridExpanded(savedExpanded, false);
     el("scene-tpl-toggle")?.addEventListener("click", () => {
       const grid = el("scene-tpl-grid");
@@ -902,8 +914,8 @@ export function createProToolsController(ctx) {
       const row = document.createElement("div");
       row.className = "transit-log-row";
       row.innerHTML =
-        `<div><strong>${log.type}</strong><span class="micro-note">${log.time}</span></div>` +
-        `<strong class="${log.isTopUp ? "amt-in" : "amt-out"}">${log.amount}</strong>`;
+        `<div><strong>${escapeHtml(log.type)}</strong><span class="micro-note">${escapeHtml(log.time)}</span></div>` +
+        `<strong class="${log.isTopUp ? "amt-in" : "amt-out"}">${escapeHtml(log.amount)}</strong>`;
       logsEl.append(row);
     }
     if (arr.length > 3) {
@@ -1282,10 +1294,10 @@ export function createProToolsController(ctx) {
       item.type = "button";
       item.className = "hex-page-row" + (row.locked ? " is-locked" : "");
       item.innerHTML =
-        `<span class="hex-pg-num">P${String(row.page).padStart(3, "0")}</span>` +
-        `<code class="hex-pg-bytes">${row.hex}</code>` +
-        `<code class="hex-pg-ascii">${row.ascii || ""}</code>` +
-        `<span class="hex-pg-tag">${row.region || ""}</span>`;
+        `<span class="hex-pg-num">P${escapeHtml(String(row.page).padStart(3, "0"))}</span>` +
+        `<code class="hex-pg-bytes">${escapeHtml(row.hex)}</code>` +
+        `<code class="hex-pg-ascii">${escapeHtml(row.ascii || "")}</code>` +
+        `<span class="hex-pg-tag">${escapeHtml(row.region || "")}</span>`;
       item.addEventListener("click", () => {
         if (row.page >= 4 && !row.locked) {
           el("ntag-write-page-num").value = String(row.page);
@@ -1372,7 +1384,8 @@ export function createProToolsController(ctx) {
     for (const sec of res.sectors || []) {
       lines.push(`\n[扇区 ${String(sec.sector).padStart(2, "0")}] ${sec.unlocked ? `已解密 (KeyA=${sec.keyA || "-"} KeyB=${sec.keyB || "-"})` : "加密（未命中字典）"}`);
       for (const blk of sec.blocks || []) {
-        lines.push(`  B${String(blk.block).padStart(2, "0")}${blk.isTrailer ? "*" : " "} ${blk.hex}`);
+        const displayHex = blk.unread ? "[未解密/读取失败]" : blk.hex;
+        lines.push(`  B${String(blk.block).padStart(2, "0")}${blk.isTrailer ? "*" : " "} ${displayHex}`);
       }
     }
     pre.textContent = lines.join("\n");
@@ -1596,7 +1609,7 @@ export function createProToolsController(ctx) {
       row.className = "asset-row";
       const info = document.createElement("div");
       info.className = "asset-meta";
-      info.innerHTML = `<strong>${rule.label || rule.uid}</strong><span class="micro-note">UID ${rule.uid} → ${rule.actionSummary}</span>`;
+      info.innerHTML = `<strong>${escapeHtml(rule.label || rule.uid)}</strong><span class="micro-note">UID ${escapeHtml(rule.uid)} → ${escapeHtml(rule.actionSummary)}</span>`;
       const del = document.createElement("button");
       del.type = "button";
       del.className = "mini-action danger-mini";
@@ -1734,14 +1747,13 @@ export function createProToolsController(ctx) {
 
       const meta = document.createElement("div");
       meta.className = "asset-meta";
-      const badgeHtml = !card
-        ? `<span class="lab-badge is-warn">原卡已删</span>`
-        : outOfSync
-          ? `<span class="lab-badge is-warn">待同步</span>`
-          : `<span class="lab-badge">已同步</span>`;
-      meta.innerHTML =
-        `<div class="asset-title-line"><strong>${card?.name || rec.cardName}</strong>${badgeHtml}</div>` +
-        `<span class="micro-note">贴纸 UID ${rec.tagUid} · ${fmtShortTime(rec.writtenAt)}</span>`;
+      meta.innerHTML = buildStickerAssetMetaHtml({
+        cardName: card?.name || rec.cardName,
+        tagUid: rec.tagUid,
+        timeText: fmtShortTime(rec.writtenAt),
+        outOfSync,
+        cardMissing: !card,
+      });
 
       const actions = document.createElement("div");
       actions.className = "asset-actions";
@@ -1809,8 +1821,8 @@ export function createProToolsController(ctx) {
       const meta = document.createElement("div");
       meta.className = "asset-meta";
       meta.innerHTML =
-        `<strong>${rule.label || "自定义规则"}</strong>` +
-        `<span class="micro-note">RX ${rule.matchPrefix}* → TX ${rule.responseHex}</span>`;
+        `<strong>${escapeHtml(rule.label || "自定义规则")}</strong>` +
+        `<span class="micro-note">RX ${escapeHtml(rule.matchPrefix)}* → TX ${escapeHtml(rule.responseHex)}</span>`;
       const del = document.createElement("button");
       del.type = "button";
       del.className = "mini-action danger-mini";
@@ -2196,7 +2208,7 @@ export function createProToolsController(ctx) {
     const wasActive = serialMachine.active;
     applySerialTransition({ type: "STOP" });
     if (wasActive) {
-      try { bridge?.stopWriteMode?.(); } catch {}
+      try { bridge?.stopWriteMode?.(); } catch (err) { console.warn("[NFCVault:pro.stopWrite]", err); }
     }
     syncSerialUi();
     if (!silent && wasActive) {
@@ -2209,7 +2221,7 @@ export function createProToolsController(ctx) {
     if (!serialMachine.active || !expectedBatchId || expectedBatchId !== serialMachine.batchId) return;
     if (serialMachine.index >= serialMachine.queue.length) {
       applySerialTransition({ type: "FINISH" });
-      try { bridge?.stopWriteMode?.(); } catch {}
+      try { bridge?.stopWriteMode?.(); } catch (err) { console.warn("[NFCVault:pro.stopWrite]", err); }
       syncSerialUi();
       const view = summarizeSerialQueue(serialMachine);
       if (view.finishedText) {
@@ -2275,7 +2287,7 @@ export function createProToolsController(ctx) {
       if (logEl) {
         const row = document.createElement("div");
         row.className = "asset-row";
-        row.innerHTML = `<div class="asset-meta"><strong>#${logEntry.index + 1} · ${String(logEntry.value).replace(/</g, "&lt;")}</strong><span class="micro-note">${logEntry.note}</span></div><span class="lab-badge${logEntry.isWarn ? " is-warn" : ""}">${logEntry.badge}</span>`;
+        row.innerHTML = `<div class="asset-meta"><strong>#${logEntry.index + 1} · ${escapeHtml(logEntry.value)}</strong><span class="micro-note">${escapeHtml(logEntry.note)}</span></div><span class="lab-badge${logEntry.isWarn ? " is-warn" : ""}">${escapeHtml(logEntry.badge)}</span>`;
         logEl.prepend(row);
       }
     }
@@ -2284,11 +2296,11 @@ export function createProToolsController(ctx) {
       syncSerialUi();
       serialNextTimer = setTimeout(() => armCurrentSerialItem(batchSnap), 260);
     } else if (outcome === "unverified") {
-      try { bridge?.stopWriteMode?.(); } catch {}
+      try { bridge?.stopWriteMode?.(); } catch (err) { console.warn("[NFCVault:pro.stopWrite]", err); }
       syncSerialUi();
       setStatus("serial-status", `第 ${serialMachine.index + 1} 张已写入但回读未通过，已暂停！请核对后选择「确认并继续」或「重试本条」`, "error");
     } else {
-      try { bridge?.stopWriteMode?.(); } catch {}
+      try { bridge?.stopWriteMode?.(); } catch (err) { console.warn("[NFCVault:pro.stopWrite]", err); }
       syncSerialUi();
       setStatus("serial-status", `第 ${serialMachine.index + 1} 张写入失败（${res?.message || "未写入"}），已暂停，可点击继续重试本条`, "error");
     }
@@ -2394,7 +2406,7 @@ export function createProToolsController(ctx) {
   el("serial-skip-btn")?.addEventListener("click", () => {
     if (!canSkipCurrentSerial()) return;
     clearSerialTimer();
-    try { bridge?.stopWriteMode?.(); } catch {}
+    try { bridge?.stopWriteMode?.(); } catch (err) { console.warn("[NFCVault:pro.stopWrite]", err); }
     applySerialTransition({ type: "SKIP" });
     syncSerialUi();
     armCurrentSerialItem(serialMachine.batchId);
@@ -2451,7 +2463,7 @@ export function createProToolsController(ctx) {
       chip.type = "button";
       chip.className = "m1-key-chip";
       chip.title = "点击删除该密钥";
-      chip.innerHTML = `<span>${key}</span><b>×</b>`;
+      chip.innerHTML = `<span>${escapeHtml(key)}</span><b>×</b>`;
       chip.addEventListener("click", () => {
         m1DictKeys = m1DictKeys.filter((k) => k !== key);
         persistM1Dict();

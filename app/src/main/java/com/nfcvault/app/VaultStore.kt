@@ -92,6 +92,11 @@ class VaultStore(context: Context) {
         prefs.edit().putBoolean(KEY_BG_EMULATION, enabled).apply()
     }
 
+    fun isStopHceOnLockEnabled(): Boolean = prefs.getBoolean(KEY_STOP_HCE_ON_LOCK, false)
+    fun setStopHceOnLockEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STOP_HCE_ON_LOCK, enabled).apply()
+    }
+
     fun isHapticEnabled(): Boolean = prefs.getBoolean(KEY_HAPTIC_ENABLED, true)
     fun getHapticPreferenceState(): Int {
         if (!prefs.contains(KEY_HAPTIC_ENABLED)) return -1
@@ -208,6 +213,7 @@ class VaultStore(context: Context) {
         private const val KEY_SYNC_FULL_RF = "sync_full_rf_enabled"
         private const val KEY_ACTIVE_HCE_NAME = "active_hce_name"
         private const val KEY_BG_EMULATION = "bg_emulation_enabled"
+        private const val KEY_STOP_HCE_ON_LOCK = "stop_hce_on_lock"
         private const val KEY_HAPTIC_ENABLED = "haptic_enabled"
         private const val KEY_DISCLAIMER_VERSION = "disclaimer_accepted_version"
         private const val KEY_QUICK_TILE_CARD_ID = "quick_tile_card_id"

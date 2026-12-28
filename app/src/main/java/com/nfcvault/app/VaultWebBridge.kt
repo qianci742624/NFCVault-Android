@@ -35,6 +35,8 @@ internal class VaultWebBridge(
     private val webDavOpSeq = AtomicLong(0L)
     @Volatile private var activeWebDavOpId: Long = 0L
 
+    private fun isAppLocked(): Boolean = appLockManager.needsUnlockOnResume()
+
     @JavascriptInterface
     fun systemAppearance(): String = JSONObject().apply {
         put("scale", activity.resources.configuration.fontScale.toDouble())
@@ -44,11 +46,6 @@ internal class VaultWebBridge(
             put("accent", String.format("#%06x", argb and 0xffffff))
         }
     }.toString()
-
-    @JavascriptInterface
-    fun onThemeChanged(mode: String, isDark: Boolean) {
-        onThemeChanged(mode, isDark, "")
-    }
 
     @JavascriptInterface
     fun onThemeChanged(mode: String, isDark: Boolean, bgHex: String) {
@@ -68,7 +65,7 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun triggerHaptic(heavy: Boolean) {
         if (!activity.isHapticEnabledInternal()) return
-        nfcExecutor.execute { activity.hapticTick(heavy) }
+        activity.executeSafe(nfcExecutor, "bridge.nfc") { activity.hapticTick(heavy) }
     }
 
     @JavascriptInterface
@@ -114,7 +111,7 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun deleteCardImage(fileName: String) {
         if (fileName.isBlank()) return
-        bgExecutor.execute {
+        activity.executeSafe(bgExecutor, "bridge.bg") {
             imageStore.deleteImage(fileName)
         }
     }
@@ -151,10 +148,16 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun getCardsJson(): String = store.getCardsJson()
+    fun getCardsJson(): String {
+        if (isAppLocked()) return "__NFCVAULT_READ_ERROR__:应用已锁定"
+        return store.getCardsJson()
+    }
 
     @JavascriptInterface
-    fun saveCardsJson(json: String): Boolean = store.saveCardsJson(json)
+    fun saveCardsJson(json: String): Boolean {
+        if (isAppLocked()) return false
+        return store.saveCardsJson(json)
+    }
 
     @JavascriptInterface
     fun encodeNdef(kind: String, value1: String, value2: String): String {
@@ -249,11 +252,6 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun activateHceCard(cardId: String, ndefBase64: String): Boolean {
-        return nfcController.activateHceCard(cardId, "NFC 贴纸", ndefBase64)
-    }
-
-    @JavascriptInterface
     fun activateHceCard(cardId: String, cardName: String, ndefBase64: String): Boolean {
         return nfcController.activateHceCard(cardId, cardName, ndefBase64)
     }
@@ -265,7 +263,8 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun probeRootAsync() {
-        bgExecutor.execute {
+        if (isAppLocked()) return
+        activity.executeSafe(bgExecutor, "bridge.bg") {
             val result = rootEngine.probeEnvironment()
             activity.dispatchEvent("onRootProbe", result.toString())
         }
@@ -273,7 +272,8 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun applyRootUidAsync(cardId: String, uid: String, sak: String) {
-        bgExecutor.execute {
+        if (isAppLocked()) return
+        activity.executeSafe(bgExecutor, "bridge.bg") {
             val result = rootEngine.applyStaticUid(cardId, uid, sak)
             nfcController.pushHardwareStatus()
             activity.dispatchEvent("onRootAction", result.toString())
@@ -282,7 +282,8 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun applyRootUidFullAsync(cardId: String, uid: String, sak: String, atqa: String, ats: String) {
-        bgExecutor.execute {
+        if (isAppLocked()) return
+        activity.executeSafe(bgExecutor, "bridge.bg") {
             val result = rootEngine.applyStaticUid(cardId, uid, sak, atqa, ats)
             nfcController.pushHardwareStatus()
             activity.dispatchEvent("onRootAction", result.toString())
@@ -291,12 +292,14 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun setSyncFullRf(enabled: Boolean) {
+        if (isAppLocked()) return
         store.setSyncFullRfEnabled(enabled)
     }
 
     @JavascriptInterface
     fun restoreRootUidAsync() {
-        bgExecutor.execute {
+        if (isAppLocked()) return
+        activity.executeSafe(bgExecutor, "bridge.bg") {
             val result = rootEngine.restoreDefaultUid()
             activity.runOnUiThread {
                 nfcController.pushHardwareStatus()
@@ -306,8 +309,15 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun setPreferredConfigPath(path: String) {
-        store.setPreferredConfigPath(path)
+    fun setPreferredConfigPath(path: String): Boolean {
+        if (isAppLocked()) return false
+        val clean = path.trim()
+        if (clean.isNotEmpty() && !RootUidEngine.isValidConfigPath(clean)) {
+            Log.w("VaultWebBridge", "Rejected invalid NFC config path")
+            return false
+        }
+        store.setPreferredConfigPath(clean)
+        return true
     }
 
     @JavascriptInterface
@@ -382,7 +392,12 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun setAppLockEnabled(enabled: Boolean): Boolean {
-        return appLockManager.setEnabled(activity, enabled)
+        if (isAppLocked()) return false
+        val ok = appLockManager.setEnabled(activity, enabled)
+        if (ok) {
+            activity.applyAppLockWindowSecurity(enabled)
+        }
+        return ok
     }
 
     @JavascriptInterface
@@ -390,8 +405,18 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun setBackgroundEmulation(enabled: Boolean) {
+        if (isAppLocked()) return
         if (enabled) activity.requestNotificationPermissionIfNeeded()
         nfcController.setBackgroundEmulation(enabled)
+    }
+
+    @JavascriptInterface
+    fun getStopHceOnLock(): Boolean = store.isStopHceOnLockEnabled()
+
+    @JavascriptInterface
+    fun setStopHceOnLock(enabled: Boolean) {
+        if (isAppLocked()) return
+        store.setStopHceOnLockEnabled(enabled)
     }
 
     @JavascriptInterface
@@ -410,9 +435,10 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun syncWebDavUploadAsync() {
+        if (isAppLocked()) return
         val opId = webDavOpSeq.incrementAndGet()
         activeWebDavOpId = opId
-        bgExecutor.execute {
+        activity.executeSafe(bgExecutor, "bridge.bg") {
             val snapshotJson = try {
                 archive.buildSnapshotWithImagesJson()
             } catch (e: Exception) {
@@ -437,9 +463,10 @@ internal class VaultWebBridge(
      */
     @JavascriptInterface
     fun syncWebDavDownloadAsync() {
+        if (isAppLocked()) return
         val opId = webDavOpSeq.incrementAndGet()
         activeWebDavOpId = opId
-        bgExecutor.execute {
+        activity.executeSafe(bgExecutor, "bridge.bg") {
             val (plainJson, err) = webDavManager.downloadDecryptedJson()
             if (plainJson == null) {
                 activity.dispatchEvent(
@@ -456,7 +483,7 @@ internal class VaultWebBridge(
                 preview.put("source", "webdav")
                 activity.dispatchEvent("onWebDavResult", preview.toString())
             } catch (e: Exception) {
-                archive.discard()
+                archive.discard(VaultArchive.SOURCE_WEBDAV)
                 activity.dispatchEvent(
                     "onWebDavResult",
                     JSONObject()
@@ -471,10 +498,11 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun finishWebDavRestore(commit: Boolean) {
+        if (isAppLocked()) return
         val opId = activeWebDavOpId
         if (!commit) {
-            bgExecutor.execute {
-                archive.discard()
+            activity.executeSafe(bgExecutor, "webdav.discard") {
+                archive.discard(VaultArchive.SOURCE_WEBDAV)
                 activity.dispatchEvent(
                     "onWebDavResult",
                     JSONObject().put("ok", true).put("opId", opId).put("cancelled", true).put("message", "已取消云端恢复").toString()
@@ -482,13 +510,14 @@ internal class VaultWebBridge(
             }
             return
         }
-        bgExecutor.execute {
+        activity.executeSafe(bgExecutor, "webdav.merge") {
             try {
-                val merged = archive.merge()
+                val merged = archive.merge(VaultArchive.SOURCE_WEBDAV)
                 activity.dispatchEvent(
                     "onWebDavResult",
                     JSONObject()
                         .put("ok", true)
+                        .put("opId", opId)
                         .put("merged", merged)
                         .put("message", "已安全合并 $merged 张云端卡片")
                         .toString()
@@ -498,6 +527,7 @@ internal class VaultWebBridge(
                     "onWebDavResult",
                     JSONObject()
                         .put("ok", false)
+                        .put("opId", opId)
                         .put("message", e.message ?: "云端合并失败，本地数据未改动")
                         .toString()
                 )
@@ -576,7 +606,7 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun fetchCoverImageAsync(url: String) {
-        bgExecutor.execute {
+        activity.executeSafe(bgExecutor, "bridge.bg") {
             val (fileName, err) = imageStore.fetchCoverFromUrl(url)
             val payload = JSONObject().apply {
                 put("ok", fileName != null)

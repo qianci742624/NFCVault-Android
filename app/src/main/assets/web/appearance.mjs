@@ -43,7 +43,7 @@ function segments(key,values) {
 }
 export function setupAppearance({ onEffectiveChange, onHaptic } = {}) {
   let state = {...defaults}, system = {};
-  try { Object.assign(state,JSON.parse(localStorage.getItem(storageKey))); } catch {}
+  try { Object.assign(state,JSON.parse(localStorage.getItem(storageKey))); } catch (err) { console.warn("[NFCVault:appearance.load]", err); }
   if (!Object.prototype.hasOwnProperty.call(fonts,state.font)) state.font="default";
   if (!Object.prototype.hasOwnProperty.call(styles,state.style)) state.style="vivid";
   if (!Object.prototype.hasOwnProperty.call(cardPatterns,state.cardPattern)) state.cardPattern="none";
@@ -79,7 +79,7 @@ export function setupAppearance({ onEffectiveChange, onHaptic } = {}) {
     byId("palette").append(b);
   }
   byId("palette").insertAdjacentHTML("beforeend",'<button type="button" id="custom-color" aria-label="自定义颜色">＋</button>');
-  const save=()=>{try {localStorage.setItem(storageKey,JSON.stringify(state));} catch {}};
+  const save=()=>{try {localStorage.setItem(storageKey,JSON.stringify(state));} catch (err) { console.warn("[NFCVault:appearance.save]", err); }};
   function update(key,value) {
     state[key]=value;
     save();refresh();

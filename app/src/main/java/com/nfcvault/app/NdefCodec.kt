@@ -93,24 +93,28 @@ object NdefCodec {
         val record = NdefRecord.createMime("application/vnd.wfa.wsc", wrapper.toByteArray())
         return NdefMessage(arrayOf(record)).toByteArray()
     }
+    private fun sanitizeVcardField(raw: String): String {
+        return raw.replace("\r", "").replace("\n", "").replace("\u0000", "").trim()
+    }
+
     fun buildVcardMessage(name: String, phone: String, email: String, url: String): ByteArray {
         val sb = StringBuilder()
         sb.append("BEGIN:VCARD\r\n")
         sb.append("VERSION:3.0\r\n")
-        val cleanName = name.trim()
+        val cleanName = sanitizeVcardField(name)
         if (cleanName.isNotEmpty()) {
             sb.append("FN:").append(cleanName).append("\r\n")
             sb.append("N:;").append(cleanName).append(";;;\r\n")
         }
-        val cleanPhone = phone.trim()
+        val cleanPhone = sanitizeVcardField(phone)
         if (cleanPhone.isNotEmpty()) {
             sb.append("TEL;TYPE=CELL:").append(cleanPhone).append("\r\n")
         }
-        val cleanEmail = email.trim()
+        val cleanEmail = sanitizeVcardField(email)
         if (cleanEmail.isNotEmpty()) {
             sb.append("EMAIL:").append(cleanEmail).append("\r\n")
         }
-        val cleanUrl = url.trim()
+        val cleanUrl = sanitizeVcardField(url)
         if (cleanUrl.isNotEmpty()) {
             sb.append("URL:").append(cleanUrl).append("\r\n")
         }
@@ -442,20 +446,6 @@ object NdefCodec {
         }
 
         val chipModel = detectChipModel(tag, sakHex, maxSize, techs)
-        var ntagCounter = -1
-        if (sakHex == "00" && "NfcA" in techs) {
-            try {
-                val nfcA = NfcA.get(tag)
-                if (nfcA != null) {
-                    nfcA.connect()
-                    nfcA.timeout = 400
-                    ntagCounter = NtagHardwareEngine.readCounterSafe(nfcA)
-                    nfcA.close()
-                }
-            } catch (_: Exception) {
-            }
-        }
-
         val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()
         var transitInfo: JSONObject? = null
         if (!hasNdef && "IsoDep" in techs) {
@@ -477,11 +467,12 @@ object NdefCodec {
                 atsHex = atsHex,
                 techs = techs,
                 chipModel = chipModel,
-                ntagCounter = ntagCounter
+                ntagCounter = -1
             )
         } catch (_: Exception) {
             null
         }
+        val ntagCounter = health?.optInt("counter", -1) ?: -1
 
         return JSONObject().apply {
             if (health != null) put("health", health)

@@ -33,11 +33,12 @@ object TagDiagnosticsEngine {
         var staticLocked = false
         var bccValid: Boolean? = null
         var versionInfo = ""
+        var resolvedCounter = ntagCounter
 
         val isM1 = "MifareClassic" in techs || sakHex in setOf("08", "18", "28", "88")
         val isNtag = sakHex == "00" && "NfcA" in techs
 
-        // 1. NTAG / Ultralight non-destructive probe (GET_VERSION + Static Lock + CC + CFG0)
+        // 1. Single NfcA session for NTAG / Ultralight (GET_VERSION + CFG0 + Static Lock/CC + NFC Counter)
         if (isNtag) {
             chipFamily = if (chipModel.contains("NTAG", ignoreCase = true)) chipModel else "NTAG / Ultralight"
             magicType = "普通 NTAG / Type 2 贴纸"
@@ -94,6 +95,10 @@ object TagDiagnosticsEngine {
                                 warnings.put("Capability Container 写权限已关闭")
                             }
                         }
+
+                        if (resolvedCounter < 0) {
+                            resolvedCounter = NtagHardwareEngine.readCounterSafe(nfcA)
+                        }
                     } finally {
                         try { nfcA.close() } catch (_: Exception) {}
                     }
@@ -121,31 +126,13 @@ object TagDiagnosticsEngine {
             }
             lockStatus = "扇区密钥访问控制"
 
-            var gen1aDetected = false
-            try {
-                val nfcA = NfcA.get(tag)
-                if (nfcA != null) {
-                    nfcA.connect()
-                    nfcA.timeout = 300
-                    try {
-                        try { nfcA.transceive(byteArrayOf(0x50, 0x00)) } catch (_: Exception) {}
-                        val r40 = try { nfcA.transceive(byteArrayOf(0x40)) } catch (_: Exception) { null }
-                        if (r40 != null && r40.size == 1 && (r40[0].toInt() and 0x0F) == 0x0A) {
-                            gen1aDetected = true
-                        }
-                    } finally {
-                        try { nfcA.close() } catch (_: Exception) {}
-                    }
-                }
-            } catch (_: Exception) {
-            }
-
+            // Read MifareClassic sector 0 / BCC FIRST so Gen1A HALT probe never disrupts standard M1 reads
             try {
                 val mc = MifareClassic.get(tag)
                 if (mc != null) {
-                    mc.connect()
-                    mc.timeout = 400
                     try {
+                        mc.connect()
+                        mc.timeout = 400
                         val authed = mc.authenticateSectorWithKeyA(0, MifareClassic.KEY_DEFAULT) ||
                             mc.authenticateSectorWithKeyB(0, MifareClassic.KEY_DEFAULT)
                         if (authed) {
@@ -161,6 +148,25 @@ object TagDiagnosticsEngine {
                         }
                     } finally {
                         try { mc.close() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            var gen1aDetected = false
+            try {
+                val nfcA = NfcA.get(tag)
+                if (nfcA != null) {
+                    try {
+                        nfcA.connect()
+                        nfcA.timeout = 300
+                        try { nfcA.transceive(byteArrayOf(0x50, 0x00)) } catch (_: Exception) {}
+                        val r40 = try { nfcA.transceive(byteArrayOf(0x40)) } catch (_: Exception) { null }
+                        if (r40 != null && r40.size == 1 && (r40[0].toInt() and 0x0F) == 0x0A) {
+                            gen1aDetected = true
+                        }
+                    } finally {
+                        try { nfcA.close() } catch (_: Exception) {}
                     }
                 }
             } catch (_: Exception) {
@@ -194,7 +200,7 @@ object TagDiagnosticsEngine {
 
         val summaryParts = mutableListOf(chipFamily, magicType)
         if (maxSize > 0) summaryParts.add("$ndefSize/$maxSize B ($capacityPct%)")
-        if (ntagCounter >= 0) summaryParts.add("计数 $ntagCounter")
+        if (resolvedCounter >= 0) summaryParts.add("计数 $resolvedCounter")
 
         return JSONObject().apply {
             put("chipFamily", chipFamily)
@@ -206,7 +212,7 @@ object TagDiagnosticsEngine {
             put("staticLocked", staticLocked)
             put("passwordProtected", passwordProtected)
             put("auth0Page", auth0Page)
-            put("counter", ntagCounter)
+            put("counter", resolvedCounter)
             if (bccValid != null) put("bccValid", bccValid)
             if (versionInfo.isNotEmpty()) put("versionHex", versionInfo)
             put("score", score)

@@ -46,7 +46,7 @@ export function setupLayouts(tick = () => {}) {
 
   function finish() {
     for (const [elNode, animation] of running.entries()) {
-      try { animation.cancel(); } catch {}
+      try { animation.cancel(); } catch (err) { console.warn("[NFCVault:layouts.cancel]", err); }
       elNode.style.willChange = "";
     }
     running.clear();
@@ -67,8 +67,8 @@ export function setupLayouts(tick = () => {}) {
     }
 
     if (!animate) return;
-    try { tick(); } catch {}
-    try { localStorage.setItem(LAYOUT_STORAGE_KEY, mode); } catch {}
+    try { tick(); } catch (err) { console.warn("[NFCVault:layouts.tick]", err); }
+    try { localStorage.setItem(LAYOUT_STORAGE_KEY, mode); } catch (err) { console.warn("[NFCVault:layouts.save]", err); }
     if (!enabled() || !cards.length) return;
 
     // Uniform-scale, non-distorting staggered settle (zero squished text, zero overlapping collisions!)
@@ -97,7 +97,7 @@ export function setupLayouts(tick = () => {}) {
   }
 
   let pref = null;
-  try { pref = localStorage.getItem(LAYOUT_STORAGE_KEY); } catch {}
+  try { pref = localStorage.getItem(LAYOUT_STORAGE_KEY); } catch (err) { console.warn("[NFCVault:layouts.load]", err); }
   update(pref, false);
 
   bar.addEventListener("click", (e) => {

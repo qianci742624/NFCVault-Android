@@ -186,7 +186,7 @@
                 </div>
                 <div class="cap-wrap" id="scan-cap-wrap" hidden>
                   <div class="cap-head"><span>容量占用</span><span id="scan-cap-text">0 / 0 B</span></div>
-                  <div class="cap-bar"><div class="cap-fill" id="scan-cap-fill" style="width:0%"></div></div>
+                  <div class="cap-bar"><div class="cap-fill" id="scan-cap-fill"></div></div>
                 </div>
                 <div class="preview-row">
                   <span>UID</span>
@@ -949,7 +949,7 @@
         <label class="switch-row setting-switch">
           <div>
             <span>应用锁</span>
-            <p class="micro-note">退后台 1 分钟自动锁定</p>
+            <p class="micro-note">退后台 1 分钟自动锁定界面（独立于备份加密）</p>
           </div>
           <input id="setting-applock" type="checkbox">
         </label>
@@ -988,9 +988,17 @@
         <label class="switch-row setting-switch">
           <div>
             <span>允许后台运行</span>
-            <p class="micro-note">退后台与锁屏时保持模拟</p>
+            <p class="micro-note">退后台与锁屏时保持模拟（锁屏期间读卡器仍可感应）</p>
           </div>
           <input id="setting-bg-emulate" type="checkbox">
+        </label>
+
+        <label class="switch-row setting-switch">
+          <div>
+            <span>锁屏时停止模拟</span>
+            <p class="micro-note">设备锁屏或应用锁定时自动停止 HCE 模拟</p>
+          </div>
+          <input id="setting-stop-hce-on-lock" type="checkbox">
         </label>
 
 
@@ -1428,7 +1436,7 @@
           </div>
           <p class="micro-note lab-status" id="m1-status" hidden></p>
           <div id="m1-dump-wrap" hidden>
-            <button id="m1-save-card" type="button" class="btn-soft compact-action" style="margin-bottom:8px;">存入卡包（保留 UID / RF 参数）</button>
+            <button id="m1-save-card" type="button" class="btn-soft compact-action m1-save-btn">存入卡包（保留 UID / RF 参数）</button>
             <pre id="m1-dump-view" class="log-box hex-dump-box"></pre>
           </div>
         </div>

@@ -10,6 +10,18 @@ export function logError(scope, err) {
 }
 
 /**
+ * 统一 HTML 实体转义（& < > " '），供所有需要模板拼接的视图复用，防止 HTML 注入。
+ */
+export function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
  * 统一 hideInfo 字段：兼容旧版可能存在的 hideDetails，读取后归一化为 hideInfo。
  */
 export function normalizeCardPrivacy(card) {

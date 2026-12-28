@@ -339,7 +339,7 @@ object TransitCardReader {
                     ((resp[1].toLong() and 0xFF) shl 16) or
                     ((resp[2].toLong() and 0xFF) shl 8) or
                     (resp[3].toLong() and 0xFF)
-                balanceFen = if (raw >= 0x80000000L) raw - 0x80000000L else raw
+                balanceFen = raw.toInt().toLong()
                 break
             }
         }

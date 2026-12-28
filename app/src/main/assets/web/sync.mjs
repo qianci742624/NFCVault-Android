@@ -122,6 +122,27 @@ export function initSyncAndSecurity(ctx) {
     });
   }
 
+  // 2.5 锁屏时停止模拟开关（默认关闭，开启后锁屏或应用锁定自动停止 HCE）
+  const stopLockEl = el("setting-stop-hce-on-lock");
+  if (stopLockEl) {
+    try {
+      stopLockEl.checked = Boolean(bridge?.getStopHceOnLock?.());
+    } catch (err) {
+      logError("sync.loadStopHceOnLock", err);
+    }
+    stopLockEl.addEventListener("change", () => {
+      const want = stopLockEl.checked;
+      try {
+        bridge?.setStopHceOnLock?.(want);
+        showToast(want ? "已开启锁屏自动停止 HCE" : "已关闭锁屏自动停止 HCE");
+      } catch (err) {
+        logError("sync.setStopHceOnLock", err);
+        stopLockEl.checked = !want;
+        showToast("更新锁屏停止设置失败", true);
+      }
+    });
+  }
+
   // 3. WebDAV 加密云同步（禁止直接覆盖本地卡库，复用预览/去重/确认合并）
   const wUrl = el("webdav-url");
   const wUser = el("webdav-user");

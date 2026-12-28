@@ -10,17 +10,146 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Executes chained local automation actions bound to an NFC card or nfcvault://auto/<cardId> sticker.
  */
 object AutomationEngine {
 
+    private const val TAG = "AutomationEngine"
+    const val MAX_STEPS = 10
+    const val MAX_PARAM_LEN = 512
+
+    val ALLOWED_STEP_TYPES = setOf(
+        "delay",
+        "volume_media",
+        "ringer_mode",
+        "copy_text",
+        "toast",
+        "open_app",
+        "open_url",
+        "broadcast",
+    )
+
+    private val ALLOWED_URL_SCHEMES = setOf(
+        "https",
+        "http",
+        "tel",
+        "sms",
+        "mailto",
+        "geo",
+        "alipays",
+        "weixin",
+        "orpheus",
+        "spotify",
+        "qqmusic",
+        "bilibili",
+        "androidamap",
+        "baidumap",
+    )
+
+    private val BROADCAST_ACTION_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9._-]{2,127}$")
+    private val PACKAGE_NAME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$""")
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun isAllowedUrl(rawUrl: String): Boolean {
+        val v = rawUrl.trim()
+        if (v.isEmpty() || v.length > MAX_PARAM_LEN) return false
+        val fixed = if (v.contains("://") || v.startsWith("tel:", true) || v.startsWith("sms:", true) || v.startsWith("mailto:", true) || v.startsWith("geo:", true)) {
+            v
+        } else {
+            "https://$v"
+        }
+        val scheme = try { Uri.parse(fixed).scheme?.lowercase() } catch (_: Exception) { null } ?: return false
+        return scheme in ALLOWED_URL_SCHEMES
+    }
+
+    fun isAllowedBroadcastAction(action: String): Boolean {
+        val clean = action.trim()
+        if (!BROADCAST_ACTION_REGEX.matches(clean)) return false
+        val lower = clean.lowercase()
+        if (lower.startsWith("android.") || lower.startsWith("com.android.") || lower.startsWith("com.nfcvault.")) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Validates autoSteps array on both backup import (VaultArchive) and native execution.
+     * Returns null when valid, or a descriptive error message when invalid.
+     */
+    fun validateStepsArray(steps: JSONArray): String? {
+        if (steps.length() > MAX_STEPS) {
+            return "自动化步骤超过 $MAX_STEPS 步上限"
+        }
+        for (i in 0 until steps.length()) {
+            val step = steps.optJSONObject(i) ?: return "第 ${i + 1} 个自动化步骤格式无效"
+            val type = step.optString("type", "").lowercase().trim()
+            if (type !in ALLOWED_STEP_TYPES) {
+                return "包含不支持的自动化动作：$type"
+            }
+            val rawV1 = if (step.has("value1") && !step.isNull("value1")) step.opt("value1") else ""
+            val rawV2 = if (step.has("value2") && !step.isNull("value2")) step.opt("value2") else ""
+            if (rawV1 !is String || rawV2 !is String) {
+                return "第 ${i + 1} 个自动化步骤参数类型无效"
+            }
+            if (rawV1.length > MAX_PARAM_LEN || rawV2.length > MAX_PARAM_LEN) {
+                return "第 ${i + 1} 个自动化步骤参数超过长度上限"
+            }
+            val v1 = rawV1.trim()
+            when (type) {
+                "open_url" -> if (v1.isNotEmpty() && !isAllowedUrl(v1)) {
+                    return "第 ${i + 1} 步链接协议不在允许范围内"
+                }
+                "broadcast" -> if (v1.isNotEmpty() && !isAllowedBroadcastAction(v1)) {
+                    return "第 ${i + 1} 步广播 Action 不符合安全规范"
+                }
+                "open_app" -> if (v1.isNotEmpty() && !PACKAGE_NAME_REGEX.matches(v1)) {
+                    return "第 ${i + 1} 步目标应用包名格式无效"
+                }
+            }
+        }
+        return null
+    }
+
+    private fun runOnMainThreadSync(timeoutMs: Long = 2500L, action: () -> Boolean): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return try {
+                action()
+            } catch (e: Exception) {
+                Log.w(TAG, "Main thread automation step failed", e)
+                false
+            }
+        }
+        val ok = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        val posted = mainHandler.post {
+            try {
+                ok.set(action())
+            } catch (e: Exception) {
+                Log.w(TAG, "Posted main thread automation step failed", e)
+                ok.set(false)
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (!posted) return false
+        return try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS) && ok.get()
+        } catch (e: InterruptedException) {
+            Log.w(TAG, "Main thread automation step interrupted", e)
+            false
+        }
+    }
 
     fun executeByCardId(
         context: Context,
@@ -29,10 +158,14 @@ object AutomationEngine {
         executor: ExecutorService,
         onComplete: ((JSONObject) -> Unit)? = null
     ): Boolean {
-        val arr = try { JSONArray(store.getCardsJson()) } catch (_: Exception) { null } ?: return false
+        val arr = try { JSONArray(store.getCardsJson()) } catch (e: Exception) {
+            Log.w(TAG, "Failed to read cards for automation", e)
+            null
+        } ?: return false
         for (i in 0 until arr.length()) {
             val c = arr.optJSONObject(i) ?: continue
             if (c.optString("id") == cardId) {
+                if (c.optString("kind", "") != "auto") return false
                 val steps = c.optJSONArray("autoSteps") ?: return false
                 val title = c.optString("name", "组合任务")
                 executeStepsAsync(context, steps.toString(), title, executor, onComplete)
@@ -50,14 +183,26 @@ object AutomationEngine {
         onComplete: ((JSONObject) -> Unit)? = null
     ) {
         val appCtx = context.applicationContext
-        executor.execute {
-            val steps = try { JSONArray(stepsJson) } catch (_: Exception) { JSONArray() }
+        val task = Runnable {
+            val steps = try { JSONArray(stepsJson) } catch (e: Exception) {
+                Log.w(TAG, "Invalid autoSteps JSON", e)
+                JSONArray()
+            }
             if (steps.length() == 0) {
                 val fail = JSONObject().put("ok", false).put("message", "该组合任务未配置任何动作步骤")
                 mainHandler.post { onComplete?.invoke(fail) }
-                return@execute
+                return@Runnable
             }
+            val schemaErr = validateStepsArray(steps)
+            if (schemaErr != null) {
+                Log.w(TAG, "Rejected automation steps: $schemaErr")
+                val fail = JSONObject().put("ok", false).put("message", "已拦截不安全的组合任务：$schemaErr")
+                mainHandler.post { onComplete?.invoke(fail) }
+                return@Runnable
+            }
+
             var executed = 0
+            var failed = 0
             val notes = mutableListOf<String>()
             var needsDndPerm = false
 
@@ -70,8 +215,14 @@ object AutomationEngine {
                 when (type) {
                     "delay" -> {
                         val ms = ((v1.toDoubleOrNull() ?: 1.0) * 1000.0).toLong().coerceIn(200L, 10000L)
-                        try { Thread.sleep(ms) } catch (_: InterruptedException) { break }
-                        executed += 1
+                        try {
+                            Thread.sleep(ms)
+                            executed += 1
+                        } catch (e: InterruptedException) {
+                            Log.w(TAG, "Automation delay interrupted", e)
+                            failed += 1
+                            break
+                        }
                     }
                     "volume_media" -> {
                         try {
@@ -82,8 +233,10 @@ object AutomationEngine {
                             am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
                             notes.add("媒体音量 ${pct}%")
                             executed += 1
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            Log.w(TAG, "volume_media failed", e)
                             notes.add("音量调整受限")
+                            failed += 1
                         }
                     }
                     "ringer_mode" -> {
@@ -97,14 +250,14 @@ object AutomationEngine {
                             }
                             if (mode == AudioManager.RINGER_MODE_SILENT && !nm.isNotificationPolicyAccessGranted) {
                                 needsDndPerm = true
+                                failed += 1
                                 notes.add("静音需授予勿扰权限")
-                                mainHandler.post {
-                                    try {
-                                        val iPerm = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        appCtx.startActivity(iPerm)
-                                    } catch (_: Exception) {}
+                                runOnMainThreadSync {
+                                    val iPerm = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    appCtx.startActivity(iPerm)
+                                    true
                                 }
                             } else {
                                 am.ringerMode = mode
@@ -116,28 +269,36 @@ object AutomationEngine {
                                 notes.add("已切至$lbl")
                                 executed += 1
                             }
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            Log.w(TAG, "ringer_mode failed", e)
                             notes.add("铃声切换受限")
+                            failed += 1
                         }
                     }
                     "copy_text" -> {
                         if (v1.isNotEmpty()) {
-                            mainHandler.post {
-                                try {
-                                    val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("NFCVault", v1))
-                                } catch (_: Exception) {}
+                            val ok = runOnMainThreadSync {
+                                val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    ?: return@runOnMainThreadSync false
+                                cm.setPrimaryClip(ClipData.newPlainText("NFCVault", v1))
+                                true
                             }
-                            notes.add("已复制文本")
-                            executed += 1
+                            if (ok) {
+                                notes.add("已复制文本")
+                                executed += 1
+                            } else {
+                                notes.add("复制文本失败")
+                                failed += 1
+                            }
                         }
                     }
                     "toast" -> {
                         if (v1.isNotEmpty()) {
-                            mainHandler.post {
+                            val ok = runOnMainThreadSync {
                                 Toast.makeText(appCtx, v1, Toast.LENGTH_SHORT).show()
+                                true
                             }
-                            executed += 1
+                            if (ok) executed += 1 else failed += 1
                         }
                     }
                     "open_app" -> {
@@ -145,29 +306,44 @@ object AutomationEngine {
                             val launch = appCtx.packageManager.getLaunchIntentForPackage(v1)
                             if (launch != null) {
                                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                mainHandler.post {
-                                    try { appCtx.startActivity(launch) } catch (_: Exception) {}
+                                val ok = runOnMainThreadSync {
+                                    appCtx.startActivity(launch)
+                                    true
                                 }
-                                notes.add("启动 $v1")
-                                executed += 1
+                                if (ok) {
+                                    notes.add("启动 $v1")
+                                    executed += 1
+                                } else {
+                                    notes.add("启动 $v1 失败")
+                                    failed += 1
+                                }
                             } else {
                                 notes.add("未安装 $v1")
+                                failed += 1
                             }
                         }
                     }
                     "open_url" -> {
                         if (v1.isNotEmpty()) {
-                            val fixed = if (v1.contains("://") || v1.startsWith("tel:") || v1.startsWith("sms:")) v1 else "https://$v1"
-                            mainHandler.post {
-                                try {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    appCtx.startActivity(intent)
-                                } catch (_: Exception) {}
+                            val fixed = if (v1.contains("://") || v1.startsWith("tel:", true) || v1.startsWith("sms:", true) || v1.startsWith("mailto:", true) || v1.startsWith("geo:", true)) {
+                                v1
+                            } else {
+                                "https://$v1"
                             }
-                            notes.add("打开链接")
-                            executed += 1
+                            val ok = runOnMainThreadSync {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                appCtx.startActivity(intent)
+                                true
+                            }
+                            if (ok) {
+                                notes.add("打开链接")
+                                executed += 1
+                            } else {
+                                notes.add("无法打开链接")
+                                failed += 1
+                            }
                         }
                     }
                     "broadcast" -> {
@@ -179,8 +355,10 @@ object AutomationEngine {
                                 appCtx.sendBroadcast(intent)
                                 notes.add("已发广播")
                                 executed += 1
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
+                                Log.w(TAG, "broadcast failed: $v1", e)
                                 notes.add("广播受限")
+                                failed += 1
                             }
                         }
                     }
@@ -189,8 +367,9 @@ object AutomationEngine {
 
             val summary = if (notes.isNotEmpty()) notes.joinToString(" · ") else "已执行 $executed 步"
             val result = JSONObject().apply {
-                put("ok", executed > 0 && !needsDndPerm)
+                put("ok", executed > 0 && failed == 0 && !needsDndPerm)
                 put("executed", executed)
+                put("failed", failed)
                 put("total", steps.length())
                 put("message", "「$title」$summary")
             }
@@ -201,6 +380,13 @@ object AutomationEngine {
                     Toast.makeText(appCtx, result.optString("message"), Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+        try {
+            if (!executor.isShutdown) {
+                executor.execute(task)
+            }
+        } catch (e: RejectedExecutionException) {
+            Log.w(TAG, "Automation executor rejected task", e)
         }
     }
 }

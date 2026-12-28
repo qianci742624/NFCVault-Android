@@ -2829,6 +2829,7 @@ html, body { overscroll-behavior: none; }
   overflow: hidden;
 }
 .cap-fill {
+  width: 0%;
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
@@ -4511,4 +4512,8 @@ button.focus-beacon:active {
     width: 6px;
     height: 6px;
   }
+}
+
+.m1-save-btn {
+  margin-bottom: 8px;
 }

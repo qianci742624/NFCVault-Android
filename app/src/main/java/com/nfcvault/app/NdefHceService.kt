@@ -1,5 +1,7 @@
 package com.nfcvault.app
 
+import android.content.Context
+import android.app.KeyguardManager
 import android.nfc.cardemulation.HostApduService
 import android.os.Bundle
 import android.os.SystemClock
@@ -21,6 +23,18 @@ class NdefHceService : HostApduService() {
         }
 
         val store = VaultStore(applicationContext)
+        if (store.isStopHceOnLockEnabled()) {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            if (km?.isDeviceLocked == true || km?.isKeyguardLocked == true) {
+                if (store.getActiveHceCardId().isNotEmpty()) {
+                    store.clearActiveHce()
+                    HceKeepAliveService.stop(applicationContext)
+                    HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
+                }
+                onApduStatus?.invoke("设备已锁屏，已按设置阻止 HCE 响应")
+                return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "LOCKED")
+            }
+        }
         val rxHex = NdefCodec.bytesToHex(commandApdu, "")
 
         // 0. Optional Custom APDU Responder Rules (for custom AID / non-standard reader debugging)

@@ -10,6 +10,9 @@ import java.io.File
 import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URL
 import kotlin.math.max
 import kotlin.math.min
@@ -145,8 +148,8 @@ class CardImageStore(private val context: Context) {
 
     fun fetchCoverFromUrl(rawUrl: String): Pair<String?, String> {
         val trimmed = rawUrl.trim()
-        if (!trimmed.startsWith("https://", ignoreCase = true) && !trimmed.startsWith("http://", ignoreCase = true)) {
-            return null to "需要有效网址才能抓取封面"
+        if (!trimmed.startsWith("https://", ignoreCase = true)) {
+            return null to "仅支持 HTTPS 网址抓取封面"
         }
         return try {
             val (htmlBytes, contentType) = downloadBounded(trimmed, maxBytes = 256 * 1024)
@@ -159,8 +162,8 @@ class CardImageStore(private val context: Context) {
             val imgUrl = extractOgImageUrl(html) ?: return null to "页面未提供可公开读取的封面图"
             val resolvedUrl = when {
                 imgUrl.startsWith("//") -> "https:$imgUrl"
-                imgUrl.startsWith("http://") -> "https://${imgUrl.removePrefix("http://")}"
-                else -> imgUrl
+                imgUrl.startsWith("https://", ignoreCase = true) -> imgUrl
+                else -> return null to "仅支持 HTTPS 封面图地址"
             }
             val (imgBytes, _) = downloadBounded(resolvedUrl, maxBytes = 4 * 1024 * 1024)
                 ?: return null to "封面图下载超时"
@@ -186,10 +189,46 @@ class CardImageStore(private val context: Context) {
         return null
     }
 
+    private fun isBlockedAddress(addr: InetAddress): Boolean {
+        if (addr.isLoopbackAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isAnyLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        if (addr is Inet4Address) {
+            val b = addr.address
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            if (b0 == 0 || b0 == 127) return true
+            if (b0 == 100 && b1 in 64..127) return true // CGNAT 100.64.0.0/10
+        } else if (addr is Inet6Address) {
+            val b = addr.address
+            val first = b[0].toInt() and 0xFF
+            if ((first and 0xFE) == 0xFC) return true // IPv6 ULA fc00::/7
+        }
+        return false
+    }
+
+    private fun validateSafeHttpsUrl(rawUrl: String): URL? {
+        val parsed = try { URL(rawUrl) } catch (_: Exception) { return null }
+        if (!parsed.protocol.equals("https", ignoreCase = true)) return null
+        if (!parsed.userInfo.isNullOrEmpty()) return null
+        val host = parsed.host?.trim().orEmpty()
+        if (host.isEmpty()) return null
+        if (parsed.port != -1 && parsed.port != 443) return null
+        val resolved = try { InetAddress.getAllByName(host) } catch (_: Exception) { return null }
+        if (resolved.isEmpty() || resolved.any { isBlockedAddress(it) }) return null
+        return parsed
+    }
+
     private fun downloadBounded(urlStr: String, maxBytes: Int): Pair<ByteArray, String>? {
         var current = urlStr
         for (hop in 0 until 4) {
-            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+            val safeUrl = validateSafeHttpsUrl(current) ?: return null
+            val conn = (safeUrl.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000
                 readTimeout = 5000
                 instanceFollowRedirects = false
@@ -199,7 +238,9 @@ class CardImageStore(private val context: Context) {
                 val code = conn.responseCode
                 if (code in 301..308) {
                     val loc = conn.getHeaderField("Location")?.trim() ?: return null
-                    current = URL(URL(current), loc).toString()
+                    val nextUrl = URL(safeUrl, loc).toString()
+                    if (validateSafeHttpsUrl(nextUrl) == null) return null
+                    current = nextUrl
                     continue
                 }
                 if (code !in 200..299) return null

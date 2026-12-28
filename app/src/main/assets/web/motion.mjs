@@ -710,7 +710,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
             target.style.borderRadius = "";
             target.style.willChange = "";
             resetFocusChildStyles();
-            try { anim.cancel(); } catch {}
+            try { anim.cancel(); } catch (err) { console.warn("[NFCVault:motion.cancel]", err); }
             for (const ca of childAnims) ca.cancel();
             childAnims = [];
             for (const a2 of deckAnims) a2.cancel();

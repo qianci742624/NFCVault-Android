@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.os.Build
 import android.content.Context
 import android.nfc.NfcAdapter
 import org.json.JSONArray
@@ -82,7 +83,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
 
             val scored = mutableListOf<Pair<Int, String>>()
             for (path in discovered) {
-                val checkRes = runSu("grep -q 'NXP_CORE_CONF' \"$path\" && echo YES || echo NO", 4)
+                if (!isValidConfigPath(path)) continue
+                val checkRes = runSu("grep -q 'NXP_CORE_CONF' ${shellSingleQuote(path)} && echo YES || echo NO", 4)
                 val hasNxpCore = checkRes.stdout.contains("YES")
                 val entry = JSONObject().apply {
                     put("path", path)
@@ -106,7 +108,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         }
 
         val preferred = store.getPreferredConfigPath()
-        val effectiveTarget = if (preferred.isNotEmpty()) preferred else recommended
+        val validPreferred = if (isValidConfigPath(preferred)) preferred else ""
+        val effectiveTarget = if (validPreferred.isNotEmpty()) validPreferred else recommended
 
         return JSONObject().apply {
             put("hasRoot", hasRoot)
@@ -142,6 +145,9 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         if (targetPath.isEmpty()) {
             return failJson("未在 /odm/etc 或 /vendor/etc 中找到包含 NXP_CORE_CONF 的 libnfc 配置文件。")
         }
+        if (!isValidConfigPath(targetPath)) {
+            return failJson("非法的 NFC 配置文件路径，已拒绝执行。")
+        }
 
         val logs = mutableListOf<String>()
         logs.add("目标配置: $targetPath")
@@ -149,20 +155,34 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
 
         val prevMounted = store.getActiveRootTargetPath()
         if (prevMounted.isNotEmpty()) {
-            runSu("umount -l \"$prevMounted\" 2>/dev/null; true", 6)
+            if (!isValidConfigPath(prevMounted)) {
+                return failJson("检测到非法的已挂载配置路径，已拒绝卸载。")
+            }
+            runSu("umount -l ${shellSingleQuote(prevMounted)} 2>/dev/null; true", 6)
         }
 
         val backupFile = File(backupDir, safeName(targetPath) + ".orig")
-        val originalText: String = if (backupFile.isFile) {
-            logs.add("读取已保存的原始配置备份")
+        val metaFile = File(backupDir, safeName(targetPath) + ".meta")
+        val currentFingerprint = "${Build.FINGERPRINT}|${Build.VERSION.INCREMENTAL}"
+        val savedFingerprint = if (metaFile.isFile) {
+            try { metaFile.readText(Charsets.UTF_8).trim() } catch (_: Exception) { "" }
+        } else ""
+        val backupFresh = backupFile.isFile && savedFingerprint == currentFingerprint
+
+        val originalText: String = if (backupFresh) {
+            logs.add("读取已保存的原始配置备份（系统指纹匹配）")
             backupFile.readText(Charsets.UTF_8)
         } else {
-            val catRes = runSu("cat \"$targetPath\"", 6)
+            if (backupFile.isFile && savedFingerprint != currentFingerprint) {
+                logs.add("检测到系统版本或指纹变化（OTA），重新备份系统原始配置")
+            }
+            val catRes = runSu("cat -- ${shellSingleQuote(targetPath)}", 6)
             if (catRes.exitCode != 0 || catRes.stdout.isEmpty()) {
                 return failJson("无法读取目标配置文件：$targetPath\n${catRes.stderr}")
             }
             backupFile.writeText(catRes.stdout, Charsets.UTF_8)
-            logs.add("已自动备份原始配置至私有目录")
+            try { metaFile.writeText(currentFingerprint, Charsets.UTF_8) } catch (_: Exception) {}
+            logs.add("已自动备份原始配置与系统指纹至私有目录")
             catRes.stdout
         }
 
@@ -192,10 +212,12 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         val localStage = File(context.cacheDir, "patched_libnfc.conf")
         localStage.writeText(patchedText, Charsets.UTF_8)
 
+        val quotedTarget = shellSingleQuote(targetPath)
+        val quotedStage = shellSingleQuote(localStage.absolutePath)
         val mountScript = """
             set -e
-            TARGET="$targetPath"
-            STAGE="${localStage.absolutePath}"
+            TARGET=$quotedTarget
+            STAGE=$quotedStage
             WORKDIR="/dev/.nfcvault"
             OUT="${'$'}WORKDIR/libnfc-patched.conf"
 
@@ -250,12 +272,17 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         }
 
         val target = prevTarget.ifEmpty { env.optString("selectedPath") }
+        if (target.isNotEmpty() && !isValidConfigPath(target)) {
+            return failJson("非法的 NFC 配置文件路径，已拒绝还原。")
+        }
+        val quotedTarget = shellSingleQuote(target)
         val script = """
+            TARGET=$quotedTarget
             # Even an early exit must not strand the adapter in the off state.
             trap 'svc nfc enable 2>/dev/null || true' EXIT
             svc nfc disable 2>/dev/null || true
-            if [ -n "$target" ]; then
-              umount -l "$target" 2>/dev/null || true
+            if [ -n "${'$'}TARGET" ]; then
+              umount -l "${'$'}TARGET" 2>/dev/null || true
             fi
             rm -rf /dev/.nfcvault 2>/dev/null || true
             pkill -f 'android\.hardware\.nfc' 2>/dev/null || true
@@ -268,7 +295,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             if [ ! -d /dev/.nfcvault ]; then
               echo "WORKDIR_CLEAN"
             fi
-            if ! grep -Fq "/dev/.nfcvault" /proc/mounts 2>/dev/null && { [ -z "$target" ] || ! grep -Fq " $target " /proc/mounts 2>/dev/null; }; then
+            if ! grep -Fq "/dev/.nfcvault" /proc/mounts 2>/dev/null && { [ -z "${'$'}TARGET" ] || ! grep -Fq " ${'$'}TARGET " /proc/mounts 2>/dev/null; }; then
               echo "MOUNT_CLEAN"
             fi
             echo "RESTORE_OK"
@@ -435,4 +462,21 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         put("ok", false)
         put("message", msg)
     }
+
+    companion object {
+        private val VALID_CONF_PATH = Regex(
+            "^/(odm|vendor|product|system_ext|system)/etc/[a-zA-Z0-9._/-]*libnfc[a-zA-Z0-9._-]*\\.conf$"
+        )
+
+        fun isValidConfigPath(path: String): Boolean {
+            if (path.isEmpty() || path.contains("..")) return false
+            if (path.contains('\n') || path.contains('\r') || path.contains('\u0000')) return false
+            return VALID_CONF_PATH.matches(path)
+        }
+
+        fun shellSingleQuote(value: String): String {
+            return "'" + value.replace("'", "'\"'\"'") + "'"
+        }
+    }
+
 }

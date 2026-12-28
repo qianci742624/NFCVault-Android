@@ -1,8 +1,10 @@
 package com.nfcvault.app
 
+import android.util.Log
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -24,14 +26,15 @@ class WalletWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == ACTION_STOP_HCE) {
-            val store = VaultStore(context.applicationContext)
+    class StopHceReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != ACTION_STOP_HCE) return
+            val appCtx = context.applicationContext
+            val store = VaultStore(appCtx)
             store.clearActiveHce()
-            HceKeepAliveService.stop(context.applicationContext)
-            HceKeepAliveService.notifyExternalHceStateChanged(context.applicationContext)
-            requestUpdate(context.applicationContext)
+            HceKeepAliveService.stop(appCtx)
+            HceKeepAliveService.notifyExternalHceStateChanged(appCtx)
+            requestUpdate(appCtx)
         }
     }
 
@@ -62,7 +65,7 @@ class WalletWidgetProvider : AppWidgetProvider() {
             val stopPi = PendingIntent.getBroadcast(
                 context,
                 901,
-                Intent(context, WalletWidgetProvider::class.java).setAction(ACTION_STOP_HCE),
+                Intent(context, StopHceReceiver::class.java).setAction(ACTION_STOP_HCE),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             views.setOnClickPendingIntent(R.id.widget_stop_btn, stopPi)
@@ -158,7 +161,8 @@ class WalletWidgetProvider : AppWidgetProvider() {
                     }
                     appCtx.sendBroadcast(intent)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("WalletWidgetProvider", "requestUpdate failed", e)
             }
         }
     }

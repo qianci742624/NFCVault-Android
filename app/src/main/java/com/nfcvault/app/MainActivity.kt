@@ -1,5 +1,8 @@
 package com.nfcvault.app
 
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ExecutorService
+import java.io.ByteArrayOutputStream
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -21,6 +24,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewTreeObserver
+import android.view.WindowManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -74,6 +78,9 @@ class MainActivity : AppCompatActivity() {
     private var lastHapticHeavy: Boolean = false
     @Volatile private var uiFirstFrameReady: Boolean = false
     @Volatile private var pageFinished: Boolean = false
+    @Volatile private var webViewEntryLoaded: Boolean = false
+    @Volatile private var pendingLockedShortcutIntent: Intent? = null
+    @Volatile private var pendingLockedTagIntent: Intent? = null
     private var currentSurfaceBg: Int = Color.parseColor("#111113")
     private val mainHandler = Handler(Looper.getMainLooper())
     private val launchVeilFallbackRunnable = Runnable { revealWebViewIfNeeded(forceImmediate = true) }
@@ -86,12 +93,23 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             isPickingExternal = false
             if (uri == null) return@registerForActivityResult
-            bgExecutor.execute {
+            executeSafe(bgExecutor, "bg") {
                 val payload = try {
                     val raw = contentResolver.openInputStream(uri)?.use { stream ->
-                        val buf = ByteArray(512 * 1024)
-                        val n = stream.read(buf)
-                        if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8)
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        val maxBytes = 512 * 1024
+                        var total = 0
+                        while (total < maxBytes) {
+                            val toRead = minOf(buf.size, maxBytes - total)
+                            val n = stream.read(buf, 0, toRead)
+                            if (n < 0) break
+                            if (n > 0) {
+                                out.write(buf, 0, n)
+                                total += n
+                            }
+                        }
+                        out.toString(Charsets.UTF_8.name())
                     } ?: ""
                     val imported = mutableListOf<String>()
                     for (line in raw.lineSequence()) {
@@ -125,7 +143,7 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
             isPickingExternal = false
             if (uri == null) return@registerForActivityResult
-            bgExecutor.execute {
+            executeSafe(bgExecutor, "bg") {
                 val payload = try {
                     val keys = store.getM1CustomKeysList()
                     val text = buildString {
@@ -145,6 +163,17 @@ class MainActivity : AppCompatActivity() {
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val nfcExecutor = Executors.newSingleThreadExecutor()
 
+    internal fun executeSafe(executor: ExecutorService, label: String, task: () -> Unit): Boolean {
+        if (executor.isShutdown) return false
+        return try {
+            executor.execute(task)
+            true
+        } catch (e: RejectedExecutionException) {
+            Log.w(TAG, "Executor rejected task [$label]", e)
+            false
+        }
+    }
+
     private val notificationPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             nfcController.syncKeepAliveAsync()
@@ -161,7 +190,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 return@registerForActivityResult
             }
-            bgExecutor.execute {
+            executeSafe(bgExecutor, "bg") {
                 val fileName = imageStore.importFromUri(uri)
                 val payload = JSONObject().apply {
                     put("target", target)
@@ -180,7 +209,7 @@ class MainActivity : AppCompatActivity() {
                 dispatchEvent("onQrImage", "{}")
                 return@registerForActivityResult
             }
-            bgExecutor.execute {
+            executeSafe(bgExecutor, "bg") {
                 val payload = try {
                     JSONObject().put("code", QrReader.read(contentResolver, uri))
                 } catch (_: Exception) {
@@ -240,7 +269,7 @@ class MainActivity : AppCompatActivity() {
                 dispatchEvent("onMfdFile", JSONObject().put("cancel", true).toString())
                 return@registerForActivityResult
             }
-            bgExecutor.execute {
+            executeSafe(bgExecutor, "bg") {
                 val res = try {
                     contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
                         ?: throw IOException("无法打开写入流")
@@ -261,7 +290,7 @@ class MainActivity : AppCompatActivity() {
                 dispatchEvent("onMfdFile", JSONObject().put("cancel", true).toString())
                 return@registerForActivityResult
             }
-            bgExecutor.execute {
+            executeSafe(bgExecutor, "bg") {
                 val res = try {
                     val bytes = contentResolver.openInputStream(uri)?.use { input ->
                         val out = java.io.ByteArrayOutputStream()
@@ -367,11 +396,7 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(lockVeil)
         setContentView(rootContainer)
 
-        if (appLockManager.needsUnlockOnResume()) {
-            setLockedUiState(true, "验证身份以继续访问卡包")
-        }
-
-        scheduleLaunchVeilFallback(260L)
+        applyAppLockWindowSecurity(appLockManager.isEnabled())
 
         setupWindowInsets(rootContainer)
         configureWebView()
@@ -383,11 +408,20 @@ class MainActivity : AppCompatActivity() {
         }
         onBackPressedDispatcher.addCallback(this, backCallback)
 
-        if (savedInstanceState == null) {
-            handleShortcutIntent(intent)
-            nfcController.receiveTagIntent(intent)
+        val lockedAtStart = appLockManager.needsUnlockOnResume()
+        if (lockedAtStart) {
+            setLockedUiState(true, "验证身份以继续访问卡包")
+            if (savedInstanceState == null) {
+                handleShortcutIntent(intent)
+                if (intent != null) pendingLockedTagIntent = Intent(intent)
+            }
+        } else {
+            if (savedInstanceState == null) {
+                handleShortcutIntent(intent)
+                nfcController.receiveTagIntent(intent)
+            }
+            ensureWebViewEntryLoaded()
         }
-        webView.loadUrl(ENTRY_URL)
     }
 
     private fun buildLockVeil(bgColor: Int, dark: Boolean): FrameLayout {
@@ -441,14 +475,51 @@ class MainActivity : AppCompatActivity() {
         return veil
     }
 
+    internal fun applyAppLockWindowSecurity(enabled: Boolean) {
+        runOnUiThread {
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
+    private fun ensureWebViewEntryLoaded() {
+        if (webViewEntryLoaded || !::webView.isInitialized) return
+        webViewEntryLoaded = true
+        scheduleLaunchVeilFallback(260L)
+        webView.loadUrl(ENTRY_URL)
+    }
+
+    private fun replayPendingLockedIntents() {
+        val shortcutIntent = pendingLockedShortcutIntent
+        pendingLockedShortcutIntent = null
+        if (shortcutIntent != null) {
+            handleShortcutIntent(shortcutIntent)
+        }
+        val tagIntent = pendingLockedTagIntent
+        pendingLockedTagIntent = null
+        if (tagIntent != null && ::nfcController.isInitialized) {
+            nfcController.receiveTagIntent(tagIntent)
+        }
+    }
+
     private fun setLockedUiState(locked: Boolean, message: String = "") {
         if (locked) {
             webView.visibility = View.INVISIBLE
             lockVeil.visibility = View.VISIBLE
             if (message.isNotBlank()) lockMessageView.text = message
+            if (::store.isInitialized && store.isStopHceOnLockEnabled() && store.getActiveHceCardId().isNotEmpty()) {
+                store.clearActiveHce()
+                HceKeepAliveService.stop(applicationContext)
+                HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
+            }
         } else {
             lockVeil.visibility = View.GONE
             webView.visibility = View.VISIBLE
+            ensureWebViewEntryLoaded()
+            replayPendingLockedIntents()
         }
     }
 
@@ -506,7 +577,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun scheduleLaunchVeilFallback(delayMs: Long) {
-        mainHandler.removeCallbacks(launchVeilFallbackRunnable)
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.postDelayed(launchVeilFallbackRunnable, delayMs)
     }
 
@@ -523,6 +594,7 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
         }
         pageFinished = false
+        webViewEntryLoaded = false
         uiFirstFrameReady = false
         visualRevealRequested = false
         webView = buildWebViewInstance(currentSurfaceBg)
@@ -531,10 +603,9 @@ class MainActivity : AppCompatActivity() {
         }
         configureWebView()
         dismissLaunchVeil()
-        enforceAppLock()
         webView.onResume()
         webView.resumeTimers()
-        webView.loadUrl(ENTRY_URL)
+        enforceAppLock()
     }
 
     override fun onResume() {
@@ -585,7 +656,11 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleShortcutIntent(intent)
-        nfcController.receiveTagIntent(intent)
+        if (appLockManager.needsUnlockOnResume()) {
+            pendingLockedTagIntent = Intent(intent)
+        } else {
+            nfcController.receiveTagIntent(intent)
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -702,7 +777,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun hapticTickAsync(heavy: Boolean = false) {
         if (!hapticEnabled) return
-        nfcExecutor.execute { hapticTick(heavy) }
+        executeSafe(nfcExecutor, "nfc") { hapticTick(heavy) }
     }
 
     internal fun requestNotificationPermissionIfNeeded() {
@@ -856,8 +931,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleShortcutIntent(intent: Intent?) {
-        val dataUri = intent?.data
-        if (dataUri != null && dataUri.scheme.equals("nfcvault", ignoreCase = true) && dataUri.host.equals("auto", ignoreCase = true)) {
+        if (intent == null) return
+        val dataUri = intent.data
+        val isAutoDeepLink = dataUri != null &&
+            dataUri.scheme.equals("nfcvault", ignoreCase = true) &&
+            dataUri.host.equals("auto", ignoreCase = true)
+        val isCardShortcut = intent.action == ACTION_CARD_SHORTCUT
+        if (!isAutoDeepLink && !isCardShortcut) return
+        if (appLockManager.needsUnlockOnResume()) {
+            pendingLockedShortcutIntent = Intent(intent)
+            return
+        }
+        if (isAutoDeepLink && dataUri != null) {
             val autoCardId = dataUri.lastPathSegment?.trim().orEmpty()
             if (autoCardId.isNotEmpty()) {
                 val triggered = AutomationEngine.executeByCardId(this, store, autoCardId, bgExecutor) { res ->
@@ -943,10 +1028,10 @@ class MainActivity : AppCompatActivity() {
 
     internal fun finishArchiveMerge(commit: Boolean) {
         if (!commit) {
-            bgExecutor.execute { archive.discard() }
+            executeSafe(bgExecutor, "archive.discard") { archive.discard(VaultArchive.SOURCE_LOCAL) }
             return
         }
-        runArchiveWork { JSONObject().put("merged", archive.merge()) }
+        runArchiveWork { JSONObject().put("merged", archive.merge(VaultArchive.SOURCE_LOCAL)) }
     }
 
     private fun handleArchiveUri(exporting: Boolean, uri: Uri?) {
@@ -959,7 +1044,10 @@ class MainActivity : AppCompatActivity() {
         }
         runArchiveWork {
             try {
-                if (exporting) JSONObject().put("exported", archive.export(uri, password))
+                if (exporting) {
+                    val res = archive.export(uri, password)
+                    JSONObject().put("exported", res.exported).put("skippedImages", res.skippedImages)
+                }
                 else archive.preview(uri, password)
             } finally {
                 password.fill(' ')
@@ -968,7 +1056,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runArchiveWork(block: () -> JSONObject) {
-        bgExecutor.execute {
+        executeSafe(bgExecutor, "bg") {
             val data = try {
                 block()
             } catch (e: Exception) {

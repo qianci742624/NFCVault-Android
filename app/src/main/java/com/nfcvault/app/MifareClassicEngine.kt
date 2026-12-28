@@ -72,27 +72,40 @@ object MifareClassicEngine {
 
     private fun authSector(mc: MifareClassic, sector: Int, keys: List<ByteArray>): Triple<Boolean, String, String> {
         var foundA = ""
+        var foundABytes: ByteArray? = null
         var foundB = ""
+        var foundBBytes: ByteArray? = null
+
         for (k in keys) {
-            if (foundA.isEmpty()) {
-                try {
-                    if (mc.authenticateSectorWithKeyA(sector, k)) {
-                        foundA = NdefCodec.bytesToHex(k, "")
-                        break
-                    }
-                } catch (_: Exception) {}
-            }
+            try {
+                if (mc.authenticateSectorWithKeyA(sector, k)) {
+                    foundA = NdefCodec.bytesToHex(k, "")
+                    foundABytes = k
+                    break
+                }
+            } catch (_: Exception) {}
         }
-        if (foundA.isEmpty()) {
-            for (k in keys) {
-                try {
-                    if (mc.authenticateSectorWithKeyB(sector, k)) {
-                        foundB = NdefCodec.bytesToHex(k, "")
-                        break
-                    }
-                } catch (_: Exception) {}
-            }
+
+        // Always probe KeyB even after KeyA succeeds so sector trailer export preserves both keys
+        var lastAuthWasBSuccess = false
+        for (k in keys) {
+            try {
+                if (mc.authenticateSectorWithKeyB(sector, k)) {
+                    foundB = NdefCodec.bytesToHex(k, "")
+                    foundBBytes = k
+                    lastAuthWasBSuccess = true
+                    break
+                }
+            } catch (_: Exception) {}
         }
+
+        // Re-authenticate with a working key if trailing KeyB probes dropped chip auth state
+        if (!lastAuthWasBSuccess && foundABytes != null) {
+            try { mc.authenticateSectorWithKeyA(sector, foundABytes) } catch (_: Exception) {}
+        } else if (lastAuthWasBSuccess && foundABytes != null && foundBBytes == null) {
+            try { mc.authenticateSectorWithKeyA(sector, foundABytes) } catch (_: Exception) {}
+        }
+
         return Triple(foundA.isNotEmpty() || foundB.isNotEmpty(), foundA, foundB)
     }
 
@@ -120,6 +133,7 @@ object MifareClassicEngine {
             val sectorsArr = JSONArray()
             val rawOut = ByteArrayOutputStream(sizeBytes)
             var unlockedSectors = 0
+            var unreadBlocks = 0
 
             for (sec in 0 until sectorCount) {
                 val firstBlock = mc.sectorToBlock(sec)
@@ -134,11 +148,13 @@ object MifareClassicEngine {
                         val data = try {
                             mc.readBlock(absBlock)
                         } catch (_: Exception) {
-                            ByteArray(16)
+                            null
                         }
-                        val fixed = if (data.size >= 16) data.copyOf(16) else ByteArray(16)
+                        val blockReadOk = data != null && data.size >= 16
+                        if (!blockReadOk) unreadBlocks += 1
+                        val fixed = if (blockReadOk) data!!.copyOf(16) else ByteArray(16)
                         // Replace concealed key A/B bytes in sector trailer with actual authenticated key for valid .mfd export
-                        if (b == blocksInSector - 1) {
+                        if (blockReadOk && b == blocksInSector - 1) {
                             if (keyA.length == 12) {
                                 for (i in 0 until 6) fixed[i] = keyA.substring(i * 2, i * 2 + 2).toInt(16).toByte()
                             }
@@ -149,16 +165,19 @@ object MifareClassicEngine {
                         rawOut.write(fixed)
                         blocksArr.put(JSONObject().apply {
                             put("block", absBlock)
-                            put("hex", NdefCodec.bytesToHex(fixed, " "))
+                            put("hex", if (blockReadOk) NdefCodec.bytesToHex(fixed, " ") else "UNREADABLE")
+                            put("unread", !blockReadOk)
                             put("isTrailer", b == blocksInSector - 1)
                         })
                     }
                 } else {
+                    unreadBlocks += blocksInSector
                     for (b in 0 until blocksInSector) {
                         rawOut.write(ByteArray(16))
                         blocksArr.put(JSONObject().apply {
                             put("block", firstBlock + b)
                             put("hex", "ENCRYPTED")
+                            put("unread", true)
                             put("isTrailer", b == blocksInSector - 1)
                         })
                     }
@@ -185,9 +204,14 @@ object MifareClassicEngine {
                 put("sectorCount", sectorCount)
                 put("blockCount", totalBlocks)
                 put("unlockedSectors", unlockedSectors)
+                put("unreadBlocks", unreadBlocks)
                 put("sectors", sectorsArr)
                 put("dumpBase64", dumpB64)
-                put("message", "已读取 M1 ${sizeBytes}B：成功解密 $unlockedSectors / $sectorCount 个扇区")
+                put(
+                    "message",
+                    "已读取 M1 ${sizeBytes}B：成功解密 $unlockedSectors / $sectorCount 个扇区" +
+                        if (unreadBlocks > 0) "（$unreadBlocks 个未解密/读取失败块已标注）" else ""
+                )
             }
         } catch (e: Exception) {
             fail("读取 M1 扇区失败：${e.message ?: "卡片移开过快或不支持"}")

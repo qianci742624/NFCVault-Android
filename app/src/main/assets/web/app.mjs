@@ -5505,8 +5505,9 @@ function archiveResult(info) {
   }
   closePanel();
   if (info.merged!==undefined) { loadCards();renderWallet();renderWriteSources(); }
+  const skipBgNote = info.skippedImages > 0 ? `（跳过 ${info.skippedImages} 张缺失背景图）` : "";
   status.textContent=info.error || (info.cancel?"已取消":info.exported!==undefined?
-    "已加密备份 "+info.exported+" 张卡片":"已恢复 "+info.merged+" 张卡片");
+    "已加密备份 "+info.exported+" 张卡片"+skipBgNote:"已恢复 "+info.merged+" 张卡片");
   if (!info.cancel) showToast(status.textContent,!!info.error);
 }
 function askPassword(exporting) {
@@ -6236,8 +6237,8 @@ function checkFirstLaunchDisclaimer() {
   });
 
   el("disclaimer-accept")?.addEventListener("click", () => {
-    try { bridge?.acceptDisclaimer?.(DISCLAIMER_VERSION); } catch {}
-    try { localStorage.setItem(DISCLAIMER_KEY, DISCLAIMER_VERSION); } catch {}
+    try { bridge?.acceptDisclaimer?.(DISCLAIMER_VERSION); } catch (err) { console.warn("[NFCVault:disclaimer.bridge]", err); }
+    try { localStorage.setItem(DISCLAIMER_KEY, DISCLAIMER_VERSION); } catch (err) { console.warn("[NFCVault:disclaimer.storage]", err); }
     disclaimerMandatory = false;
     closeDisclaimerModal();
     emitHaptic(false);
@@ -6261,7 +6262,7 @@ function checkFirstLaunchDisclaimer() {
     try {
       const v = String(bridge.getAppVersion() || "").trim();
       if (v) verEl.textContent = v.startsWith("v") ? v : "v" + v;
-    } catch {}
+    } catch (err) { console.warn("[NFCVault:about.version]", err); }
   }
 
   checkFirstLaunchDisclaimer();

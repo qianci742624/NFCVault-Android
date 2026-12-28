@@ -13,7 +13,7 @@ function syncRipplePhase(container) {
         a.startTime = 0;
       }
     }
-  } catch {}
+  } catch (err) { console.warn("[NFCVault:wallet.ripple]", err); }
 }
 
 function updateBadgeRipples(badgeEl, active) {

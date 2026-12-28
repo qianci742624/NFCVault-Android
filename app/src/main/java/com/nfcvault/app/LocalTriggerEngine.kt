@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Parcelable
 import android.provider.Settings
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 
@@ -272,15 +273,23 @@ object LocalTriggerEngine {
         }
 
         if (host.contains("y.qq.com")) {
-            val songMid = Regex("""songDetail/([A-Za-z0-9]+)""").find(raw)?.groupValues?.get(1)
+            val rawMid = Regex("""songDetail/([A-Za-z0-9]+)""").find(raw)?.groupValues?.get(1)
                 ?: uri.getQueryParameter("songmid")
-            val songId = uri.getQueryParameter("songid")
-            if (!songMid.isNullOrBlank()) {
-                val pJson = """{"song":[{"type":"0","songmid":"$songMid"}],"action":"play"}"""
+            val cleanMid = rawMid?.trim()?.takeIf { Regex("^[A-Za-z0-9]{1,64}$").matches(it) }
+            val songId = uri.getQueryParameter("songid")?.trim()
+            if (cleanMid != null) {
+                val pJson = JSONObject()
+                    .put("song", JSONArray().put(JSONObject().put("type", "0").put("songmid", cleanMid)))
+                    .put("action", "play")
+                    .toString()
                 return Uri.parse("qqmusic://qq.com/media/playSonglist?p=${Uri.encode(pJson)}") to PKG_QQMUSIC
             }
-            if (!songId.isNullOrBlank() && songId.all { it.isDigit() }) {
-                val pJson = """{"song":[{"type":"0","songid":$songId}],"action":"play"}"""
+            val cleanSongId = songId?.takeIf { it.isNotEmpty() && it.length <= 20 && it.all(Char::isDigit) }?.toLongOrNull()
+            if (cleanSongId != null) {
+                val pJson = JSONObject()
+                    .put("song", JSONArray().put(JSONObject().put("type", "0").put("songid", cleanSongId)))
+                    .put("action", "play")
+                    .toString()
                 return Uri.parse("qqmusic://qq.com/media/playSonglist?p=${Uri.encode(pJson)}") to PKG_QQMUSIC
             }
         }
