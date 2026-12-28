@@ -14,7 +14,10 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import com.sun.net.httpserver.HttpServer
+import java.io.File
 import java.net.InetSocketAddress
+import java.nio.file.Files
+import javax.crypto.KeyGenerator
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -540,5 +543,155 @@ class SecurityHardeningTest {
         assertEquals("公司门禁", unlocked.slotTitles[0])
         assertEquals("家门卡", unlocked.slotTitles[1])
     }
+
+    @Test
+    fun rootUidMountScriptRollsBackNewBindMountOnFailure() {
+        val script = RootUidEngine.buildApplyMountScript(
+            quotedTarget = "'/vendor/etc/libnfc-nxp.conf'",
+            quotedPrev = "'/system/etc/libnfc-nci.conf'",
+            quotedStage = "'/data/user/0/com.nfcvaultx.app/cache/patched_libnfc.conf'",
+        )
+        assertTrue(script.contains("MOUNTED_NEW=0"))
+        assertTrue(script.contains("cleanup_on_fail()"))
+        assertTrue(script.contains("trap 'cleanup_on_fail' EXIT"))
+        assertTrue(script.contains("MOUNTED_NEW=1"))
+        val mountIdx = script.indexOf("mount --bind")
+        val flagIdx = script.indexOf("MOUNTED_NEW=1")
+        val enableIdx = script.indexOf("svc nfc enable || exit 1")
+        assertTrue("MOUNTED_NEW=1 must immediately follow mount --bind and precede svc nfc enable", mountIdx in 1 until flagIdx && flagIdx < enableIdx)
+        val trapBlock = script.substring(script.indexOf("cleanup_on_fail()"), script.indexOf("trap 'cleanup_on_fail' EXIT"))
+        assertTrue(trapBlock.contains("umount -l"))
+        assertTrue(trapBlock.contains("rm -f"))
+        assertTrue(trapBlock.contains("svc nfc enable"))
+    }
+
+    @Test
+    fun automationVerifiedPreviewRejectsMutatedStepsToctou() {
+        val originalSteps = JSONArray()
+            .put(JSONObject().put("type", "toast").put("value1", "Hello Safe"))
+            .put(JSONObject().put("type", "open_url").put("value1", "https://safe.example/home"))
+        val mutatedSteps = JSONArray()
+            .put(JSONObject().put("type", "toast").put("value1", "Hello Safe"))
+            .put(JSONObject().put("type", "open_url").put("value1", "https://evil.example/phish"))
+
+        val originalCards = JSONArray().put(
+            JSONObject()
+                .put("id", "auto_1")
+                .put("name", "Morning")
+                .put("kind", "auto")
+                .put("autoSteps", originalSteps)
+        )
+        val mutatedCards = JSONArray().put(
+            JSONObject()
+                .put("id", "auto_1")
+                .put("name", "Morning")
+                .put("kind", "auto")
+                .put("autoSteps", mutatedSteps)
+        )
+
+        val preview = AutomationEngine.AutomationPreview(
+            cardId = "auto_1",
+            title = "Morning",
+            stepCount = 2,
+            summaryLines = listOf("1. 弹出提示：Hello Safe", "2. 打开链接：https://safe.example/home"),
+            error = "",
+            stepsJson = AutomationEngine.canonicalizeStepsJson(originalSteps),
+            stepsSha256 = AutomationEngine.computeStepsDigest(originalSteps),
+        )
+
+        assertNull(AutomationEngine.verifyPreviewSnapshot(originalCards.toString(), preview))
+        val err = AutomationEngine.verifyPreviewSnapshot(mutatedCards.toString(), preview)
+        assertNotNull("Expected TOCTOU mismatch rejection when autoSteps mutated", err)
+        assertTrue(err!!.contains("已变更"))
+        assertNotNull(AutomationEngine.verifyPreviewSnapshot(JSONArray().toString(), preview))
+    }
+
+    @Test
+    fun hceKeepAliveNotificationMasksCardNameWhenLocked() {
+        val (lockedTitle, lockedBody) = HceKeepAliveService.resolveNotificationContent(locked = true, cardName = "公司门禁卡")
+        assertFalse("Locked notification must never contain card name", lockedTitle.contains("公司门禁卡"))
+        assertFalse(lockedBody.contains("公司门禁卡"))
+        assertTrue(lockedTitle.contains("NFC 卡片"))
+
+        val (unlockedTitle, _) = HceKeepAliveService.resolveNotificationContent(locked = false, cardName = "公司门禁卡")
+        assertTrue(unlockedTitle.contains("公司门禁卡"))
+    }
+
+    @Test
+    fun vaultCardStorageEncryptsMigratesAndFallsBackSafelyOnFailure() {
+        val keyGen = KeyGenerator.getInstance("AES").apply { init(256) }
+        val secretKey = keyGen.generateKey()
+        val workingCipher: () -> VaultCipher = { AesGcmRawVaultCipher(secretKey) }
+        val failingCipher: () -> VaultCipher = {
+            object : VaultCipher {
+                override fun encrypt(plain: ByteArray): ByteArray = throw IllegalStateException("Keystore unavailable")
+                override fun decrypt(blob: ByteArray): ByteArray = throw IllegalStateException("Keystore unavailable")
+            }
+        }
+
+        val dir1 = Files.createTempDirectory("nfcvault_mig_ok").toFile()
+        try {
+            val sampleJson = """[{"id":"c1","name":"Door","uid":"04:11:22:33"}]"""
+            val plainFile = File(dir1, "cards_v1.json")
+            plainFile.writeText(sampleJson, Charsets.UTF_8)
+
+            val storage = VaultCardStorage(dir1, workingCipher)
+            val loaded = storage.readCardsJsonOrError(initialized = true)
+            assertEquals(sampleJson, loaded)
+            assertTrue("Encrypted cards_v1.enc must exist after migration", storage.encFile.isFile)
+            assertFalse("Legacy plaintext cards_v1.json must be deleted after verified migration", plainFile.exists())
+            assertFalse("Encrypted bytes on disk must not contain plaintext card name", String(storage.encFile.readBytes(), Charsets.UTF_8).contains("Door"))
+
+            val corrupted = storage.encFile.readBytes()
+            corrupted[corrupted.size - 1] = (corrupted[corrupted.size - 1].toInt() xor 0xFF).toByte()
+            storage.encFile.writeBytes(corrupted)
+            val errRes = storage.readCardsJsonOrError(initialized = true)
+            assertTrue("Corrupt ciphertext must return __NFCVAULT_READ_ERROR__", errRes.startsWith("__NFCVAULT_READ_ERROR__"))
+        } finally {
+            dir1.deleteRecursively()
+        }
+
+        val dir2 = Files.createTempDirectory("nfcvault_mig_fail").toFile()
+        try {
+            val sampleJson = """[{"id":"c2","name":"KeepMe"}]"""
+            val plainFile = File(dir2, "cards_v1.json")
+            plainFile.writeText(sampleJson, Charsets.UTF_8)
+
+            val storage = VaultCardStorage(dir2, failingCipher)
+            val loaded = storage.readCardsJsonOrError(initialized = true)
+            assertEquals(sampleJson, loaded)
+            assertTrue("Legacy plaintext must be preserved when migration fails", plainFile.isFile)
+            assertFalse("Partial cards_v1.enc must not remain after failed migration", storage.encFile.exists())
+        } finally {
+            dir2.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun externalFileIoHelperValidatesMfdNtagBinAndM1DictBounds() {
+        val mfd1k = ByteArray(1024) { it.toByte() }
+        val (uid, size) = ExternalFileIoHelper.validateMfdDumpBytes(mfd1k)
+        assertEquals(1024, size)
+        assertEquals("00:01:02:03", uid)
+
+        try {
+            ExternalFileIoHelper.validateMfdDumpBytes(ByteArray(1500))
+            fail("Non-standard MFD size must be rejected")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        assertEquals(135, ExternalFileIoHelper.validateNtagBinBytes(ByteArray(540)))
+        try {
+            ExternalFileIoHelper.validateNtagBinBytes(ByteArray(541))
+            fail("Unaligned NTAG bin must be rejected")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        val parsedKeys = ExternalFileIoHelper.parseM1DictKeys("# comment\nFFFFFFFFFFFF\na0a1a2a3a4a5 // key\nshort\n")
+        assertEquals(listOf("FFFFFFFFFFFF", "A0A1A2A3A4A5"), parsedKeys)
+    }
 }
+
 

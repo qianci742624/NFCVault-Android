@@ -1,16 +1,268 @@
 package com.nfcvault.app
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import org.json.JSONArray
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+internal interface VaultCipher {
+    fun encrypt(plain: ByteArray): ByteArray
+    fun decrypt(blob: ByteArray): ByteArray
+}
+
+/**
+ * Authenticated envelope for local card vault persistence (`cards_v1.enc`):
+ * Format: MAGIC("NVC1")[4] + ivLen[1] + iv[ivLen] + AES-256-GCM ciphertext+tag (header authenticated via AAD).
+ */
+internal object VaultStorageCodec {
+    private val MAGIC = byteArrayOf('N'.code.toByte(), 'V'.code.toByte(), 'C'.code.toByte(), '1'.code.toByte())
+    private const val GCM_TAG_BITS = 128
+    private const val GCM_TAG_BYTES = 16
+
+    fun sealWithKey(plain: ByteArray, key: SecretKey, explicitIv: ByteArray? = null): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        if (explicitIv != null) {
+            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, explicitIv))
+        } else {
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+        }
+        val iv = cipher.iv
+        require(iv != null && iv.size in 12..32) { "Invalid GCM IV length" }
+        val header = ByteArray(MAGIC.size + 1 + iv.size)
+        System.arraycopy(MAGIC, 0, header, 0, MAGIC.size)
+        header[MAGIC.size] = iv.size.toByte()
+        System.arraycopy(iv, 0, header, MAGIC.size + 1, iv.size)
+        cipher.updateAAD(header)
+        val ct = cipher.doFinal(plain)
+        return ByteArrayOutputStream(header.size + ct.size).apply {
+            write(header)
+            write(ct)
+        }.toByteArray()
+    }
+
+    fun openWithKey(blob: ByteArray, key: SecretKey): ByteArray {
+        require(blob.size > MAGIC.size + 1 + 12 + GCM_TAG_BYTES) { "加密卡库格式无效" }
+        for (i in MAGIC.indices) {
+            require(blob[i] == MAGIC[i]) { "加密卡库文件头无效" }
+        }
+        val ivLen = blob[MAGIC.size].toInt() and 0xFF
+        require(ivLen in 12..32) { "加密卡库 IV 长度无效" }
+        val headerLen = MAGIC.size + 1 + ivLen
+        require(blob.size >= headerLen + GCM_TAG_BYTES) { "加密卡库密文不完整" }
+        val header = blob.copyOfRange(0, headerLen)
+        val iv = blob.copyOfRange(MAGIC.size + 1, headerLen)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.updateAAD(header)
+        return cipher.doFinal(blob, headerLen, blob.size - headerLen)
+    }
+}
+
+internal class AndroidKeystoreVaultCipher(
+    private val keyAlias: String = KEY_ALIAS,
+) : VaultCipher {
+    private fun getOrCreateKey(): SecretKey {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = ks.getKey(keyAlias, null) as? SecretKey
+        if (existing != null) return existing
+        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            keyAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGen.init(spec)
+        return keyGen.generateKey()
+    }
+
+    override fun encrypt(plain: ByteArray): ByteArray =
+        VaultStorageCodec.sealWithKey(plain, getOrCreateKey())
+
+    override fun decrypt(blob: ByteArray): ByteArray =
+        VaultStorageCodec.openWithKey(blob, getOrCreateKey())
+
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "nfcvault_cards_v1"
+    }
+}
+
+internal class AesGcmRawVaultCipher(private val key: SecretKey) : VaultCipher {
+    private val rng = SecureRandom()
+    override fun encrypt(plain: ByteArray): ByteArray {
+        val iv = ByteArray(12).also { rng.nextBytes(it) }
+        return VaultStorageCodec.sealWithKey(plain, key, iv)
+    }
+
+    override fun decrypt(blob: ByteArray): ByteArray =
+        VaultStorageCodec.openWithKey(blob, key)
+}
+
+/**
+ * Pure file-level encrypted storage & safe migration engine (testable on JVM without Android framework):
+ * - Writes `cards_v1.enc` encrypted via Keystore AES-256-GCM (temp + fsync + atomic rename).
+ * - Automatically migrates legacy plaintext `cards_v1.json`: encrypt -> fsync -> atomic rename ->
+ *   read-back decrypt & verify byte-for-byte equality -> ONLY then delete `cards_v1.json`.
+ * - Any failure during migration removes partial temp/enc artifacts and preserves `cards_v1.json` untouched.
+ */
+internal class VaultCardStorage(
+    private val dir: File,
+    private val cipherFactory: () -> VaultCipher,
+    private val atomicReplace: (File, File) -> Unit = { tmp, dst ->
+        try {
+            android.system.Os.rename(tmp.path, dst.path)
+        } catch (_: Throwable) {
+            if (dst.exists() && !dst.delete()) {
+                throw java.io.IOException("无法替换目标卡库文件")
+            }
+            if (!tmp.renameTo(dst)) {
+                throw java.io.IOException("无法重命名临时卡库文件")
+            }
+        }
+    },
+) {
+    internal val encFile = File(dir, "cards_v1.enc")
+    internal val legacyPlainFile = File(dir, "cards_v1.json")
+
+    private fun writeBytesAtomically(target: File, bytes: ByteArray) {
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            temp.outputStream().use { out ->
+                out.write(bytes)
+                out.fd.sync()
+            }
+            atomicReplace(temp, target)
+        } catch (e: Throwable) {
+            temp.delete()
+            throw e
+        }
+    }
+
+    internal fun migrateLegacyPlaintextIfNeeded(): Boolean {
+        if (encFile.isFile || !legacyPlainFile.isFile) return false
+        return try {
+            val plainText = legacyPlainFile.readText(Charsets.UTF_8)
+            if (plainText.isBlank()) return false
+            // Validate JSON array before migrating so corrupted legacy files stay untouched for read-only protection
+            JSONArray(plainText)
+            val cipher = cipherFactory()
+            val encrypted = cipher.encrypt(plainText.toByteArray(Charsets.UTF_8))
+            writeBytesAtomically(encFile, encrypted)
+            // Mandatory read-back verification before deleting legacy plaintext
+            val roundTrip = String(cipher.decrypt(encFile.readBytes()), Charsets.UTF_8)
+            if (roundTrip != plainText) {
+                encFile.delete()
+                throw IllegalStateException("卡库加密迁移回读校验不一致，已回退保留明文")
+            }
+            legacyPlainFile.delete()
+            true
+        } catch (e: Throwable) {
+            // Preserve legacy plaintext completely untouched if migration fails at any step
+            File(dir, "cards_v1.enc.tmp").delete()
+            if (legacyPlainFile.isFile) {
+                encFile.delete()
+            }
+            Log.w(TAG, "Card vault encryption migration failed; keeping legacy plaintext", e)
+            false
+        }
+    }
+
+    internal fun hasAnyVaultFile(): Boolean = encFile.isFile || legacyPlainFile.isFile
+
+    internal fun readCardsRawStrict(): String {
+        migrateLegacyPlaintextIfNeeded()
+        if (encFile.isFile) {
+            val cipher = cipherFactory()
+            val text = String(cipher.decrypt(encFile.readBytes()), Charsets.UTF_8)
+            if (text.isBlank()) throw IllegalStateException("卡库文件为空")
+            JSONArray(text)
+            return text
+        }
+        if (legacyPlainFile.isFile) {
+            val text = legacyPlainFile.readText(Charsets.UTF_8)
+            if (text.isBlank()) throw IllegalStateException("卡库文件为空")
+            JSONArray(text)
+            return text
+        }
+        throw IllegalStateException("卡库文件异常缺失")
+    }
+
+    internal fun readCardsJsonOrError(initialized: Boolean): String {
+        migrateLegacyPlaintextIfNeeded()
+        if (!hasAnyVaultFile()) {
+            return if (initialized) {
+                "__NFCVAULT_READ_ERROR__:卡库文件异常缺失（已启用只读保护）"
+            } else {
+                "[]"
+            }
+        }
+        return try {
+            if (encFile.isFile) {
+                val cipher = cipherFactory()
+                String(cipher.decrypt(encFile.readBytes()), Charsets.UTF_8)
+            } else {
+                legacyPlainFile.readText(Charsets.UTF_8)
+            }
+        } catch (e: Exception) {
+            "__NFCVAULT_READ_ERROR__:${e.message ?: "IO"}"
+        }
+    }
+
+    internal fun writeCardsJson(json: String): Boolean {
+        val normalized = try {
+            JSONArray(json).toString()
+        } catch (_: Exception) {
+            return false
+        }
+        val plainBytes = normalized.toByteArray(Charsets.UTF_8)
+        return try {
+            val cipher = cipherFactory()
+            val encrypted = cipher.encrypt(plainBytes)
+            writeBytesAtomically(encFile, encrypted)
+            if (legacyPlainFile.isFile) {
+                legacyPlainFile.delete()
+            }
+            true
+        } catch (e: Throwable) {
+            Log.w(TAG, "Encrypted card vault write failed", e)
+            // Fail-closed: if vault is already encrypted, never silently downgrade to plaintext
+            if (encFile.isFile) return false
+            try {
+                writeBytesAtomically(legacyPlainFile, plainBytes)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "VaultCardStorage"
+    }
+}
 
 class VaultStore(context: Context) {
 
     private val appContext = context.applicationContext
 
     private val prefs = context.getSharedPreferences("nfc_vault_prefs", Context.MODE_PRIVATE)
-    private val cardsFile = File(context.filesDir, "cards_v1.json")
+    private val cardStorage = VaultCardStorage(
+        dir = context.filesDir,
+        cipherFactory = { AndroidKeystoreVaultCipher() },
+    )
 
     fun isVaultInitialized(): Boolean = prefs.getBoolean(KEY_VAULT_INITIALIZED, false)
 
@@ -22,49 +274,34 @@ class VaultStore(context: Context) {
 
     @Synchronized
     fun snapshot(): String {
-        if (!cardsFile.exists()) {
+        cardStorage.migrateLegacyPlaintextIfNeeded()
+        if (!cardStorage.hasAnyVaultFile()) {
             if (isVaultInitialized()) {
                 throw IllegalStateException("卡库文件异常缺失")
             }
             return "[]"
         }
         markVaultInitialized()
-        val text = cardsFile.readText(Charsets.UTF_8)
-        if (text.isBlank()) throw IllegalStateException("卡库文件为空")
-        JSONArray(text)
-        return text
+        return cardStorage.readCardsRawStrict()
     }
 
     @Synchronized
     fun getCardsJson(): String {
-        if (!cardsFile.isFile) {
-            return if (isVaultInitialized()) {
-                "__NFCVAULT_READ_ERROR__:卡库文件异常缺失（已启用只读保护）"
-            } else {
-                "[]"
-            }
+        val raw = cardStorage.readCardsJsonOrError(isVaultInitialized())
+        if (cardStorage.hasAnyVaultFile()) {
+            markVaultInitialized()
         }
-        markVaultInitialized()
-        return try {
-            cardsFile.readText(Charsets.UTF_8)
-        } catch (e: Exception) {
-            "__NFCVAULT_READ_ERROR__:${e.message ?: "IO"}"
-        }
+        return raw
     }
 
     @Synchronized
     fun saveCardsJson(json: String): Boolean {
-        return try {
-            val arr = JSONArray(json)
-            val temp = File(cardsFile.parentFile, "cards_v1.tmp")
-            temp.outputStream().use { it.write(arr.toString().toByteArray()); it.fd.sync() }
-            android.system.Os.rename(temp.path, cardsFile.path)
+        val ok = cardStorage.writeCardsJson(json)
+        if (ok) {
             markVaultInitialized()
             WalletWidgetProvider.requestUpdate(appContext)
-            true
-        } catch (_: Exception) {
-            false
         }
+        return ok
     }
 
     fun getActiveHceCardId(): String = prefs.getString(KEY_ACTIVE_HCE_ID, "") ?: ""
@@ -88,22 +325,15 @@ class VaultStore(context: Context) {
     }
 
     fun isBackgroundEmulationEnabled(): Boolean = prefs.getBoolean(KEY_BG_EMULATION, false)
+
     fun setBackgroundEmulationEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_BG_EMULATION, enabled).apply()
     }
 
     fun isStopHceOnLockEnabled(): Boolean = prefs.getBoolean(KEY_STOP_HCE_ON_LOCK, false)
+
     fun setStopHceOnLockEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_STOP_HCE_ON_LOCK, enabled).apply()
-    }
-
-    fun isHapticEnabled(): Boolean = prefs.getBoolean(KEY_HAPTIC_ENABLED, true)
-    fun getHapticPreferenceState(): Int {
-        if (!prefs.contains(KEY_HAPTIC_ENABLED)) return -1
-        return if (prefs.getBoolean(KEY_HAPTIC_ENABLED, true)) 1 else 0
-    }
-    fun setHapticEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_HAPTIC_ENABLED, enabled).apply()
     }
 
     fun getActiveHceNdefBytes(): ByteArray? {
@@ -116,112 +346,134 @@ class VaultStore(context: Context) {
         }
     }
 
-    fun getActiveRootUid(): String = prefs.getString(KEY_ACTIVE_ROOT_UID, "") ?: ""
-    fun getActiveRootCardId(): String = prefs.getString(KEY_ACTIVE_ROOT_CARD_ID, "") ?: ""
-    fun getActiveRootTargetPath(): String = prefs.getString(KEY_ACTIVE_ROOT_PATH, "") ?: ""
+    fun getPreferredConfigPath(): String = prefs.getString(KEY_ROOT_CONF, "") ?: ""
+
+    fun setPreferredConfigPath(path: String) {
+        prefs.edit().putString(KEY_ROOT_CONF, path).apply()
+    }
+
+    fun isSyncSakEnabled(): Boolean = prefs.getBoolean(KEY_SYNC_SAK, false)
+
+    fun setSyncSakEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SYNC_SAK, enabled).apply()
+    }
+
+    fun isSyncFullRfEnabled(): Boolean = prefs.getBoolean(KEY_SYNC_FULL_RF, false)
+
+    fun setSyncFullRfEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SYNC_FULL_RF, enabled).apply()
+    }
+
+    fun getActiveRootCardId(): String = prefs.getString(KEY_ROOT_CARD_ID, "") ?: ""
+
+    fun getActiveRootUid(): String = prefs.getString(KEY_ROOT_UID, "") ?: ""
+
+    fun getActiveRootTargetPath(): String = prefs.getString(KEY_ROOT_TARGET_PATH, "") ?: ""
 
     fun setActiveRootState(cardId: String, uid: String, targetPath: String) {
         prefs.edit()
-            .putString(KEY_ACTIVE_ROOT_CARD_ID, cardId)
-            .putString(KEY_ACTIVE_ROOT_UID, uid)
-            .putString(KEY_ACTIVE_ROOT_PATH, targetPath)
+            .putString(KEY_ROOT_CARD_ID, cardId)
+            .putString(KEY_ROOT_UID, uid)
+            .putString(KEY_ROOT_TARGET_PATH, targetPath)
             .apply()
     }
 
     fun clearActiveRootState() {
         prefs.edit()
-            .remove(KEY_ACTIVE_ROOT_CARD_ID)
-            .remove(KEY_ACTIVE_ROOT_UID)
-            .remove(KEY_ACTIVE_ROOT_PATH)
+            .remove(KEY_ROOT_CARD_ID)
+            .remove(KEY_ROOT_UID)
+            .remove(KEY_ROOT_TARGET_PATH)
             .apply()
     }
 
-    fun getPreferredConfigPath(): String = prefs.getString(KEY_PREFERRED_CONF, "") ?: ""
-    fun setPreferredConfigPath(path: String) {
-        prefs.edit().putString(KEY_PREFERRED_CONF, path.trim()).apply()
+    /** -1 = not set yet (use web default), 0 = off, 1 = on */
+    fun getHapticPreferenceState(): Int = prefs.getInt(KEY_HAPTIC_PREF, -1)
+
+    fun isHapticEnabled(): Boolean = prefs.getInt(KEY_HAPTIC_PREF, 1) != 0
+
+    fun setHapticEnabled(enabled: Boolean) {
+        prefs.edit().putInt(KEY_HAPTIC_PREF, if (enabled) 1 else 0).apply()
     }
 
-    fun getSyncSakEnabled(): Boolean = prefs.getBoolean(KEY_SYNC_SAK, false)
-    fun setSyncSakEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_SYNC_SAK, enabled).apply()
-    }
+    fun getAcceptedDisclaimerVersion(): String = prefs.getString(KEY_DISCLAIMER_VER, "") ?: ""
 
-    fun getAcceptedDisclaimerVersion(): String = prefs.getString(KEY_DISCLAIMER_VERSION, "") ?: ""
     fun setAcceptedDisclaimerVersion(version: String) {
-        prefs.edit().putString(KEY_DISCLAIMER_VERSION, version.trim()).apply()
+        prefs.edit().putString(KEY_DISCLAIMER_VER, version).apply()
     }
 
-    fun getQuickTileCardId(): String = prefs.getString(KEY_QUICK_TILE_CARD_ID, "") ?: ""
+    fun getQuickTileCardId(): String = prefs.getString(KEY_QUICK_TILE_CARD, "") ?: ""
+
     fun setQuickTileCardId(cardId: String) {
-        prefs.edit().putString(KEY_QUICK_TILE_CARD_ID, cardId.trim()).apply()
-    }
-
-    fun getSyncFullRfEnabled(): Boolean = prefs.getBoolean(KEY_SYNC_FULL_RF, false)
-    fun setSyncFullRfEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_SYNC_FULL_RF, enabled).apply()
+        prefs.edit().putString(KEY_QUICK_TILE_CARD, cardId.trim()).apply()
     }
 
     fun isCustomApduEnabled(): Boolean = prefs.getBoolean(KEY_CUSTOM_APDU_ENABLED, false)
+
     fun setCustomApduEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_CUSTOM_APDU_ENABLED, enabled).apply()
     }
 
     fun getCustomApduRulesJson(): String = prefs.getString(KEY_CUSTOM_APDU_RULES, "[]") ?: "[]"
+
     fun setCustomApduRulesJson(json: String) {
         prefs.edit().putString(KEY_CUSTOM_APDU_RULES, json).apply()
     }
 
     fun getCustomHceAidsJson(): String = prefs.getString(KEY_CUSTOM_HCE_AIDS, "[]") ?: "[]"
+
     fun setCustomHceAidsJson(json: String) {
         prefs.edit().putString(KEY_CUSTOM_HCE_AIDS, json).apply()
     }
 
-    fun getM1CustomKeysJson(): String = prefs.getString(KEY_M1_CUSTOM_KEYS, "[]") ?: "[]"
-
     fun getM1CustomKeysList(): List<String> {
-        val arr = try { JSONArray(getM1CustomKeysJson()) } catch (_: Exception) { return emptyList() }
-        val out = mutableListOf<String>()
-        for (i in 0 until arr.length()) {
-            val k = arr.optString(i, "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
-            if (k.length == 12) out.add(k)
+        val raw = prefs.getString(KEY_M1_CUSTOM_KEYS, "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val k = arr.optString(i, "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
+                if (k.length == 12 && !out.contains(k)) out.add(k)
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
         }
-        return out.distinct()
     }
 
     fun setM1CustomKeys(keys: List<String>, useDefaults: Boolean): Boolean {
-        val clean = keys.map { it.replace(Regex("[^0-9a-fA-F]"), "").uppercase() }
+        val clean = keys
+            .map { it.replace(Regex("[^0-9a-fA-F]"), "").uppercase() }
             .filter { it.length == 12 }
             .distinct()
-            .take(512)
-        prefs.edit()
+            .take(500)
+        return prefs.edit()
             .putString(KEY_M1_CUSTOM_KEYS, JSONArray(clean).toString())
             .putBoolean(KEY_M1_USE_DEFAULTS, useDefaults)
-            .apply()
-        return true
+            .commit()
     }
 
     fun isM1UseDefaultKeys(): Boolean = prefs.getBoolean(KEY_M1_USE_DEFAULTS, true)
 
     companion object {
+        private const val KEY_VAULT_INITIALIZED = "vault_initialized"
         private const val KEY_ACTIVE_HCE_ID = "active_hce_id"
-        private const val KEY_ACTIVE_HCE_NDEF = "active_hce_ndef"
-        private const val KEY_ACTIVE_ROOT_CARD_ID = "active_root_card_id"
-        private const val KEY_ACTIVE_ROOT_UID = "active_root_uid"
-        private const val KEY_ACTIVE_ROOT_PATH = "active_root_path"
-        private const val KEY_PREFERRED_CONF = "preferred_conf_path"
-        private const val KEY_SYNC_SAK = "sync_sak_enabled"
-        private const val KEY_SYNC_FULL_RF = "sync_full_rf_enabled"
         private const val KEY_ACTIVE_HCE_NAME = "active_hce_name"
+        private const val KEY_ACTIVE_HCE_NDEF = "active_hce_ndef"
         private const val KEY_BG_EMULATION = "bg_emulation_enabled"
         private const val KEY_STOP_HCE_ON_LOCK = "stop_hce_on_lock"
-        private const val KEY_HAPTIC_ENABLED = "haptic_enabled"
-        private const val KEY_DISCLAIMER_VERSION = "disclaimer_accepted_version"
-        private const val KEY_QUICK_TILE_CARD_ID = "quick_tile_card_id"
+        private const val KEY_ROOT_CONF = "root_conf_path"
+        private const val KEY_SYNC_SAK = "root_sync_sak"
+        private const val KEY_SYNC_FULL_RF = "root_sync_full_rf"
+        private const val KEY_ROOT_CARD_ID = "root_active_card_id"
+        private const val KEY_ROOT_UID = "root_active_uid"
+        private const val KEY_ROOT_TARGET_PATH = "root_active_target_path"
+        private const val KEY_HAPTIC_PREF = "haptic_pref_v1"
+        private const val KEY_DISCLAIMER_VER = "disclaimer_accepted_ver"
+        private const val KEY_QUICK_TILE_CARD = "quick_tile_card_id"
         private const val KEY_CUSTOM_APDU_ENABLED = "custom_apdu_enabled"
-        private const val KEY_CUSTOM_APDU_RULES = "custom_apdu_rules_json"
-        private const val KEY_CUSTOM_HCE_AIDS = "custom_hce_aids_json"
-        private const val KEY_M1_CUSTOM_KEYS = "m1_custom_keys_json"
-        private const val KEY_M1_USE_DEFAULTS = "m1_use_default_keys"
-        private const val KEY_VAULT_INITIALIZED = "vault_initialized"
+        private const val KEY_CUSTOM_APDU_RULES = "custom_apdu_rules"
+        private const val KEY_CUSTOM_HCE_AIDS = "custom_hce_aids"
+        private const val KEY_M1_CUSTOM_KEYS = "m1_custom_keys_v1"
+        private const val KEY_M1_USE_DEFAULTS = "m1_use_default_keys_v1"
     }
 }

@@ -1,7 +1,9 @@
 package com.nfcvault.app
 
 import android.util.Log
+import android.app.AlarmManager
 import android.app.PendingIntent
+import android.os.SystemClock
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
@@ -37,6 +39,20 @@ class WalletWidgetProvider : AppWidgetProvider() {
             HceKeepAliveService.stop(appCtx)
             HceKeepAliveService.notifyExternalHceStateChanged(appCtx)
             requestUpdate(appCtx)
+        }
+    }
+
+    /**
+     * Non-exported AlarmManager receiver that refreshes desktop widget, Quick Settings tile,
+     * and HCE background notification when AppLock timeout expires — even if OEM ROM froze the app process.
+     */
+    class LockTimeoutRefreshReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != ACTION_LOCK_TIMEOUT_REFRESH) return
+            val appCtx = context.applicationContext
+            requestUpdate(appCtx)
+            NfcQuickTileService.requestTileRefresh(appCtx)
+            HceKeepAliveService.refreshIfRunning(appCtx)
         }
     }
 
@@ -143,6 +159,48 @@ class WalletWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_STOP_HCE = "com.nfcvault.app.WIDGET_STOP_HCE"
+        const val ACTION_LOCK_TIMEOUT_REFRESH = "com.nfcvault.app.ACTION_LOCK_TIMEOUT_REFRESH"
+        private const val LOCK_REFRESH_REQUEST_CODE = 909
+
+        fun scheduleLockTimeoutRefresh(context: Context, delayMs: Long = AppLockManager.LOCK_TIMEOUT_MS + 1_000L) {
+            try {
+                val appCtx = context.applicationContext
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val intent = Intent(appCtx, LockTimeoutRefreshReceiver::class.java).setAction(ACTION_LOCK_TIMEOUT_REFRESH)
+                val pi = PendingIntent.getBroadcast(
+                    appCtx,
+                    LOCK_REFRESH_REQUEST_CODE,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                am.cancel(pi)
+                am.set(
+                    AlarmManager.ELAPSED_REALTIME,
+                    SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(1_000L),
+                    pi
+                )
+            } catch (e: Exception) {
+                Log.w("WalletWidgetProvider", "scheduleLockTimeoutRefresh failed", e)
+            }
+        }
+
+        fun cancelLockTimeoutRefresh(context: Context) {
+            try {
+                val appCtx = context.applicationContext
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val intent = Intent(appCtx, LockTimeoutRefreshReceiver::class.java).setAction(ACTION_LOCK_TIMEOUT_REFRESH)
+                val pi = PendingIntent.getBroadcast(
+                    appCtx,
+                    LOCK_REFRESH_REQUEST_CODE,
+                    intent,
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                ) ?: return
+                am.cancel(pi)
+                pi.cancel()
+            } catch (e: Exception) {
+                Log.w("WalletWidgetProvider", "cancelLockTimeoutRefresh failed", e)
+            }
+        }
 
         internal data class WidgetPresentation(
             val statusText: String,

@@ -434,6 +434,7 @@ internal class VaultWebBridge(
             activity.applyAppLockWindowSecurity(enabled)
             WalletWidgetProvider.requestUpdate(activity.applicationContext)
             NfcQuickTileService.requestTileRefresh(activity.applicationContext)
+            HceKeepAliveService.refreshIfRunning(activity.applicationContext)
         }
         ok
     }

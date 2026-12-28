@@ -89,8 +89,9 @@ class HceKeepAliveService : Service() {
         }
 
         val cardName = store.getActiveHceCardName().ifBlank { "NFC 贴纸" }
+        val locked = AppLockManager(applicationContext).requiresUnlockForAction(isSafeDeactivation = false)
         ensureChannel()
-        val notification = buildNotification(cardName)
+        val notification = buildNotification(cardName, locked)
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -139,8 +140,9 @@ class HceKeepAliveService : Service() {
         }
     }
 
-    private fun buildNotification(cardName: String): Notification {
+    private fun buildNotification(cardName: String, locked: Boolean): Notification {
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val (titleText, bodyText) = resolveNotificationContent(locked, cardName)
 
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -154,8 +156,9 @@ class HceKeepAliveService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_nfc)
-            .setContentTitle("正在后台模拟：$cardName")
-            .setContentText("靠近读卡器即可感应")
+            .setContentTitle(titleText)
+            .setContentText(bodyText)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -210,6 +213,22 @@ class HceKeepAliveService : Service() {
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "requestTileRefresh failed", e)
+            }
+        }
+
+        internal fun resolveNotificationContent(locked: Boolean, cardName: String): Pair<String, String> {
+            if (locked) {
+                return "正在后台模拟 NFC 卡片" to "靠近读卡器即可感应（已锁定）"
+            }
+            val clean = cardName.ifBlank { "NFC 贴纸" }
+            return "正在后台模拟：$clean" to "靠近读卡器即可感应"
+        }
+
+        fun refreshIfRunning(context: Context) {
+            val appCtx = context.applicationContext
+            val store = VaultStore(appCtx)
+            if (store.isBackgroundEmulationEnabled() && store.getActiveHceCardId().isNotEmpty()) {
+                sync(appCtx, store)
             }
         }
 

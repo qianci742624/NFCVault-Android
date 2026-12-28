@@ -1195,6 +1195,7 @@
             <label for="qr-share-input" class="qr-meta-note qr-meta-left">或粘贴 nfcvault:// 分享码：</label>
             <textarea id="qr-share-input" placeholder="nfcvault://c2/... 或 nfcvault://c1/..." autocapitalize="none" spellcheck="false"></textarea>
             <button type="button" id="qr-share-import" class="btn-soft">解析并导入</button>
+            <p id="qr-import-status" class="micro-note" role="status" hidden></p>
           </div>
         </div>
       </div>
@@ -1406,7 +1407,7 @@
 
       <div class="disclaimer-clause">
         <strong>5. 安全声明、威胁模型与联系方式</strong>
-        <p>本地卡库（cards_v1.json）默认以明文存于应用私有沙盒目录（系统隔离普通应用访问）；应用锁用于保护界面与快捷入口（主界面、快捷方式、小组件与磁贴开启 HCE），不等同于磁盘加密。WebDAV 凭据使用 Android Keystore 加密，.nfcv 与云端同步使用 PBKDF2 + AES-256-GCM 加密。设备丢失、Root 环境被其他应用滥用或备份文件外泄等风险不在本应用控制范围内。本应用不面向 13 岁以下儿童且不收集任何人的个人信息。完整中英双语政策见仓库 PRIVACY.md；开发者：千词（qianci），反馈见 GitHub Issues。</p>
+        <p>本地卡库默认通过 Android Keystore（AES-256-GCM）加密存为 cards_v1.enc（旧版 cards_v1.json 自动安全迁移并回读校验）；自定义背景图与活跃 HCE 缓存仍存于应用私有目录。应用锁保护主界面、快捷方式、小组件（锁定遮蔽卡名）、磁贴与后台通知（锁定隐藏卡名）。WebDAV 凭据使用 Android Keystore 加密，.nfcv 与云端同步使用 PBKDF2 + AES-256-GCM 加密。设备丢失、Root 环境被其他应用滥用或备份文件外泄等风险不在本应用控制范围内。本应用不面向 13 岁以下儿童且不收集任何人的个人信息。完整中英双语政策见仓库 PRIVACY.md；开发者：千词（qianci），反馈见 GitHub Issues。</p>
       </div>
     </div>
 

@@ -7,11 +7,146 @@ import { bridge } from "./nfc.mjs";
 import { logError } from "./storage.mjs";
 import {
   CARD_THEMES,
+  CARD_THEME_HEX,
   copyTextFallback,
   describeCardNdef,
+  generateCardId,
+  isHexColor,
   kindLabel,
   pickNextCardTheme,
 } from "./app_state.mjs";
+
+export const SHARE_QR_MAX_ENCODED_BYTES = 32 * 1024;
+export const SHARE_QR_MAX_DECOMPRESSED_BYTES = 256 * 1024;
+export const SHARE_QR_ALLOWED_KINDS = Object.freeze([
+  "url", "text", "wifi", "uid", "bluetooth", "vcard", "multi", "raw",
+]);
+
+export function isAllowedShareTheme(theme) {
+  const t = String(theme || "").trim();
+  if (!t) return false;
+  return Boolean(Object.prototype.hasOwnProperty.call(CARD_THEME_HEX, t) || isHexColor(t));
+}
+
+export function bytesToBase64Url(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function base64UrlToBytes(b64u) {
+  const pad = b64u.length % 4 ? "=".repeat(4 - (b64u.length % 4)) : "";
+  const bin = atob(b64u.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+export async function deflateRaw(bytes) {
+  const cs = new CompressionStream("deflate-raw");
+  const w = cs.writable.getWriter();
+  w.write(bytes);
+  w.close();
+  return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+}
+
+/**
+ * Streaming bounded inflateRaw: defends against malicious high-ratio deflate-raw bombs
+ * by canceling the DecompressionStream reader immediately if output exceeds maxOutputBytes.
+ */
+export async function inflateRawBounded(bytes, maxOutputBytes = SHARE_QR_MAX_DECOMPRESSED_BYTES) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    throw new Error("分享码压缩数据为空");
+  }
+  if (bytes.length > SHARE_QR_MAX_ENCODED_BYTES) {
+    throw new Error("分享码体积超过安全上限");
+  }
+  const ds = new DecompressionStream("deflate-raw");
+  const writer = ds.writable.getWriter();
+  const writePromise = writer.write(bytes).then(() => writer.close()).catch(() => {});
+  const reader = ds.readable.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || !value.byteLength) continue;
+      total += value.byteLength;
+      if (total > maxOutputBytes) {
+        try { await reader.cancel("decompressed_limit_exceeded"); } catch {}
+        throw new Error(`分享码解压体积超过 ${Math.round(maxOutputBytes / 1024)} KB 安全上限，已拦截`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+    await writePromise;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const ch of chunks) {
+    out.set(ch, offset);
+    offset += ch.byteLength;
+  }
+  return out;
+}
+
+export async function parseCardShareCodeRaw(raw, {
+  describeNdefFn = describeCardNdef,
+  maxDecompressedBytes = SHARE_QR_MAX_DECOMPRESSED_BYTES,
+} = {}) {
+  const text = String(raw || "").trim();
+  const match = text.match(/nfcvault:\/\/(c1|c2)\/([A-Za-z0-9_-]+)/);
+  if (!match) throw new Error("未识别到有效的 NFCVault 分享码");
+  const ver = match[1];
+  const rawBytes = base64UrlToBytes(match[2]);
+  if (rawBytes.length > SHARE_QR_MAX_ENCODED_BYTES) {
+    throw new Error("分享码体积超过安全上限");
+  }
+  const jsonBytes = ver === "c2" ? await inflateRawBounded(rawBytes, maxDecompressedBytes) : rawBytes;
+  if (jsonBytes.length > maxDecompressedBytes) {
+    throw new Error("分享码内容超过安全上限");
+  }
+  const data = JSON.parse(new TextDecoder().decode(jsonBytes));
+  if (!data || typeof data !== "object" || (!data.u && !data.d)) {
+    throw new Error("分享码缺少卡号或 NDEF 数据");
+  }
+  const kind = SHARE_QR_ALLOWED_KINDS.includes(data.k) ? data.k : (data.d ? "text" : "uid");
+  const uid = data.u ? String(data.u).replace(/[^0-9a-fA-F:]/g, "").toUpperCase() : "";
+  const ndefBase64 = data.d ? String(data.d).trim() : "";
+  let payloadText = "";
+  let wifiPass = "";
+  let summary = data.m ? String(data.m).slice(0, 240) : "";
+  if (ndefBase64) {
+    const info = typeof describeNdefFn === "function" ? describeNdefFn({ ndefBase64 }) : null;
+    if (info) {
+      payloadText = info.payloadText || "";
+      wifiPass = info.wifiPass || "";
+      if (!summary && info.summary) summary = info.summary;
+    }
+  }
+  if (!summary) summary = kind === "uid" ? (uid ? `静态卡号 · ${uid}` : "导入卡片") : "导入卡片";
+  const rawTheme = String(data.t || "").trim();
+  const theme = isAllowedShareTheme(rawTheme)
+    ? (isHexColor(rawTheme) ? rawTheme.toLowerCase() : rawTheme)
+    : "glacier";
+  return {
+    id: generateCardId(),
+    name: String(data.n || "导入的卡片").slice(0, 60),
+    kind,
+    theme,
+    uid,
+    sak: data.s ? String(data.s).slice(0, 8) : "",
+    atqa: data.a ? String(data.a).slice(0, 12) : "",
+    ndefBase64,
+    payloadText,
+    wifiPass,
+    summary,
+    hideInfo: Boolean(data.h),
+    createdAt: Date.now(),
+  };
+}
 
 export function createShareQrController(ctx) {
   const {
@@ -27,34 +162,18 @@ export function createShareQrController(ctx) {
     saveCandidate,
   } = ctx;
 
-  function bytesToBase64Url(bytes) {
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-
-  function base64UrlToBytes(b64u) {
-    const pad = b64u.length % 4 ? "=".repeat(4 - (b64u.length % 4)) : "";
-    const bin = atob(b64u.replace(/-/g, "+").replace(/_/g, "/") + pad);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return bytes;
-  }
-
-  async function deflateRaw(bytes) {
-    const cs = new CompressionStream("deflate-raw");
-    const w = cs.writable.getWriter();
-    w.write(bytes);
-    w.close();
-    return new Uint8Array(await new Response(cs.readable).arrayBuffer());
-  }
-
-  async function inflateRaw(bytes) {
-    const ds = new DecompressionStream("deflate-raw");
-    const w = ds.writable.getWriter();
-    w.write(bytes);
-    w.close();
-    return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+  function setQrImportStatus(msg, isError = false) {
+    const statusEl = el("qr-import-status");
+    if (!statusEl) return;
+    if (!msg) {
+      statusEl.hidden = true;
+      statusEl.textContent = "";
+      statusEl.classList.remove("danger-text");
+      return;
+    }
+    statusEl.hidden = false;
+    statusEl.textContent = msg;
+    statusEl.classList.toggle("danger-text", Boolean(isError));
   }
 
   async function buildCardShareCode(card) {
@@ -83,48 +202,7 @@ export function createShareQrController(ctx) {
   }
 
   async function parseCardShareCode(raw) {
-    const text = String(raw || "").trim();
-    const match = text.match(/nfcvault:\/\/(c1|c2)\/([A-Za-z0-9_-]+)/);
-    if (!match) throw new Error("未识别到有效的 NFCVault 分享码");
-    const ver = match[1];
-    const rawBytes = base64UrlToBytes(match[2]);
-    const jsonBytes = ver === "c2" ? await inflateRaw(rawBytes) : rawBytes;
-    const data = JSON.parse(new TextDecoder().decode(jsonBytes));
-    if (!data || typeof data !== "object" || (!data.u && !data.d)) {
-      throw new Error("分享码缺少卡号或 NDEF 数据");
-    }
-    const allowedThemes = ["copper", "obsidian", "sage", "glacier", "sand", "clay", "pearl"];
-    const allowedKinds = ["url", "text", "wifi", "uid"];
-    const kind = allowedKinds.includes(data.k) ? data.k : (data.d ? "text" : "uid");
-    const uid = data.u ? String(data.u).replace(/[^0-9a-fA-F:]/g, "").toUpperCase() : "";
-    const ndefBase64 = data.d ? String(data.d).trim() : "";
-    let payloadText = "";
-    let wifiPass = "";
-    let summary = data.m ? String(data.m).slice(0, 240) : "";
-    if (ndefBase64) {
-      const info = describeCardNdef({ ndefBase64 });
-      if (info) {
-        payloadText = info.payloadText || "";
-        wifiPass = info.wifiPass || "";
-        if (!summary && info.summary) summary = info.summary;
-      }
-    }
-    if (!summary) summary = kind === "uid" ? (uid ? `静态卡号 · ${uid}` : "导入卡片") : "导入卡片";
-    return {
-      id: (crypto?.randomUUID ? crypto.randomUUID() : ("qr-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8))),
-      name: String(data.n || "导入的卡片").slice(0, 60),
-      kind,
-      theme: allowedThemes.includes(data.t) ? data.t : "glacier",
-      uid,
-      sak: data.s ? String(data.s).slice(0, 8) : "",
-      atqa: data.a ? String(data.a).slice(0, 12) : "",
-      ndefBase64,
-      payloadText,
-      wifiPass,
-      summary,
-      hideInfo: Boolean(data.h),
-      createdAt: Date.now()
-    };
+    return parseCardShareCodeRaw(raw, { describeNdefFn: describeCardNdef });
   }
 
   async function showShareQr(card, backFn) {
@@ -135,7 +213,7 @@ export function createShareQrController(ctx) {
       code = await buildCardShareCode(card);
       try { svg = renderQrSvg(code); } catch { svg = null; }
     } catch (err) {
-      showToast(err?.message || "生成分享码失败");
+      showToast(err?.message || "生成分享码失败", true);
       return;
     }
     sheet("二维码分享");
@@ -143,23 +221,29 @@ export function createShareQrController(ctx) {
     if (svg) {
       const frame = node("div", undefined, "qr-card-frame");
       frame.appendChild(svg);
-      box.appendChild(frame);
+      box.append(frame);
+    } else {
+      box.append(node("p", "该卡片内容较长，请点下方复制分享码发给对方粘贴导入。", "micro-note"));
     }
-    const title = node("div", `${card.name} · ${kindLabel(card.kind)}`, "qr-meta-title");
+    const title = node("div", `${card.name || "NFC 卡片"} · ${kindLabel(card.kind)}`, "qr-meta-title");
     const note = node(
       "p",
-      !svg
-        ? "此卡片数据超过二维码上限，请点下方「复制分享码」发给对方导入"
-        : (card.bgImage
-            ? "含卡号或明文内容，请仅当面分享（不含自定义背景图）"
-            : "含卡号或明文内容，请仅当面分享"),
+      "对方在「设置 → 导入分享卡片」扫码或粘贴即可离线导入。" +
+        (card.kind === "wifi"
+          ? "包含 Wi-Fi 密码，请仅分享给信任对象"
+          : "含卡号或明文内容，请仅当面分享"),
       "qr-meta-note"
     );
     const actions = node("div", undefined, "qr-actions");
+    const copyBtn = action("复制分享码", () => {
+      copyTextFallback(code).then(() => {
+        copyBtn.textContent = "已复制分享码";
+        showToast("已复制分享码");
+        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = "复制分享码"; }, 1600);
+      });
+    }, "btn-primary");
     actions.append(
-      action("复制分享码", () => {
-        copyTextFallback(code).then(() => showToast("已复制分享码"));
-      }, "btn-primary"),
+      copyBtn,
       action("返回", () => (backFn ? backFn() : closePanel()), "btn-soft")
     );
     box.append(title, note, actions);
@@ -169,17 +253,20 @@ export function createShareQrController(ctx) {
   async function importShareCode(raw) {
     try {
       const candidate = await parseCardShareCode(raw);
-      if (!candidate.theme || !CARD_THEMES.includes(candidate.theme)) {
+      if (!candidate.theme || !isAllowedShareTheme(candidate.theme)) {
         candidate.theme = pickNextCardTheme(appState.cards);
       }
       if (candidate.kind === "wifi" && !candidate.wifiPass && candidate.ndefBase64) {
         try { candidate.wifiPass = bridge?.extractWifiPass?.(candidate.ndefBase64) || ""; } catch (err) { logError("app", err); }
       }
+      setQrImportStatus("", false);
       if (appState.detail === "6") openDetail(null);
       saveCandidate(candidate);
       return true;
     } catch (err) {
-      showToast(err?.message || "分享码无效");
+      const msg = err?.message || "分享码无效";
+      setQrImportStatus(msg, true);
+      showToast(msg, true);
       return false;
     }
   }
@@ -196,31 +283,37 @@ export function createShareQrController(ctx) {
           await importShareCode(codes[0].rawValue);
           return;
         }
-        showToast("未在图片中识别到二维码");
+        setQrImportStatus("未在图片中识别到二维码", true);
+        showToast("未在图片中识别到二维码", true);
         return;
       } catch (e) {
-        showToast("图片识别失败，可改用粘贴分享码");
+        setQrImportStatus("图片识别失败，可改用粘贴分享码", true);
+        showToast("图片识别失败，可改用粘贴分享码", true);
         return;
       }
     }
-    showToast("当前 WebView 不支持图片识码，请粘贴分享码");
+    setQrImportStatus("当前浏览器不支持相册识码，请使用粘贴分享码导入", true);
+    showToast("当前浏览器不支持相册识码，请使用粘贴分享码导入", true);
   }
 
   el("qr-file-input")?.addEventListener("change", (e) => {
-    const f = e.target.files?.[0];
+    const file = e.target.files?.[0];
     e.target.value = "";
-    if (f) decodeQrFromImageFile(f);
+    if (file) decodeQrFromImageFile(file);
   });
 
   el("qr-scan-camera")?.addEventListener("click", () => {
+    setQrImportStatus("", false);
     if (typeof bridge?.scanQrCode === "function") {
       bridge.scanQrCode();
     } else {
-      showToast("当前环境不支持摄像头扫一扫，请改用相册选图或粘贴分享码", true);
+      setQrImportStatus("当前环境不支持摄像头扫码，请从相册选图或粘贴分享码", true);
+      showToast("当前环境不支持摄像头扫码，请从相册选图或粘贴分享码", true);
     }
   });
 
   el("qr-pick-image")?.addEventListener("click", () => {
+    setQrImportStatus("", false);
     if (typeof bridge?.pickQrImage === "function") {
       bridge.pickQrImage();
     } else {
@@ -231,7 +324,10 @@ export function createShareQrController(ctx) {
   el("qr-share-import")?.addEventListener("click", async () => {
     const ta = el("qr-share-input");
     const val = ta?.value?.trim() || "";
-    if (!val) return showToast("请先粘贴分享码");
+    if (!val) {
+      setQrImportStatus("请先粘贴分享码", true);
+      return showToast("请先粘贴分享码", true);
+    }
     const imported = await importShareCode(val);
     if (imported && ta) ta.value = "";
   });

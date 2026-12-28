@@ -106,7 +106,12 @@ export function createWalletController(ctx) {
     return document.scrollingElement || document.documentElement;
   }
 
+  const boundStackCards = new WeakSet();
+  const boundSimpleGestureEls = new WeakSet();
+
   function bindStackCardGestures(cardEl, cardIndex, card, visibleCards = appState.cards) {
+    if (!cardEl || boundStackCards.has(cardEl)) return;
+    boundStackCards.add(cardEl);
     let holdTimer = null;
     let armed = false;
     let dragging = false;
@@ -281,6 +286,8 @@ export function createWalletController(ctx) {
   }
 
   function bindSimpleGestures(element, onTap, onLongPress) {
+    if (!element || boundSimpleGestureEls.has(element)) return;
+    boundSimpleGestureEls.add(element);
     let timer = null;
     let longPressed = false;
     let moved = false;
@@ -357,6 +364,10 @@ export function createWalletController(ctx) {
       item.dataset.cardId = card.id;
       const rawTheme = card.theme || "copper";
       applyCardThemeVisual(item, rawTheme);
+      const above = stack.lastElementChild;
+      if (above?.dataset.cardTheme === item.dataset.cardTheme && !above.classList.contains("same-tone")) {
+        item.classList.add("same-tone");
+      }
       const cardPat = normalizeCardPattern(card.pattern);
       item.dataset.cardPattern = cardPat;
       if (cardPat === "glyph" && !hasCustomBg) {
@@ -374,10 +385,6 @@ export function createWalletController(ctx) {
         } catch (glyphErr) {
           logError("wallet.glyph", glyphErr);
         }
-      }
-      const above = stack.lastElementChild;
-      if (above?.dataset.cardTheme === item.dataset.cardTheme && !above.classList.contains("same-tone")) {
-        item.classList.add("same-tone");
       }
       item.style.zIndex = String(idx + 1);
 

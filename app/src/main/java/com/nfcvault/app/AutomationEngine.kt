@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import org.json.JSONArray
+import java.security.MessageDigest
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
@@ -157,7 +158,56 @@ object AutomationEngine {
         val stepCount: Int,
         val summaryLines: List<String>,
         val error: String = "",
+        val stepsJson: String = "",
+        val stepsSha256: String = "",
     )
+
+    internal fun canonicalizeStepsJson(steps: JSONArray): String {
+        val canonical = JSONArray()
+        for (i in 0 until steps.length()) {
+            val step = steps.optJSONObject(i) ?: continue
+            canonical.put(
+                JSONObject()
+                    .put("type", step.optString("type", "").lowercase().trim())
+                    .put("value1", step.optString("value1", "").trim())
+                    .put("value2", step.optString("value2", "").trim())
+            )
+        }
+        return canonical.toString()
+    }
+
+    internal fun computeStepsDigest(steps: JSONArray): String {
+        val canonical = canonicalizeStepsJson(steps)
+        val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    internal fun verifyPreviewSnapshot(cardsJson: String, preview: AutomationPreview): String? {
+        if (preview.error.isNotEmpty()) return preview.error
+        if (preview.stepsJson.isBlank() || preview.stepsSha256.isBlank()) {
+            return "确认快照无效，请重新触发确认"
+        }
+        val arr = try {
+            JSONArray(cardsJson)
+        } catch (_: Exception) {
+            return "卡库读取异常，已取消执行"
+        }
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            if (c.optString("id") == preview.cardId) {
+                if (c.optString("kind", "") != "auto") {
+                    return "卡片类型已变更，已中止执行，请重新确认"
+                }
+                val liveSteps = c.optJSONArray("autoSteps") ?: return "组合任务步骤已清空，已中止执行"
+                val liveDigest = computeStepsDigest(liveSteps)
+                if (liveDigest != preview.stepsSha256) {
+                    return "组合任务内容在确认期间已变更，已中止执行，请重新确认"
+                }
+                return null
+            }
+        }
+        return "未找到对应的组合任务卡片"
+    }
 
     fun describeStep(step: JSONObject): String {
         val type = step.optString("type", "").lowercase().trim()
@@ -208,10 +258,40 @@ object AutomationEngine {
                     val stepObj = steps.optJSONObject(k) ?: continue
                     lines.add("${k + 1}. ${describeStep(stepObj)}")
                 }
-                return AutomationPreview(cardId, title, steps.length(), lines)
+                val canonicalSteps = canonicalizeStepsJson(steps)
+                val digest = computeStepsDigest(steps)
+                return AutomationPreview(
+                    cardId = cardId,
+                    title = title,
+                    stepCount = steps.length(),
+                    summaryLines = lines,
+                    error = "",
+                    stepsJson = canonicalSteps,
+                    stepsSha256 = digest,
+                )
             }
         }
         return null
+    }
+
+    /**
+     * TOCTOU-safe execution for confirmed external deep-link/shortcut requests:
+     * re-verifies that the live card's steps digest still matches the confirmed preview snapshot,
+     * then executes the exact immutable preview stepsJson.
+     */
+    fun executeVerifiedPreview(
+        context: Context,
+        store: VaultStore,
+        preview: AutomationPreview,
+        executor: ExecutorService,
+        onComplete: ((JSONObject) -> Unit)? = null,
+    ): Pair<Boolean, String> {
+        val verifyErr = verifyPreviewSnapshot(store.getCardsJson(), preview)
+        if (verifyErr != null) {
+            return false to verifyErr
+        }
+        executeStepsAsync(context, preview.stepsJson, preview.title, executor, onComplete)
+        return true to ""
     }
 
     fun executeByCardId(

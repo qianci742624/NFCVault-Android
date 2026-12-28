@@ -132,8 +132,10 @@ function dismissTask() {
   if (task.open) task.close();
   syncBackInterceptor();
 }
+const boundBackdropDialogs = new WeakSet();
 function bindDialogBackdropClose(dialogEl, onClose, canClose = () => true) {
-  if (!dialogEl) return;
+  if (!dialogEl || boundBackdropDialogs.has(dialogEl)) return;
+  boundBackdropDialogs.add(dialogEl);
   let downOutside = false;
   const isOutside = (e) => {
     const r = dialogEl.getBoundingClientRect();

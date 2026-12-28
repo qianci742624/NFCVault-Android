@@ -265,48 +265,19 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         val quotedTarget = shellSingleQuote(targetPath)
         val quotedPrev = shellSingleQuote(if (prevMounted != targetPath) prevMounted else "")
         val quotedStage = shellSingleQuote(localStage.absolutePath)
-        val mountScript = """
-            set -e
-            TARGET=$quotedTarget
-            PREV_TARGET=$quotedPrev
-            STAGE=$quotedStage
-            WORKDIR="/dev/.nfcvault"
-            OUT="${'$'}WORKDIR/libnfc-patched.conf"
-
-            # Even an early exit must not strand the adapter in the off state.
-            trap 'svc nfc enable 2>/dev/null || true' EXIT
-            svc nfc disable 2>/dev/null || true
-            if [ -n "${'$'}PREV_TARGET" ]; then
-              umount -l "${'$'}PREV_TARGET" 2>/dev/null || true
-            fi
-            umount -l "${'$'}TARGET" 2>/dev/null || true
-
-            mkdir -p "${'$'}WORKDIR"
-            chmod 0755 "${'$'}WORKDIR"
-            cp "${'$'}STAGE" "${'$'}OUT"
-            chmod 0644 "${'$'}OUT"
-            chown root:root "${'$'}OUT" 2>/dev/null || true
-
-            chcon --reference="${'$'}TARGET" "${'$'}OUT" 2>/dev/null || chcon u:object_r:vendor_configs_file:s0 "${'$'}OUT" 2>/dev/null || true
-            mount --bind "${'$'}OUT" "${'$'}TARGET"
-
-            pkill -f 'android\.hardware\.nfc' 2>/dev/null || true
-            pkill -f 'vendor\.nxp\.hardware\.nfc' 2>/dev/null || true
-            pkill -f 'vendor\.nxp\.nfc' 2>/dev/null || true
-            killall com.android.nfc 2>/dev/null || true
-            sleep 1
-            svc nfc enable || exit 1
-            trap - EXIT
-            echo "BIND_OK"
-        """.trimIndent()
+        val mountScript = buildApplyMountScript(quotedTarget, quotedPrev, quotedStage)
 
         val res = runSu(mountScript, 18)
         localStage.delete()
 
         if (res.exitCode != 0 || !res.stdout.contains("BIND_OK")) {
             invalidateCache()
-            logs.add("挂载失败: ${res.stderr.ifEmpty { res.stdout }}")
-            return failJson("Root 挂载或重启 NFC 失败。\n" + logs.joinToString("\n"))
+            // Previous mount was unmounted at script start and any new mount was rolled back by trap.
+            if (prevMounted.isNotEmpty()) {
+                store.clearActiveRootState()
+            }
+            logs.add("挂载失败（已自动回滚并恢复 NFC）: ${res.stderr.ifEmpty { res.stdout }}")
+            return failJson("Root 挂载或重启 NFC 失败，已自动回滚。\n" + logs.joinToString("\n"))
         }
 
         store.setActiveRootState(cardId, uidFormatted, targetPath)
@@ -528,6 +499,54 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
     }
 
     companion object {
+
+        internal fun buildApplyMountScript(
+            quotedTarget: String,
+            quotedPrev: String,
+            quotedStage: String,
+        ): String = """
+            set -e
+            TARGET=$quotedTarget
+            PREV_TARGET=$quotedPrev
+            STAGE=$quotedStage
+            WORKDIR="/dev/.nfcvault"
+            OUT="${'$'}WORKDIR/libnfc-patched.conf"
+            MOUNTED_NEW=0
+
+            cleanup_on_fail() {
+              if [ "${'$'}MOUNTED_NEW" = "1" ]; then
+                umount -l "${'$'}TARGET" 2>/dev/null || true
+                rm -f "${'$'}OUT" 2>/dev/null || true
+              fi
+              svc nfc enable 2>/dev/null || true
+            }
+            # Even an early exit must roll back any newly created bind mount and never strand NFC off.
+            trap 'cleanup_on_fail' EXIT
+            svc nfc disable 2>/dev/null || true
+            if [ -n "${'$'}PREV_TARGET" ]; then
+              umount -l "${'$'}PREV_TARGET" 2>/dev/null || true
+            fi
+            umount -l "${'$'}TARGET" 2>/dev/null || true
+
+            mkdir -p "${'$'}WORKDIR"
+            chmod 0755 "${'$'}WORKDIR"
+            cp "${'$'}STAGE" "${'$'}OUT"
+            chmod 0644 "${'$'}OUT"
+            chown root:root "${'$'}OUT" 2>/dev/null || true
+
+            chcon --reference="${'$'}TARGET" "${'$'}OUT" 2>/dev/null || chcon u:object_r:vendor_configs_file:s0 "${'$'}OUT" 2>/dev/null || true
+            mount --bind "${'$'}OUT" "${'$'}TARGET"
+            MOUNTED_NEW=1
+
+            pkill -f 'android\.hardware\.nfc' 2>/dev/null || true
+            pkill -f 'vendor\.nxp\.hardware\.nfc' 2>/dev/null || true
+            pkill -f 'vendor\.nxp\.nfc' 2>/dev/null || true
+            killall com.android.nfc 2>/dev/null || true
+            sleep 1
+            svc nfc enable || exit 1
+            trap - EXIT
+            echo "BIND_OK"
+        """.trimIndent()
         private val VALID_CONF_PATH = Regex(
             "^/(odm|vendor|product|system_ext|system)/etc/[a-zA-Z0-9._/-]*libnfc[a-zA-Z0-9._-]*\\.conf$"
         )

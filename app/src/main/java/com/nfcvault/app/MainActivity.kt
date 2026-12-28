@@ -97,6 +97,7 @@ class MainActivity : AppCompatActivity() {
     private val lockTimeoutSurfaceRefreshRunnable = Runnable {
         WalletWidgetProvider.requestUpdate(applicationContext)
         NfcQuickTileService.requestTileRefresh(applicationContext)
+        HceKeepAliveService.refreshIfRunning(applicationContext)
     }
     @Volatile private var pendingImageTarget: String = "create"
     @Volatile private var isPickingExternal: Boolean = false
@@ -111,47 +112,7 @@ class MainActivity : AppCompatActivity() {
             isPickingExternal = false
             if (uri == null) return@registerForActivityResult
             executeSafe(bgExecutor, "bg") {
-                val payload = try {
-                    val raw = contentResolver.openInputStream(uri)?.use { stream ->
-                        val out = ByteArrayOutputStream()
-                        val buf = ByteArray(8192)
-                        val maxBytes = 512 * 1024
-                        var total = 0
-                        while (total < maxBytes) {
-                            val toRead = minOf(buf.size, maxBytes - total)
-                            val n = stream.read(buf, 0, toRead)
-                            if (n < 0) break
-                            if (n > 0) {
-                                out.write(buf, 0, n)
-                                total += n
-                            }
-                        }
-                        out.toString(Charsets.UTF_8.name())
-                    } ?: ""
-                    val imported = mutableListOf<String>()
-                    for (line in raw.lineSequence()) {
-                        val stripped = line.substringBefore("#").substringBefore("//").trim()
-                        if (stripped.isEmpty()) continue
-                        for (tok in stripped.split(Regex("""[\s,;]+"""))) {
-                            val clean = tok.replace(Regex("[^0-9a-fA-F]"), "").uppercase()
-                            if (clean.length == 12) imported.add(clean)
-                        }
-                    }
-                    if (imported.isEmpty()) {
-                        JSONObject().put("ok", false).put("message", "文件中未找到有效的 12 位十六进制 M1 密钥")
-                    } else {
-                        val merged = (store.getM1CustomKeysList() + imported).distinct()
-                        store.setM1CustomKeys(merged, store.isM1UseDefaultKeys())
-                        JSONObject()
-                            .put("ok", true)
-                            .put("added", imported.distinct().size)
-                            .put("total", merged.size)
-                            .put("keys", JSONArray(merged))
-                            .put("message", "已导入 ${imported.distinct().size} 条密钥（当前自定义库共 ${merged.size} 条）")
-                    }
-                } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("message", "读取密钥字典失败：${e.message ?: "格式异常"}")
-                }
+                val payload = ExternalFileIoHelper.importM1Dict(contentResolver, uri, store)
                 dispatchEvent("onM1KeyDictFile", payload.toString())
             }
         }
@@ -161,17 +122,7 @@ class MainActivity : AppCompatActivity() {
             isPickingExternal = false
             if (uri == null) return@registerForActivityResult
             executeSafe(bgExecutor, "bg") {
-                val payload = try {
-                    val keys = store.getM1CustomKeysList()
-                    val text = buildString {
-                        append("# NFCVault X MIFARE Classic Custom Key Dictionary\n")
-                        for (k in keys) append(k).append("\n")
-                    }
-                    contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                    JSONObject().put("ok", true).put("exported", true).put("message", "已导出 ${keys.size} 条自定义密钥")
-                } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("message", "导出密钥字典失败：${e.message ?: "写入异常"}")
-                }
+                val payload = ExternalFileIoHelper.exportM1Dict(contentResolver, uri, store)
                 dispatchEvent("onM1KeyDictFile", payload.toString())
             }
         }
@@ -287,15 +238,7 @@ class MainActivity : AppCompatActivity() {
                 return@registerForActivityResult
             }
             executeSafe(bgExecutor, "bg") {
-                val res = try {
-                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                        ?: throw IOException("无法打开写入流")
-                    JSONObject().put("ok", true).put("action", "export").put("size", bytes.size)
-                        .put("message", "已导出标准 M1 Dump（${bytes.size} B）")
-                } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("action", "export")
-                        .put("message", "导出 .mfd 失败：${e.message ?: "存储写入异常"}")
-                }
+                val res = ExternalFileIoHelper.exportMfd(contentResolver, uri, bytes)
                 dispatchEvent("onMfdFile", res.toString())
             }
         }
@@ -308,38 +251,7 @@ class MainActivity : AppCompatActivity() {
                 return@registerForActivityResult
             }
             executeSafe(bgExecutor, "bg") {
-                val res = try {
-                    val bytes = contentResolver.openInputStream(uri)?.use { input ->
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(1024)
-                        var total = 0
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            total += n
-                            if (total > 4096) {
-                                throw IllegalArgumentException("文件体积超过 4096 B，非标准 M1 Dump（仅支持 1024B / 2048B / 4096B）")
-                            }
-                            out.write(buf, 0, n)
-                        }
-                        out.toByteArray()
-                    } ?: throw IOException("无法读取文件")
-                    if (bytes.size !in setOf(1024, 2048, 4096)) {
-                        throw IllegalArgumentException("文件大小 ${bytes.size} B 非标准 M1 Dump（仅支持 1024B / 2048B / 4096B）")
-                    }
-                    val uidHex = NdefCodec.bytesToHex(bytes.copyOfRange(0, 4), ":")
-                    JSONObject().apply {
-                        put("ok", true)
-                        put("action", "import")
-                        put("size", bytes.size)
-                        put("uid", uidHex)
-                        put("dumpBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
-                        put("message", "已导入 .mfd Dump（${bytes.size} B · UID $uidHex）")
-                    }
-                } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("action", "import")
-                        .put("message", e.message ?: "导入 .mfd 失败")
-                }
+                val res = ExternalFileIoHelper.importMfd(contentResolver, uri)
                 dispatchEvent("onMfdFile", res.toString())
             }
         }
@@ -354,15 +266,7 @@ class MainActivity : AppCompatActivity() {
                 return@registerForActivityResult
             }
             executeSafe(bgExecutor, "ntagBinExport") {
-                val res = try {
-                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                        ?: throw IOException("无法打开写入流")
-                    JSONObject().put("ok", true).put("action", "export").put("size", bytes.size)
-                        .put("message", "已导出 NTAG 内存转储（${bytes.size} B）")
-                } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("action", "export")
-                        .put("message", "导出 .bin 失败：${e.message ?: "存储写入异常"}")
-                }
+                val res = ExternalFileIoHelper.exportNtagBin(contentResolver, uri, bytes)
                 dispatchEvent("onNtagBinFile", res.toString())
             }
         }
@@ -375,38 +279,7 @@ class MainActivity : AppCompatActivity() {
                 return@registerForActivityResult
             }
             executeSafe(bgExecutor, "ntagBinImport") {
-                val res = try {
-                    val bytes = contentResolver.openInputStream(uri)?.use { input ->
-                        val out = ByteArrayOutputStream()
-                        val buf = ByteArray(1024)
-                        var total = 0
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            total += n
-                            if (total > 1024) {
-                                throw IllegalArgumentException("文件超过 1024 B，非标准 NTAG/Ultralight 内存转储")
-                            }
-                            out.write(buf, 0, n)
-                        }
-                        out.toByteArray()
-                    } ?: throw IOException("无法读取文件")
-                    if (bytes.size < 16 || bytes.size % 4 != 0) {
-                        throw IllegalArgumentException("文件大小 ${bytes.size} B 非 4 字节页对齐的 NTAG 转储")
-                    }
-                    val pages = bytes.size / 4
-                    JSONObject().apply {
-                        put("ok", true)
-                        put("action", "import")
-                        put("size", bytes.size)
-                        put("pages", pages)
-                        put("dumpBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
-                        put("message", "已载入 NTAG .bin（${bytes.size} B · 共 $pages 页），点击「安全回写用户页」贴卡写入")
-                    }
-                } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("action", "import")
-                        .put("message", e.message ?: "导入 .bin 失败")
-                }
+                val res = ExternalFileIoHelper.importNtagBin(contentResolver, uri)
                 dispatchEvent("onNtagBinFile", res.toString())
             }
         }
@@ -421,17 +294,7 @@ class MainActivity : AppCompatActivity() {
                 return@registerForActivityResult
             }
             executeSafe(bgExecutor, "csvExport") {
-                val res = try {
-                    contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-                        out.write(text.toByteArray(Charsets.UTF_8))
-                    } ?: throw IOException("无法打开写入流")
-                    JSONObject().put("ok", true).put("action", "export")
-                        .put("message", "已导出批量写入清单 (.csv)")
-                } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("action", "export")
-                        .put("message", "导出 CSV 失败：${e.message ?: "存储写入异常"}")
-                }
+                val res = ExternalFileIoHelper.exportSerialCsv(contentResolver, uri, text)
                 dispatchEvent("onSerialCsvFile", res.toString())
             }
         }
@@ -444,33 +307,7 @@ class MainActivity : AppCompatActivity() {
                 return@registerForActivityResult
             }
             executeSafe(bgExecutor, "csvImport") {
-                val res = try {
-                    val raw = contentResolver.openInputStream(uri)?.use { stream ->
-                        val out = ByteArrayOutputStream()
-                        val buf = ByteArray(8192)
-                        val maxBytes = 512 * 1024
-                        var total = 0
-                        while (total < maxBytes) {
-                            val toRead = minOf(buf.size, maxBytes - total)
-                            val n = stream.read(buf, 0, toRead)
-                            if (n < 0) break
-                            if (n > 0) {
-                                out.write(buf, 0, n)
-                                total += n
-                            }
-                        }
-                        out.toString(Charsets.UTF_8.name())
-                    } ?: throw IOException("无法读取 CSV 文件")
-                    JSONObject().apply {
-                        put("ok", true)
-                        put("action", "import")
-                        put("csvText", raw)
-                        put("message", "已读取 CSV 文件")
-                    }
-                } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("action", "import")
-                        .put("message", e.message ?: "导入 CSV 失败")
-                }
+                val res = ExternalFileIoHelper.importSerialCsv(contentResolver, uri)
                 dispatchEvent("onSerialCsvFile", res.toString())
             }
         }
@@ -681,6 +518,7 @@ class MainActivity : AppCompatActivity() {
         }
         WalletWidgetProvider.requestUpdate(applicationContext)
         NfcQuickTileService.requestTileRefresh(applicationContext)
+        HceKeepAliveService.refreshIfRunning(applicationContext)
     }
 
     private fun enforceAppLock() {
@@ -786,6 +624,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         isPickingExternal = false
         mainHandler.removeCallbacks(lockTimeoutSurfaceRefreshRunnable)
+        WalletWidgetProvider.cancelLockTimeoutRefresh(applicationContext)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try { getSystemService(AutofillManager::class.java)?.cancel() } catch (e: Exception) { Log.w(TAG, "AutofillManager.cancel failed", e) }
         }
@@ -849,6 +688,7 @@ class MainActivity : AppCompatActivity() {
             if (appLockManager.isEnabled()) {
                 mainHandler.removeCallbacks(lockTimeoutSurfaceRefreshRunnable)
                 mainHandler.postDelayed(lockTimeoutSurfaceRefreshRunnable, AppLockManager.LOCK_TIMEOUT_MS + 500L)
+                WalletWidgetProvider.scheduleLockTimeoutRefresh(applicationContext, AppLockManager.LOCK_TIMEOUT_MS + 1_000L)
             }
             if (!isPickingExternal) {
                 nfcController.onStopBackgroundCheck()
@@ -1200,7 +1040,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         return@setPositiveButton
                     }
-                    val triggered = AutomationEngine.executeByCardId(this, store, autoCardId, bgExecutor) { res ->
+                    val (triggered, verifyErr) = AutomationEngine.executeVerifiedPreview(this, store, preview, bgExecutor) { res ->
                         val ok = res.optBoolean("ok")
                         if (ok) hapticTickAsync(false)
                         dispatchEvent("onAutomationResult", res.toString())
@@ -1217,7 +1057,7 @@ class MainActivity : AppCompatActivity() {
                     if (!triggered) {
                         dispatchEvent(
                             "onAutomationResult",
-                            JSONObject().put("ok", false).put("message", "未找到对应的组合任务卡片").toString()
+                            JSONObject().put("ok", false).put("message", verifyErr.ifBlank { "未找到对应的组合任务卡片" }).toString()
                         )
                     }
                 }
@@ -1339,33 +1179,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleShortcutIntent(intent: Intent?) {
-        if (intent == null) return
-        val dataUri = intent.data
-        val isAutoDeepLink = intent.action == Intent.ACTION_VIEW &&
-            dataUri != null &&
-            dataUri.scheme.equals("nfcvault", ignoreCase = true) &&
-            dataUri.host.equals("auto", ignoreCase = true)
-        val isCardShortcut = intent.action == ACTION_CARD_SHORTCUT
-        if (!isAutoDeepLink && !isCardShortcut) return
+        val route = IntentRouteHelper.parseExternalRoute(intent, ACTION_CARD_SHORTCUT)
+        if (route is IntentRouteHelper.ExternalRoute.None) return
         if (appLockManager.needsUnlockOnResume()) {
             pendingLockedShortcutIntent = Intent(intent)
             return
         }
-        if (isAutoDeepLink && dataUri != null) {
-            val autoCardId = dataUri.lastPathSegment?.trim().orEmpty()
-            if (autoCardId.isNotEmpty()) {
-                promptExternalAutomationConfirm(autoCardId)
-                return
+        when (route) {
+            is IntentRouteHelper.ExternalRoute.AutoDeepLink -> promptExternalAutomationConfirm(route.cardId)
+            is IntentRouteHelper.ExternalRoute.LegacyCardShortcut -> {
+                // Exported MainActivity NEVER executes ACTION_CARD_SHORTCUT without explicit user confirmation;
+                // newly pinned shortcuts use the non-exported ShortcutTriggerActivity trampoline.
+                promptExternalShortcutConfirm(route.cardId, route.mode)
             }
+            IntentRouteHelper.ExternalRoute.None -> Unit
         }
-        if (intent.action != ACTION_CARD_SHORTCUT) return
-        val cardId = intent.getStringExtra(ShortcutTriggerActivity.EXTRA_CARD_ID)?.trim().orEmpty()
-        val mode = intent.getStringExtra(ShortcutTriggerActivity.EXTRA_MODE)?.trim().orEmpty().ifEmpty { "trigger" }
-        if (cardId.isEmpty()) return
-
-        // Exported MainActivity NEVER executes ACTION_CARD_SHORTCUT without explicit user confirmation;
-        // newly pinned shortcuts use the non-exported ShortcutTriggerActivity trampoline.
-        promptExternalShortcutConfirm(cardId, mode)
     }
 
     private fun deliverPendingShortcut() {
@@ -1581,33 +1409,8 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
-        val assetLoader = WebViewAssetLoader.Builder()
-            .setDomain(ASSET_HOST)
-            .addPathHandler("/assets/", StrictMimeAssetsHandler(applicationContext))
-            .addPathHandler("/card-bg/", CardBgPathHandler(imageStore))
-            .build()
-
-        webView.settings.apply {
-            textZoom = 100
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = false
-            allowContentAccess = false
-            setSupportZoom(false)
-            builtInZoomControls = false
-            displayZoomControls = false
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            @Suppress("DEPRECATION")
-            saveFormData = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        }
-        try {
-            @Suppress("DEPRECATION")
-            WebViewDatabase.getInstance(applicationContext).clearFormData()
-        } catch (e: Exception) {
-            Log.w(TAG, "clearFormData failed", e)
-        }
+        val assetLoader = WebViewHostHelper.createAssetLoader(applicationContext, ASSET_HOST, imageStore)
+        WebViewHostHelper.applyHardenedSettings(webView, applicationContext, TAG)
 
         val bridge = VaultWebBridge(
             activity = this,
@@ -1622,18 +1425,7 @@ class MainActivity : AppCompatActivity() {
             nfcExecutor = nfcExecutor
         )
         webView.addJavascriptInterface(bridge, "NFCVault")
-        val isDebugBuild = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-                val loc = "${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}"
-                when (consoleMessage.messageLevel()) {
-                    ConsoleMessage.MessageLevel.ERROR -> Log.e(TAG, "[WebView] ${consoleMessage.message()} ($loc)")
-                    ConsoleMessage.MessageLevel.WARNING -> Log.w(TAG, "[WebView] ${consoleMessage.message()} ($loc)")
-                    else -> if (isDebugBuild) Log.d(TAG, "[WebView] ${consoleMessage.message()} ($loc)")
-                }
-                return super.onConsoleMessage(consoleMessage)
-            }
-        }
+        webView.webChromeClient = WebViewHostHelper.createConsoleLoggingChromeClient(applicationContext, TAG)
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView,
@@ -1664,38 +1456,6 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 return super.onRenderProcessGone(view, detail)
-            }
-        }
-    }
-
-    private class StrictMimeAssetsHandler(private val context: Context) : WebViewAssetLoader.PathHandler {
-        override fun handle(path: String): WebResourceResponse? {
-            val clean = path.trimStart('/')
-            if (clean.contains("..")) return null
-            return try {
-                val stream = context.assets.open(clean)
-                val mime = when {
-                    clean.endsWith(".mjs", true) || clean.endsWith(".js", true) -> "text/javascript"
-                    clean.endsWith(".html", true) -> "text/html"
-                    clean.endsWith(".css", true) -> "text/css"
-                    clean.endsWith(".json", true) -> "application/json"
-                    else -> "application/octet-stream"
-                }
-                WebResourceResponse(mime, "UTF-8", stream)
-            } catch (_: IOException) {
-                null
-            }
-        }
-    }
-
-    private class CardBgPathHandler(private val imageStore: CardImageStore) : WebViewAssetLoader.PathHandler {
-        override fun handle(path: String): WebResourceResponse? {
-            val clean = path.trimStart('/')
-            val file = imageStore.resolveSafeFile(clean) ?: return null
-            return try {
-                WebResourceResponse("image/jpeg", null, FileInputStream(file))
-            } catch (_: IOException) {
-                null
             }
         }
     }

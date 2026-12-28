@@ -592,9 +592,9 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
   assert.equal(ndefKt.includes("val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()"), true, "NdefCodec.kt must keep hasNdef definition intact");
   assert.equal(ndefKt.includes("fun validateTargetTagSnapshot("), true);
 
-  // Version alignment check: versionName 3.1.0, versionCode 348
+  // Version alignment check: versionName 3.1.0, versionCode 349
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 348"), true);
+  assert.equal(gradle.includes("versionCode = 349"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -743,8 +743,8 @@ test("25. v3.1.0 (312) UI polish: scene collapse toggle (展开/隐藏), clean s
   assert.equal(html.includes('id="detail-0"'), true);
   assert.equal(acss.includes("filter:drop-shadow"), false);
 
-  const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
-  assert.equal(proSrc.includes('expanded ? "隐藏 ▴" : "展开 ▾"'), true);
+  const proScenesSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_scenes.mjs"), "utf8");
+  assert.equal(proScenesSrc.includes('expanded ? "隐藏 ▴" : "展开 ▾"'), true);
 });
 
 
@@ -902,12 +902,14 @@ test("31. v3.1.0 (318) Review P0/P1 & Minimalist Radars: out-of-order settling, 
   assert.equal(walletCtrlSrc.includes("Math.hypot(dx, dy) > 10"), true, "Grid layout drag must support horizontal drag");
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
-  assert.equal(proSrc.includes("attemptSessionId"), true);
+  const proPureSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_pure.mjs"), "utf8");
+  const proAutoSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_automation.mjs"), "utf8");
+  assert.equal(proPureSrc.includes("attemptSessionId"), true);
   assert.equal(proSrc.includes("activeProSessionId"), true);
-  assert.equal(proSrc.includes('syncReason = "tag_modified"'), true);
+  assert.equal(proAutoSrc.includes('syncReason = "tag_modified"'), true);
 
-  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
-  assert.equal(mainKt.includes("bytes.size !in setOf(1024, 2048, 4096)"), true, "Bounded .mfd import must accept only exact standard sizes");
+  const fileIoKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/ExternalFileIoHelper.kt"), "utf8");
+  assert.equal(fileIoKt.includes("bytes.size !in setOf(1024, 2048, 4096)"), true, "Bounded .mfd import must accept only exact standard sizes");
 
   const nfcKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NfcSessionController.kt"), "utf8");
   assert.equal(nfcKt.includes("proToolSessionId"), true, "Native pro tool session token must exist");
@@ -981,13 +983,15 @@ test("33. v3.1.0 (320) Session Ownership & Boundary Hardening: strict write/scan
   assert.equal(writeSrc.includes("writeSessionCtrl.isSettling()"), true);
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
+  const proHwSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_hardware.mjs"), "utf8");
   const proPureSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_pure.mjs"), "utf8");
-  assert.equal(proSrc.includes("function clearCheckupResult()"), true);
+  const proAutoSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_automation.mjs"), "utf8");
+  assert.equal(proHwSrc.includes("function clearCheckupResult()"), true);
   assert.equal(proPureSrc.includes('phase: "transitioning"'), true);
   assert.equal(proPureSrc.includes('phase: "paused_unverified"'), true);
   assert.equal(proSrc.includes("SERIAL_MAX_ITEMS"), true);
   assert.equal(proPureSrc.includes("SERIAL_MAX_ITEMS"), true);
-  assert.equal(proSrc.includes('syncReason = "read_error"'), true);
+  assert.equal(proAutoSrc.includes('syncReason = "read_error"'), true);
 });
 
 
@@ -1013,8 +1017,9 @@ test("34. v3.1.0 (321) Streamlined UI Polish: unified Write section headings, si
 
 test("35. v3.1.0 (322) Final Streamline + Autofill Off + Bank Card Privacy/Manual Fill + Frictionless Root Emulation", () => {
   const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  const wvHelperKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/WebViewHostHelper.kt"), "utf8");
   assert.equal(mainKt.includes("IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS"), true, "WebView must disable cross-app Android Autofill");
-  assert.equal(mainKt.includes("saveFormData = false"), true);
+  assert.equal(wvHelperKt.includes("saveFormData = false"), true);
 
   const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
   assert.equal(html.includes('id="card-form" class="clean-form" autocomplete="off"'), true);
@@ -1045,9 +1050,10 @@ test("35. v3.1.0 (322) Final Streamline + Autofill Off + Bank Card Privacy/Manua
   assert.equal(readSrc.includes("const isTransitOrBank = Boolean(info.transitInfo?.ok);"), true);
   assert.equal(appSrc.includes("onFillTransitToForm(res, smartName)"), true);
 
-  const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
-  assert.equal(proSrc.includes("function buildTransitCardName(res)"), true);
-  assert.equal(proSrc.includes("lookupStickerAsset(res.uid, res)"), true, "Unified checkup must verify live sticker asset");
+  const proTransitSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_transit.mjs"), "utf8");
+  const proHwSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_hardware.mjs"), "utf8");
+  assert.equal(proTransitSrc.includes("function buildTransitCardName(res)"), true);
+  assert.equal(proHwSrc.includes("lookupStickerAsset(res.uid, res)"), true, "Unified checkup must verify live sticker asset");
 });
 
 
@@ -1322,15 +1328,18 @@ test("44. v3.1.0 (331) Batch 1 P0 Security: escapeHtml XSS defense, Root path wh
     .replaceAll("&amp;", "&");
   assert.equal(decodedText, payload, "Card name text must render verbatim without executing HTML");
 
-  // Ensure all 7 user-data innerHTML sites in pro_tools.mjs use escapeHtml / buildStickerAssetMetaHtml
-  const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
-  assert.equal(proSrc.includes("escapeHtml(log.type)"), true);
-  assert.equal(proSrc.includes("escapeHtml(row.ascii"), true);
-  assert.equal(proSrc.includes("escapeHtml(rule.label || rule.uid)"), true);
-  assert.equal(proSrc.includes("buildStickerAssetMetaHtml({"), true);
-  assert.equal(proSrc.includes("escapeHtml(rule.responseHex)"), true);
-  assert.equal(proSrc.includes("escapeHtml(logEntry.note)"), true);
-  assert.equal(proSrc.includes("escapeHtml(key)"), true);
+  // Ensure all 7 user-data innerHTML sites across split pro_* modules use escapeHtml / buildStickerAssetMetaHtml
+  const proTransitSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_transit.mjs"), "utf8");
+  const proHwSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_hardware.mjs"), "utf8");
+  const proAutoSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_automation.mjs"), "utf8");
+  const proBatchSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_batch.mjs"), "utf8");
+  assert.equal(proTransitSrc.includes("escapeHtml(log.type)"), true);
+  assert.equal(proHwSrc.includes("escapeHtml(row.ascii"), true);
+  assert.equal(proAutoSrc.includes("escapeHtml(rule.label || rule.uid)"), true);
+  assert.equal(proAutoSrc.includes("buildStickerAssetMetaHtml({"), true);
+  assert.equal(proAutoSrc.includes("escapeHtml(rule.responseHex)"), true);
+  assert.equal(proBatchSrc.includes("escapeHtml(logEntry.note)"), true);
+  assert.equal(proHwSrc.includes("escapeHtml(key)"), true);
 
   // 2. Root command injection: strict config path regex & POSIX single-quote escaping
   const rootKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/RootUidEngine.kt"), "utf8");
@@ -1387,7 +1396,8 @@ test("44. v3.1.0 (331) Batch 1 P0 Security: escapeHtml XSS defense, Root path wh
 test("45. v3.1.0 (332) Batch 2 P1 Bugs + Audit Hardening + Stop-HCE-On-Lock toggle: M1 EOF & KeyB/unread, safe executor, NfcA single-session & Gen1A order, NTAG ACCESS/ACK, signed transit balance, archive missing-bg & slot isolation, zero bridge overloads + opId, Root OTA fingerprint, autoSteps schema & sync execution, stop-HCE-on-lock, CI & README", () => {
   // 1. M1 dict EOF loop + executeSafe in MainActivity & NfcSessionController
   const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
-  assert.equal(mainKt.includes("while (total < maxBytes)"), true, "M1 dict import must loop until EOF up to 512KB");
+  const fileIoKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/ExternalFileIoHelper.kt"), "utf8");
+  assert.equal(fileIoKt.includes("while (total < maxBytes)"), true, "M1 dict import must loop until EOF up to 512KB");
   assert.equal(mainKt.includes("internal fun executeSafe("), true);
   assert.equal(mainKt.includes("catch (e: RejectedExecutionException)"), true);
   assert.equal(mainKt.includes("mainHandler.removeCallbacksAndMessages(null)"), true);
@@ -1415,8 +1425,8 @@ test("45. v3.1.0 (332) Batch 2 P1 Bugs + Audit Hardening + Stop-HCE-On-Lock togg
   assert.equal(m1Kt.includes("if (foundA.isEmpty())"), false, "Must probe KeyB even after KeyA succeeds");
   assert.equal(m1Kt.includes('put("unread", !blockReadOk)'), true);
   assert.equal(m1Kt.includes('put("unreadBlocks", unreadBlocks)'), true);
-  const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
-  assert.equal(proSrc.includes('blk.unread ? "[未解密/读取失败]" : blk.hex'), true);
+  const proHwSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_hardware.mjs"), "utf8");
+  assert.equal(proHwSrc.includes('blk.unread ? "[未解密/读取失败]" : blk.hex'), true);
 
   // 4. NTAG ACCESS preserves lower 7 bits & verifies 0x0A ACK
   const ntagKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NtagHardwareEngine.kt"), "utf8");
@@ -1674,7 +1684,8 @@ test("49. v3.1.0 (336): real payment URI protocols (PayPal currency, Venmo/Bitco
   assert.equal(mainKt.includes("override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int)"), true);
   assert.equal(mainKt.includes("override fun onProvideAutofillStructure(structure: ViewStructure, flags: Int)"), true);
   assert.equal(mainKt.includes("override fun autofill(values: SparseArray<AutofillValue>)"), true);
-  assert.equal(mainKt.includes("WebViewDatabase.getInstance(applicationContext).clearFormData()"), true);
+  const wvHelperKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/WebViewHostHelper.kt"), "utf8");
+  assert.equal(wvHelperKt.includes("WebViewDatabase.getInstance(appContext).clearFormData()"), true);
   assert.equal(mainKt.includes("getSystemService(AutofillManager::class.java)?.cancel()"), true);
 });
 
@@ -1782,13 +1793,14 @@ test("51. v3.1.0 (341): F-02 unified VaultWebBridge lock guard + unused bridge c
   assert.equal(autoKt.includes("fun describeCardForConfirmation(store: VaultStore, cardId: String): AutomationPreview?"), true);
 
   const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  const routeHelperKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/IntentRouteHelper.kt"), "utf8");
+  assert.equal(routeHelperKt.includes("if (intent.action == Intent.ACTION_VIEW &&"), true, "Deep-link confirmation must scope strictly to external ACTION_VIEW");
   const handleBody = extractBraceBlock(mainKt, "private fun handleShortcutIntent(");
-  assert.equal(handleBody.includes("val isAutoDeepLink = intent.action == Intent.ACTION_VIEW &&"), true, "Deep-link confirmation must scope strictly to external ACTION_VIEW");
   assert.ok(
-    handleBody.indexOf("if (appLockManager.needsUnlockOnResume())") < handleBody.indexOf("promptExternalAutomationConfirm(autoCardId)"),
+    handleBody.indexOf("if (appLockManager.needsUnlockOnResume())") < handleBody.indexOf("promptExternalAutomationConfirm(route.cardId)"),
     "App lock check MUST precede external deep-link confirmation"
   );
-  assert.equal(handleBody.includes("promptExternalAutomationConfirm(autoCardId)"), true);
+  assert.equal(handleBody.includes("promptExternalAutomationConfirm(route.cardId)"), true);
   assert.equal(
     handleBody.includes("AutomationEngine.executeByCardId("),
     false,
@@ -1800,7 +1812,7 @@ test("51. v3.1.0 (341): F-02 unified VaultWebBridge lock guard + unused bridge c
     "Exported MainActivity handleShortcutIntent MUST NOT directly execute LocalTriggerEngine without confirmation"
   );
   assert.equal(
-    handleBody.includes("promptExternalShortcutConfirm(cardId, mode)"),
+    handleBody.includes("promptExternalShortcutConfirm(route.cardId, route.mode)"),
     true,
     "Exported MainActivity ACTION_CARD_SHORTCUT must route through explicit confirmation"
   );
@@ -1926,8 +1938,8 @@ test("53. v3.1.0 (343): fix real-data cold-start bare refs (settings_controller 
   const walletCtrlSrc = fs.readFileSync(path.join(webDir, "wallet_controller.mjs"), "utf8");
   assert.equal(walletCtrlSrc.includes('logError(`wallet.renderCard.'), true, "Each card render must be error-isolated");
 
-  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
-  assert.equal(mainKt.includes("override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean"), true);
+  const wvHelperKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/WebViewHostHelper.kt"), "utf8");
+  assert.equal(wvHelperKt.includes("override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean"), true);
 
   // Behavioral check: rich real-card data passes app_state helpers without throwing
   const stateMod = await import("../app/src/main/assets/web/app_state.mjs");
@@ -2049,10 +2061,11 @@ test("57. v3.1.0 (346) Audit Hardening: ShortcutTriggerActivity isolation + expo
 
   const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
   const handleBody = extractBraceBlock(mainKt, "private fun handleShortcutIntent(");
-  assert.equal(handleBody.includes("promptExternalShortcutConfirm(cardId, mode)"), true);
+  assert.equal(handleBody.includes("promptExternalShortcutConfirm(route.cardId, route.mode)"), true);
   assert.equal(handleBody.includes("AutomationEngine.executeByCardId("), false);
   assert.equal(handleBody.includes("LocalTriggerEngine.trigger("), false);
-  assert.equal(mainKt.includes("ApplicationInfo.FLAG_DEBUGGABLE"), true, "WebView debug Log.d must be gated by debug build");
+  const wvHelperKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/WebViewHostHelper.kt"), "utf8");
+  assert.equal(wvHelperKt.includes("ApplicationInfo.FLAG_DEBUGGABLE"), true, "WebView debug Log.d must be gated by debug build");
 
   const proguard = fs.readFileSync(path.resolve("app/proguard-rules.pro"), "utf8");
   assert.equal(proguard.includes("-keep class com.nfcvault.app.ShortcutTriggerActivity { *; }"), true);
@@ -2162,9 +2175,9 @@ test("58. v3.1.0 (347) Round-2 Audit Hardening: Widget/QuickTile AppLock gate (s
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("resolveShortcutActionOutcome(info, card.name)"), true);
 
-  // 4. versionCode 348, README ./gradlew + ZXing SHA-256 + threat model docs
+  // 4. versionCode 349, README ./gradlew + ZXing SHA-256 + threat model docs
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 348"), true);
+  assert.equal(gradle.includes("versionCode = 349"), true);
   const readme = fs.readFileSync(path.resolve("README.md"), "utf8");
   assert.equal(readme.includes("./gradlew testDebugUnitTest assembleDebug assembleRelease --no-daemon"), true);
   assert.equal(readme.includes("8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82"), true);
@@ -2216,7 +2229,7 @@ test("59. v3.1.0 (348) Round-3 Audit Hardening: WebDAV same-origin HTTPS redirec
   const bridgeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"), "utf8");
   assert.equal(bridgeKt.includes("WalletWidgetProvider.requestUpdate(activity.applicationContext)"), true);
 
-  // 5. SecurityHardeningTest covers F-01..F-05 + versionCode 348
+  // 5. SecurityHardeningTest covers F-01..F-05 + versionCode 349
   const secTestKt = fs.readFileSync(path.resolve("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt"), "utf8");
   for (const fn of [
     "webDavBlocksCrossOriginRedirectAndNeverLeaksAuthorization",
@@ -2228,5 +2241,114 @@ test("59. v3.1.0 (348) Round-3 Audit Hardening: WebDAV same-origin HTTPS redirec
     assert.equal(secTestKt.includes(`fun ${fn}()`), true, `Missing JVM unit test ${fn}`);
   }
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 348"), true);
+  assert.equal(gradle.includes("versionCode = 349"), true);
+});
+
+
+test("60. v3.1.0 (349) All-In Hardening & Modularization: CSV export fix, same-tone glyph order, share_qr bounded inflate + extended themes/kinds, WeakSet bind guards, VaultStore Keystore encryption, Root rollback, Automation TOCTOU, HCE notif privacy, AlarmManager refresh, pro_tools 6-module split, MainActivity helpers & dedup ZXing license", async () => {
+  const webDir = path.resolve("app/src/main/assets/web");
+
+  // 1. Behavioral test: share_qr bounded decompression bomb rejection + extended themes & kinds
+  const qrMod = await import("../app/src/main/assets/web/share_qr.mjs");
+  assert.equal(qrMod.isAllowedShareTheme("indigo"), true);
+  assert.equal(qrMod.isAllowedShareTheme("#1a2b3c"), true);
+  assert.equal(qrMod.isAllowedShareTheme("badtheme"), false);
+  const sampleCard = { n: "蓝牙音箱", k: "bluetooth", t: "#1a2b3c", d: "AAAA", m: "BT 音箱" };
+  const c1 = "nfcvault://c1/" + qrMod.bytesToBase64Url(new TextEncoder().encode(JSON.stringify(sampleCard)));
+  const parsedC1 = await qrMod.parseCardShareCodeRaw(c1, { describeNdefFn: () => null });
+  assert.equal(parsedC1.kind, "bluetooth");
+  assert.equal(parsedC1.theme, "#1a2b3c");
+  if (typeof CompressionStream === "function" && typeof DecompressionStream === "function") {
+    const bigZero = new Uint8Array(300 * 1024);
+    const bombBytes = await qrMod.deflateRaw(bigZero);
+    assert.ok(bombBytes.length < 4096, "Bomb payload should compress heavily");
+    const bombCode = "nfcvault://c2/" + qrMod.bytesToBase64Url(bombBytes);
+    let rejected = false;
+    try {
+      await qrMod.parseCardShareCodeRaw(bombCode, { describeNdefFn: () => null });
+    } catch (err) {
+      rejected = String(err?.message || "").includes("安全上限");
+    }
+    assert.equal(rejected, true, "High-ratio deflate-raw bomb MUST be rejected by bounded streaming inflateRawBounded");
+  }
+
+  // 2. Behavioral test: pro_batch CSV export uses spec.items / spec.error (no spec.ok / spec.queue TypeError)
+  const proPure = await import("../app/src/main/assets/web/pro_pure.mjs");
+  const spec = proPure.buildSerialQueueSpec({ mode: "pattern", template: "https://ex.io/{n}", start: 1, pad: 3, count: 3 });
+  assert.equal(spec.error, "");
+  assert.deepEqual(spec.items, ["https://ex.io/001", "https://ex.io/002", "https://ex.io/003"]);
+  assert.equal(proPure.serializeCsvBatchLines(spec.items).includes("https://ex.io/003"), true);
+  const batchSrc = fs.readFileSync(path.join(webDir, "pro_batch.mjs"), "utf8");
+  assert.equal(batchSrc.includes("spec.queue"), false, "Dead spec.queue reference must be removed");
+  assert.equal(batchSrc.includes("spec.items"), true);
+
+  // 3. Same-tone glyph ordering & WeakSet bind guards
+  const walSrc = fs.readFileSync(path.join(webDir, "wallet_controller.mjs"), "utf8");
+  assert.ok(
+    walSrc.indexOf('item.classList.add("same-tone")') < walSrc.indexOf("getGlyphBitmapUrl("),
+    "same-tone class MUST be applied before generating glyph bitmap"
+  );
+  assert.equal(walSrc.includes("boundStackCards"), true);
+  assert.equal(walSrc.includes("boundSimpleGestureEls"), true);
+  const appSrc = fs.readFileSync(path.join(webDir, "app.mjs"), "utf8");
+  assert.equal(appSrc.includes("boundBackdropDialogs"), true);
+  const transitSrc = fs.readFileSync(path.join(webDir, "pro_transit.mjs"), "utf8");
+  assert.equal(transitSrc.includes("boundTransitPrefixes"), true);
+
+  // 4. pro_tools.mjs split into 6 unidirectional modules (0 cycles across ALL web modules!)
+  for (const mod of ["pro_pure.mjs", "pro_transit.mjs", "pro_scenes.mjs", "pro_hardware.mjs", "pro_batch.mjs", "pro_automation.mjs", "pro_tools.mjs"]) {
+    assert.equal(fs.existsSync(path.join(webDir, mod)), true, `Expected split module ${mod}`);
+  }
+  const proHubLines = fs.readFileSync(path.join(webDir, "pro_tools.mjs"), "utf8").split("\n").length;
+  assert.ok(proHubLines < 650, `pro_tools.mjs hub should stay lean (<650 lines, got ${proHubLines})`);
+  const files = fs.readdirSync(webDir).filter((f) => f.endsWith(".mjs") || f.endsWith(".js"));
+  const graph = new Map(files.map((f) => [f, []]));
+  const indeg = new Map(files.map((f) => [f, 0]));
+  for (const fn of files) {
+    const src = fs.readFileSync(path.join(webDir, fn), "utf8");
+    for (const m of src.matchAll(/from\s+["']\.\/([^"']+)["']/g)) {
+      assert.ok(graph.has(m[1]), `Broken import ./${m[1]} in ${fn}`);
+      graph.get(fn).push(m[1]);
+      indeg.set(m[1], indeg.get(m[1]) + 1);
+    }
+  }
+  const q = files.filter((f) => indeg.get(f) === 0);
+  let visited = 0;
+  while (q.length) {
+    const u = q.shift(); visited += 1;
+    for (const v of graph.get(u)) {
+      indeg.set(v, indeg.get(v) - 1);
+      if (indeg.get(v) === 0) q.push(v);
+    }
+  }
+  assert.equal(visited, files.length, `Circular import detected across web modules (${visited}/${files.length})`);
+
+  // 5. Duplicate ZXing license removed
+  assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);
+  assert.equal(fs.existsSync(path.resolve("app/src/main/assets/LICENSE-ZXING.txt")), false);
+
+  // 6. Native 349 hardening: VaultStore encryption, Root rollback, Automation TOCTOU, HCE notif privacy, AlarmManager & MainActivity helpers
+  const vsKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultStore.kt"), "utf8");
+  assert.equal(vsKt.includes("cards_v1.enc"), true);
+  assert.equal(vsKt.includes("migrateLegacyPlaintextIfNeeded"), true);
+  assert.equal(vsKt.includes("cipher.updateAAD(header)"), true);
+  const rootKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/RootUidEngine.kt"), "utf8");
+  assert.equal(rootKt.includes("MOUNTED_NEW=1"), true);
+  assert.equal(rootKt.includes("cleanup_on_fail"), true);
+  const autoKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/AutomationEngine.kt"), "utf8");
+  assert.equal(autoKt.includes("fun executeVerifiedPreview("), true);
+  assert.equal(autoKt.includes("computeStepsDigest"), true);
+  const hceKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/HceKeepAliveService.kt"), "utf8");
+  assert.equal(hceKt.includes("resolveNotificationContent"), true);
+  assert.equal(hceKt.includes("VISIBILITY_PRIVATE"), true);
+  const widgetKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/WalletWidgetProvider.kt"), "utf8");
+  assert.equal(widgetKt.includes("class LockTimeoutRefreshReceiver : BroadcastReceiver()"), true);
+  assert.equal(widgetKt.includes("fun scheduleLockTimeoutRefresh("), true);
+  const manifest = fs.readFileSync(path.resolve("app/src/main/AndroidManifest.xml"), "utf8");
+  assert.equal(manifest.includes('android:name=".WalletWidgetProvider$LockTimeoutRefreshReceiver"'), true);
+  for (const h of ["WebViewHostHelper.kt", "ExternalFileIoHelper.kt", "IntentRouteHelper.kt"]) {
+    assert.equal(fs.existsSync(path.resolve("app/src/main/java/com/nfcvault/app/" + h)), true);
+  }
+  const secTestKt = fs.readFileSync(path.resolve("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt"), "utf8");
+  assert.equal((secTestKt.match(/@Test/g) || []).length, 16, "SecurityHardeningTest must have 16 JVM unit tests");
 });

@@ -19,7 +19,7 @@
 ## 权限与隐私
 
 - 申请权限：`NFC`、`CAMERA`（离线扫码）、`VIBRATE`、`INTERNET`（仅用于用户主动配置的 WebDAV 加密同步与音乐封面抓取）、`USE_BIOMETRIC`（应用锁）、`FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` / `POST_NOTIFICATIONS`（可选后台 HCE 保活通知）
-- 卡片数据（`cards_v1.json`）与卡面图片默认以**明文**存于 App 私有目录；应用锁为应用入口/界面验证门禁（覆盖主界面、快捷方式、桌面小组件启动与快捷磁贴开启 HCE，关闭活跃 HCE 免验证）；银行卡/交通卡数据不写入读取历史、不落盘；WebDAV 凭据由 Android Keystore AES-256-GCM 加密，同步与 `.nfcv` 备份在本地 AES-256-GCM 加密后保存/上传。若设备已 Root 或文件系统可被直接访问，建议仅依赖加密备份保护离线敏感数据，勿在明文卡库中存放高敏凭据
+- 卡片数据默认通过 Android Keystore（AES-256-GCM）加密落盘为 `cards_v1.enc`（旧版明文 `cards_v1.json` 首次启动自动加密迁移并回读校验，失败则保留明文回退不丢卡）；自定义卡面背景图与当前活跃 HCE 缓存仍存于 App 私有目录；应用锁覆盖主界面、快捷方式、桌面小组件（锁定时遮蔽卡名）、快捷磁贴与后台模拟通知（锁定时隐藏卡名），关闭活跃 HCE 免验证；银行卡/交通卡数据不写入读取历史、不落盘；WebDAV 凭据由 Android Keystore 加密，云端同步（NFV2 600,000 次 PBKDF2）与 `.nfcv` 备份在本地 AES-256-GCM 加密后保存/上传
 - Root 功能仅在用户主动使用时调用，只处理 `libnfc*.conf` 配置的挂载与还原
 - 完整隐私政策（中英双语）：[PRIVACY.md](./PRIVACY.md)
 
