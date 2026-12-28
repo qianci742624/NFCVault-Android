@@ -315,7 +315,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 324 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 325 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -538,7 +538,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 324"), true);
+  assert.equal(gradle.includes("versionCode = 325"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -960,7 +960,7 @@ test("35. v3.1.0 (322) Final Streamline + Autofill Off + Bank Card Privacy/Manua
   assert.equal(css.includes(".workshop-grid"), false);
   assert.equal(css.includes(".read-quick-strip"), false);
   assert.equal(css.includes(".scan-health-box"), false);
-  assert.equal(css.includes(".quick-spinner"), true);
+  assert.equal(css.includes("rootQuickPulse"), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("function openAdvSection("), false, "Dead openAdvSection must be removed");
@@ -1004,16 +1004,11 @@ test("36. v3.1.0 (323): restore lab clearTemplateForm/updateMusicPreview (fix do
 });
 
 
-test("37. v3.1.0 (324): unified 4-state #focus-beacon switch, manual UID start on fullscreen swipe, remove #focus-status/#start-uid, spinner for BOTH Root start & restore", () => {
+test("37. v3.1.0 (324->325): unified 4-state #focus-beacon switch, manual UID start on fullscreen swipe, remove #focus-status/#start-uid", () => {
   const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
   assert.equal(html.includes('<button type="button" class="focus-beacon" id="focus-beacon" data-state="idle"'), true);
-  assert.equal(html.includes('class="beacon-spinner"'), true);
   assert.equal(html.includes('id="focus-status"'), false, "Small status line below fullscreen card name must be removed");
   assert.equal(html.includes('id="start-uid"'), false, "Redundant start-uid button must be removed");
-
-  const walletJs = fs.readFileSync(path.resolve("app/src/main/assets/web/wallet.mjs"), "utf8");
-  assert.equal(walletJs.includes("quick-spinner"), true, "Wallet quick button must show rotating spinner ring");
-  assert.equal(walletJs.includes("transitioningMode"), true, "Must distinguish starting vs restoring animation");
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("focusRootDebounceTimer"), false, "Swipe 500ms auto-start debounce must be removed");
@@ -1026,5 +1021,29 @@ test("37. v3.1.0 (324): unified 4-state #focus-beacon switch, manual UID start o
   assert.equal(css.includes('.focus-beacon[data-state="idle"]'), true);
   assert.equal(css.includes('.focus-beacon[data-state="loading"]'), true);
   assert.equal(css.includes('.focus-beacon[data-state="disabled"]'), true);
-  assert.equal(css.includes("@keyframes nfcBeaconSpin"), true);
+});
+
+test("38. v3.1.0 (325): restore soft breathing (rootQuickPulse) without spinners, dual-card UID->HCE handoff animation, 3-dot loading & power-off beacon icons, trim NTAG copy", () => {
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('class="beacon-ico-nfc"'), true);
+  assert.equal(html.includes('class="beacon-ico-power"'), true);
+  assert.equal(html.includes('class="beacon-dots"'), true);
+  assert.equal(html.includes('beacon-spinner'), false, "Hard spinning arc must be removed from #focus-beacon");
+
+  const walletJs = fs.readFileSync(path.resolve("app/src/main/assets/web/wallet.mjs"), "utf8");
+  assert.equal(walletJs.includes("quick-spinner"), false, "Hard spinning arc must be removed from wallet cards");
+  assert.equal(walletJs.includes("opts.transitioningCards"), true, "Wallet badge sync must support simultaneous UID->HCE handoff cards");
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("pendingHceCard"), true, "UID->HCE switch must animate both cards and activate HCE once NFC restores");
+  assert.equal(appSrc.includes("transitioningCards"), true);
+
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes("@keyframes rootQuickPulse"), true, "Soft breathing animation must be restored");
+  assert.equal(css.includes("@keyframes beaconDotPulse"), true, "3-dot loading animation must exist");
+  assert.equal(css.includes(".quick-spinner"), false);
+  assert.equal(css.includes(".beacon-spinner"), false);
+
+  const ntagKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NtagHardwareEngine.kt"), "utf8");
+  assert.equal(ntagKt.includes("随时可凭密码清除"), false, "Redundant NTAG password clear suffix must be removed");
 });

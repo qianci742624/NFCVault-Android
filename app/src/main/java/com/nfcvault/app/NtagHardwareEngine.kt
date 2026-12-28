@@ -237,7 +237,7 @@ object NtagHardwareEngine {
                 put("model", spec.model)
                 put("uid", NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":"))
                 put("protectRead", protectRead)
-                put("message", "${spec.model} 已开启${if (protectRead) "读写" else "防篡改写"}密码保护（随时可凭密码清除）")
+                put("message", "${spec.model} 已开启${if (protectRead) "读写" else "防篡改写"}密码保护")
             }
         } catch (e: Exception) {
             fail("设置密码失败：${e.message ?: "若此前已有密码请先填写原密码"}")
