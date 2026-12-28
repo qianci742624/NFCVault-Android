@@ -1542,6 +1542,14 @@ let transition = null;
 let desiredEmulation = { mode: "off", cardId: "" }; // mode: "off" | "hce" | "root"
 let emulationIntentDirty = false;
 let focusAutoEmulate = false;
+let rootSwipeSettleTimer = 0;
+
+function clearPendingRootSwipe() {
+  if (rootSwipeSettleTimer) {
+    clearTimeout(rootSwipeSettleTimer);
+    rootSwipeSettleTimer = 0;
+  }
+}
 
 function getDesiredCard() {
   return desiredEmulation.cardId ? (cards.find((c) => c.id === desiredEmulation.cardId) || null) : null;
@@ -1600,6 +1608,7 @@ function paintAdapter() {
 }
 
 function reconcileEmulation(restoreHintCardId = "") {
+  clearPendingRootSwipe();
   const dMode = desiredEmulation.mode;
   const dCard = getDesiredCard();
 
@@ -1851,6 +1860,7 @@ function cancelFocusAnimations() {
 
 function startEmulatingCard(card) {
   if (!card) return;
+  clearPendingRootSwipe();
   cancelFocusAnimations();
   hwState.lastApduStatus = "";
 
@@ -1904,6 +1914,7 @@ function startEmulatingCard(card) {
 
 function stopAllEmulationAndCloseFocus(releaseRect = null) {
   if (!focusCardId) return;
+  clearPendingRootSwipe();
   cancelFocusAnimations();
   const token = ++focusSessionToken;
   const closingId = focusCardId;
@@ -2013,12 +2024,18 @@ function renderFocusStage() {
   const isRootOnly = Boolean(card.uid && !card.ndefBase64);
   const noRoot = isRootOnly && rootProbedOnce && !rootAvailable;
   const isDesiredThis = desiredEmulation.mode !== "off" && desiredEmulation.cardId === card.id;
+  const isPendingRootThis = Boolean(
+    desiredEmulation.mode === "root" &&
+    desiredEmulation.cardId === card.id &&
+    hwState.activeRootCardId !== card.id
+  );
   const isTransitionOnThis = Boolean(
-    transition && (
+    isPendingRootThis ||
+    (transition && (
       transition.targetCardId === card.id ||
       transition.animCardId === card.id ||
       isDesiredThis
-    )
+    ))
   );
   // Never light up top-right green halo inside fullscreen card (top beacon already owns active feedback)
   el("focus-card-wave")?.classList.remove("is-active");
@@ -2029,7 +2046,7 @@ function renderFocusStage() {
     let beaconLabel = "轻点开启模拟";
     if (isTransitionOnThis) {
       beaconState = "loading";
-      beaconLabel = transition.label || "处理中，轻点可取消";
+      beaconLabel = transition?.label || "正在开启 Root 模拟…";
     } else if (!hwState.nfcEnabled && !transition) {
       beaconState = "disabled";
       beaconLabel = "系统 NFC 未开启";
@@ -2090,14 +2107,36 @@ function switchFocusCard(delta) {
   focusCardId = nextCard.id;
   hwState.lastApduStatus = "";
 
-  // Swipe rule: if manually turned off, swiping stays off for ALL cards;
-  // if turned on, non-UID (HCE) cards auto-enable while UID cards stay off (manual start via beacon).
-  if (focusAutoEmulate && nextCard.ndefBase64) {
+  clearPendingRootSwipe();
+  // Unified swipe rule: if manually turned off, swiping stays off for ALL cards;
+  // if active, swiping auto-enables BOTH non-UID (HCE) and UID (Root) cards uniformly.
+  if (!focusAutoEmulate) {
+    setDesiredEmulation("off");
+    reconcileEmulation(prevCardId);
+  } else if (nextCard.ndefBase64) {
     setDesiredEmulation("hce", nextCard.id);
+    reconcileEmulation(prevCardId);
+  } else if (nextCard.uid && (hwState.nfcEnabled || transition) && (!rootProbedOnce || rootAvailable)) {
+    if (hwState.activeHceId) {
+      try { bridge?.stopHceEmulation?.(); } catch (err) { logError("app.swipeStopHce", err); }
+      hwState.activeHceId = "";
+    }
+    setDesiredEmulation("root", nextCard.id);
+    if (transition) {
+      reconcileEmulation(prevCardId);
+    } else {
+      // Brief 180ms settle (shorter than card slide animation) avoids wasteful su spawn when flicking past
+      rootSwipeSettleTimer = setTimeout(() => {
+        rootSwipeSettleTimer = 0;
+        if (focusCardId === nextCard.id && desiredEmulation.mode === "root" && desiredEmulation.cardId === nextCard.id) {
+          reconcileEmulation(prevCardId);
+        }
+      }, 180);
+    }
   } else {
     setDesiredEmulation("off");
+    reconcileEmulation(prevCardId);
   }
-  reconcileEmulation(prevCardId);
 
   const outAnim = fc.animate(
     [{ transform: startTransform, opacity: 1 },
@@ -5043,7 +5082,9 @@ window.__vaultEvents = {
         showToast(shortLine.length > 26 ? "Root 操作失败，详细日志见 NFC 工具" : `${shortLine}（日志见 NFC 工具）`, true);
       }
     }
-    bridge?.probeRootAsync();
+    if (!rootProbedOnce || !res?.ok) {
+      bridge?.probeRootAsync();
+    }
   },
 
   onQrImage(res) {
@@ -6132,13 +6173,14 @@ syncCtrl = initSyncAndSecurity({
   renderFocusStage,
   stopAllEmulationAndCloseFocus,
   getFocusCardId: () => focusCardId,
-  clearInlineEmulation: () => {
-    if (!hwState.activeRootCardId && desiredEmulation.mode !== "root") {
+  clearInlineEmulation: (includeRoot = false) => {
+    if (includeRoot || (!hwState.activeRootCardId && desiredEmulation.mode !== "root")) {
       inlineCardId = "";
     }
   },
-  onExternalHceStopped: () => {
-    if (desiredEmulation.mode === "hce") {
+  onExternalHceStopped: (includeRoot = false) => {
+    clearPendingRootSwipe();
+    if (includeRoot || desiredEmulation.mode === "hce") {
       focusAutoEmulate = false;
       desiredEmulation = { mode: "off", cardId: "" };
       emulationIntentDirty = false;

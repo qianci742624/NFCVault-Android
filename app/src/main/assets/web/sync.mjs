@@ -388,12 +388,17 @@ export function initSyncAndSecurity(ctx) {
       if (!wasSilent || !ok) showToast(msg, !ok);
     },
 
-    // 后台通知栏点击「停止模拟」：同步更新目标态、卡包、模拟页面和快捷按钮
-    onBackgroundStopped() {
+    // 后台通知栏停止或退后台自动停止：同步更新目标态、卡包、模拟页面和快捷按钮
+    onBackgroundStopped(info) {
+      const includeRoot = Boolean(info?.includeRoot);
       hwState.activeHceId = "";
       hwState.lastApduStatus = "";
-      onExternalHceStopped?.();
-      clearInlineEmulation?.();
+      if (includeRoot) {
+        hwState.activeRootCardId = "";
+        hwState.activeRootUid = "";
+      }
+      onExternalHceStopped?.(includeRoot);
+      clearInlineEmulation?.(includeRoot);
       if (getFocusCardId()) {
         stopAllEmulationAndCloseFocus();
       } else {

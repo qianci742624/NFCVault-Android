@@ -20,6 +20,35 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
     data class ShellResult(val exitCode: Int, val stdout: String, val stderr: String)
 
     private val backupDir = File(context.filesDir, "nfc_conf_backups").apply { mkdirs() }
+    @Volatile private var cachedHasRoot: Boolean? = null
+    @Volatile private var cachedRecommendedPath: String = ""
+
+    fun invalidateCache() {
+        cachedHasRoot = null
+        cachedRecommendedPath = ""
+    }
+
+    private fun resolveTargetPathFast(logs: MutableList<String>): Pair<Boolean, String> {
+        if (cachedHasRoot == true) {
+            val preferred = store.getPreferredConfigPath()
+            if (isValidConfigPath(preferred)) {
+                logs.add("复用已缓存 Root 状态与偏好配置路径")
+                return true to preferred
+            }
+            val rec = cachedRecommendedPath
+            if (isValidConfigPath(rec)) {
+                logs.add("复用已缓存 Root 状态与推荐配置路径")
+                return true to rec
+            }
+            val activeTarget = store.getActiveRootTargetPath()
+            if (isValidConfigPath(activeTarget)) {
+                logs.add("复用当前活跃 Root 配置路径")
+                return true to activeTarget
+            }
+        }
+        val env = probeEnvironment()
+        return env.optBoolean("hasRoot") to env.optString("selectedPath")
+    }
 
     private fun runSu(script: String, timeoutSec: Long = 15): ShellResult {
         return try {
@@ -59,38 +88,55 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
     }
 
     fun probeEnvironment(): JSONObject {
-        val idRes = runSu("id", 5)
-        val hasRoot = idRes.exitCode == 0 && idRes.stdout.contains("uid=0")
+        val probeScript = """
+            ID_OUT=${'$'}(id 2>/dev/null || true)
+            echo "ID:${'$'}ID_OUT"
+            SKU1=${'$'}(getprop ro.boot.product.hardware.sku 2>/dev/null || true)
+            SKU2=${'$'}(getprop ro.product.device 2>/dev/null || true)
+            SKU3=${'$'}(getprop ro.vendor.nfc.chip_type 2>/dev/null || true)
+            echo "SKU:${'$'}SKU1 ${'$'}SKU2 ${'$'}SKU3"
+            for d in /odm/etc /vendor/etc /product/etc /system_ext/etc /system/etc; do
+              [ -d "${'$'}d" ] && find "${'$'}d" -maxdepth 3 -type f -name "*libnfc*.conf" 2>/dev/null
+            done | sort -u | while IFS= read -r p; do
+              [ -n "${'$'}p" ] || continue
+              if grep -q 'NXP_CORE_CONF' "${'$'}p" 2>/dev/null; then
+                echo "CONF:1:${'$'}p"
+              else
+                echo "CONF:0:${'$'}p"
+              fi
+            done
+        """.trimIndent()
+        val probeRes = runSu(probeScript, 8)
+        val lines = probeRes.stdout.lines()
+        val idLine = lines.firstOrNull { it.startsWith("ID:") }?.removePrefix("ID:")?.trim().orEmpty()
+        val hasRoot = probeRes.exitCode == 0 && idLine.contains("uid=0")
 
         val configs = JSONArray()
         var recommended = ""
         val logs = mutableListOf<String>()
 
         if (hasRoot) {
-            logs.add("Root: ${idRes.stdout.lineSequence().firstOrNull() ?: "uid=0"}")
-            val skuRes = runSu("getprop ro.boot.product.hardware.sku; getprop ro.product.device; getprop ro.vendor.nfc.chip_type", 5)
-            if (skuRes.stdout.isNotEmpty()) {
-                logs.add("设备属性: ${skuRes.stdout.replace('\n', ' ')}")
+            logs.add("Root: ${idLine.ifEmpty { "uid=0" }}")
+            val skuLine = lines.firstOrNull { it.startsWith("SKU:") }?.removePrefix("SKU:")?.trim().orEmpty()
+            if (skuLine.isNotEmpty()) {
+                logs.add("设备属性: $skuLine")
             }
 
-            val findCmd = """
-                for d in /odm/etc /vendor/etc /product/etc /system_ext/etc /system/etc; do
-                  [ -d "${'$'}d" ] && find "${'$'}d" -maxdepth 3 -type f -name "*libnfc*.conf" 2>/dev/null
-                done | sort -u
-            """.trimIndent()
-            val findRes = runSu(findCmd, 8)
-            val discovered = findRes.stdout.lines().map { it.trim() }.filter { it.isNotEmpty() }
-
             val scored = mutableListOf<Pair<Int, String>>()
-            for (path in discovered) {
+            var discoveredCount = 0
+            for (line in lines) {
+                if (!line.startsWith("CONF:")) continue
+                val rest = line.removePrefix("CONF:")
+                val sep = rest.indexOf(':')
+                if (sep <= 0) continue
+                val hasNxpCore = rest.substring(0, sep) == "1"
+                val path = rest.substring(sep + 1).trim()
                 if (!isValidConfigPath(path)) continue
-                val checkRes = runSu("grep -q 'NXP_CORE_CONF' ${shellSingleQuote(path)} && echo YES || echo NO", 4)
-                val hasNxpCore = checkRes.stdout.contains("YES")
-                val entry = JSONObject().apply {
+                discoveredCount += 1
+                configs.put(JSONObject().apply {
                     put("path", path)
                     put("hasNxpCore", hasNxpCore)
-                }
-                configs.put(entry)
+                })
 
                 var score = 0
                 if (hasNxpCore) score += 100
@@ -102,10 +148,13 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             }
 
             recommended = scored.maxByOrNull { it.first }?.second ?: ""
-            logs.add("扫描到 ${discovered.size} 个 NFC 配置文件，推荐: ${recommended.ifEmpty { "未检测到 NXP_CORE_CONF" }}")
+            logs.add("扫描到 $discoveredCount 个 NFC 配置文件，推荐: ${recommended.ifEmpty { "未检测到 NXP_CORE_CONF" }}")
         } else {
             logs.add("未获取到 Root 权限（请在 Magisk / KernelSU / APatch 授权）")
         }
+
+        cachedHasRoot = hasRoot
+        cachedRecommendedPath = recommended
 
         val preferred = store.getPreferredConfigPath()
         val validPreferred = if (isValidConfigPath(preferred)) preferred else ""
@@ -125,6 +174,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         }
     }
 
+    @Synchronized
     fun applyStaticUid(
         cardId: String,
         uidInput: String,
@@ -136,12 +186,11 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             ?: return failJson("UID 格式无效，请输入 4 字节（8 位）或 7 字节（14 位）十六进制卡号。")
 
         val uidFormatted = NdefCodec.bytesToHex(uidBytes, ":")
-        val env = probeEnvironment()
-        if (!env.optBoolean("hasRoot")) {
+        val logs = mutableListOf<String>()
+        val (hasRoot, targetPath) = resolveTargetPathFast(logs)
+        if (!hasRoot) {
             return failJson("未检测到 Root 权限，请在 Magisk / KernelSU / APatch 授予本应用 su 权限。")
         }
-
-        val targetPath = env.optString("selectedPath")
         if (targetPath.isEmpty()) {
             return failJson("未在 /odm/etc 或 /vendor/etc 中找到包含 NXP_CORE_CONF 的 libnfc 配置文件。")
         }
@@ -149,16 +198,12 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             return failJson("非法的 NFC 配置文件路径，已拒绝执行。")
         }
 
-        val logs = mutableListOf<String>()
         logs.add("目标配置: $targetPath")
         logs.add("准备写入 UID: $uidFormatted (${uidBytes.size} 字节)")
 
         val prevMounted = store.getActiveRootTargetPath()
-        if (prevMounted.isNotEmpty()) {
-            if (!isValidConfigPath(prevMounted)) {
-                return failJson("检测到非法的已挂载配置路径，已拒绝卸载。")
-            }
-            runSu("umount -l ${shellSingleQuote(prevMounted)} 2>/dev/null; true", 6)
+        if (prevMounted.isNotEmpty() && !isValidConfigPath(prevMounted)) {
+            return failJson("检测到非法的已挂载配置路径，已拒绝卸载。")
         }
 
         val backupFile = File(backupDir, safeName(targetPath) + ".orig")
@@ -176,8 +221,12 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             if (backupFile.isFile && savedFingerprint != currentFingerprint) {
                 logs.add("检测到系统版本或指纹变化（OTA），重新备份系统原始配置")
             }
-            val catRes = runSu("cat -- ${shellSingleQuote(targetPath)}", 6)
+            val unmountBeforeCat = if (prevMounted == targetPath) {
+                "umount -l ${shellSingleQuote(prevMounted)} 2>/dev/null || true; "
+            } else ""
+            val catRes = runSu("${unmountBeforeCat}cat -- ${shellSingleQuote(targetPath)}", 6)
             if (catRes.exitCode != 0 || catRes.stdout.isEmpty()) {
+                invalidateCache()
                 return failJson("无法读取目标配置文件：$targetPath\n${catRes.stderr}")
             }
             backupFile.writeText(catRes.stdout, Charsets.UTF_8)
@@ -213,10 +262,12 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         localStage.writeText(patchedText, Charsets.UTF_8)
 
         val quotedTarget = shellSingleQuote(targetPath)
+        val quotedPrev = shellSingleQuote(if (prevMounted != targetPath) prevMounted else "")
         val quotedStage = shellSingleQuote(localStage.absolutePath)
         val mountScript = """
             set -e
             TARGET=$quotedTarget
+            PREV_TARGET=$quotedPrev
             STAGE=$quotedStage
             WORKDIR="/dev/.nfcvault"
             OUT="${'$'}WORKDIR/libnfc-patched.conf"
@@ -224,6 +275,9 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             # Even an early exit must not strand the adapter in the off state.
             trap 'svc nfc enable 2>/dev/null || true' EXIT
             svc nfc disable 2>/dev/null || true
+            if [ -n "${'$'}PREV_TARGET" ]; then
+              umount -l "${'$'}PREV_TARGET" 2>/dev/null || true
+            fi
             umount -l "${'$'}TARGET" 2>/dev/null || true
 
             mkdir -p "${'$'}WORKDIR"
@@ -249,6 +303,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         localStage.delete()
 
         if (res.exitCode != 0 || !res.stdout.contains("BIND_OK")) {
+            invalidateCache()
             logs.add("挂载失败: ${res.stderr.ifEmpty { res.stdout }}")
             return failJson("Root 挂载或重启 NFC 失败。\n" + logs.joinToString("\n"))
         }
@@ -264,14 +319,20 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         }
     }
 
+    @Synchronized
     fun restoreDefaultUid(): JSONObject {
         val prevTarget = store.getActiveRootTargetPath()
-        val env = probeEnvironment()
-        if (!env.optBoolean("hasRoot")) {
-            return failJson("未检测到 Root 权限。")
+        val target = if (prevTarget.isNotEmpty() && isValidConfigPath(prevTarget)) {
+            prevTarget
+        } else if (cachedHasRoot == true && isValidConfigPath(cachedRecommendedPath)) {
+            cachedRecommendedPath
+        } else {
+            val env = probeEnvironment()
+            if (!env.optBoolean("hasRoot")) {
+                return failJson("未检测到 Root 权限。")
+            }
+            prevTarget.ifEmpty { env.optString("selectedPath") }
         }
-
-        val target = prevTarget.ifEmpty { env.optString("selectedPath") }
         if (target.isNotEmpty() && !isValidConfigPath(target)) {
             return failJson("非法的 NFC 配置文件路径，已拒绝还原。")
         }
@@ -321,6 +382,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         val restored = scriptOk && workdirClean && mountClean && nfcReady
         if (restored) {
             store.clearActiveRootState()
+        } else {
+            invalidateCache()
         }
         val verifyReasons = mutableListOf<String>()
         if (!scriptOk) verifyReasons.add("脚本未正常结束(exit=${res.exitCode})")

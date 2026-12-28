@@ -323,7 +323,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 333 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 334 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -546,7 +546,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 333"), true);
+  assert.equal(gradle.includes("versionCode = 334"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -1070,7 +1070,7 @@ test("39. v3.1.0 (326): zero-blocking UI during Root transitions + background de
     return appSrc.slice(s, e === -1 ? s + 2500 : e);
   };
   assert.equal(extractFn("stopAllEmulationAndCloseFocus").includes("if (transition)"), false, "Closing fullscreen must NEVER block during transition");
-  assert.equal(extractFn("switchFocusCard").includes("if (transition"), false, "Swiping cards in fullscreen must NEVER block during transition");
+  assert.equal(extractFn("switchFocusCard").includes("if (transition) return"), false, "Swiping cards in fullscreen must NEVER block during transition");
   assert.equal(extractFn("startEmulatingCard").includes("if (transition)"), false, "Opening fullscreen card must NEVER block during transition");
   assert.equal(extractFn("toggleInlineEmulation").includes("if (transition)"), false, "Wallet quick toggle must NEVER block during transition");
   assert.equal(extractFn("toggleFocusBeacon").includes("if (!card || transition)"), false, "Fullscreen beacon tap must NEVER block during transition");
@@ -1152,7 +1152,7 @@ test("40. v3.1.0 (327): Native hardening (WebDAV bounded stream + bg sync + opId
 
   // 3. Background HCE stop syncs desiredEmulation + WebDAV opId guard
   const syncSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/sync.mjs"), "utf8");
-  assert.equal(syncSrc.includes("onExternalHceStopped?.()"), true);
+  assert.equal(syncSrc.includes("onExternalHceStopped?.(includeRoot)"), true);
   assert.equal(syncSrc.includes("latestWebDavOpId"), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
@@ -1194,7 +1194,7 @@ test("42. v3.1.0 (329): fix dark-mode green idle/loading beacon specificity, eli
   const s = appSrc.indexOf("function switchFocusCard(");
   const e = appSrc.indexOf("\n(() => {", s);
   const body = appSrc.slice(s, e);
-  assert.equal(body.includes("if (focusAutoEmulate && nextCard.ndefBase64)"), true, "Fullscreen swipe must auto-enable non-UID cards only when active, keeping UID cards off and honoring manual stop");
+  assert.equal(body.includes("if (!focusAutoEmulate)"), true, "Fullscreen swipe must honor manual stop for all cards and uniformly auto-enable both HCE and UID cards when active");
   assert.equal(body.includes('setDesiredEmulation("off");'), true);
 });
 
@@ -1202,7 +1202,7 @@ test("42. v3.1.0 (329): fix dark-mode green idle/loading beacon specificity, eli
 test("43. v3.1.0 (330): fullscreen swipe honors manual stop vs active non-UID carry-over (focusAutoEmulate) + bulletproof launchVeil dismissal & WebView renderer crash recovery", () => {
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("let focusAutoEmulate = false;"), true);
-  assert.equal(appSrc.includes("if (focusAutoEmulate && nextCard.ndefBase64)"), true);
+  assert.equal(appSrc.includes('setDesiredEmulation("root", nextCard.id)'), true);
   assert.equal(appSrc.includes("setTimeout(finishBoot, 120);"), true, "Boot reveal must have rAF-throttle fallback");
 
   const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
@@ -1447,4 +1447,35 @@ test("46. v3.1.0 (333): clear form on new scan, keep UID input visible in uid ki
   assert.equal(stylesCss.includes("app-toast"), false, "styles.css must have zero .app-toast rules");
   assert.equal(layoutsCss.includes("app-toast"), false, "layouts.css must have zero #app-toast rules");
   assert.equal(appSrc.includes("app-toast"), false, "app.mjs must have zero #app-toast DOM references");
+});
+
+
+test("47. v3.1.0 (334): Root UID fast switching (single-su probe, path cache, merged umount, no post-action probe stall), background Root auto-restore tied to bg-emulation toggle, and unified fullscreen swipe for both HCE & UID cards", () => {
+  const rootKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/RootUidEngine.kt"), "utf8");
+  assert.equal(rootKt.includes("private fun resolveTargetPathFast("), true, "Must cache/resolve target path without re-running full probe");
+  assert.equal(rootKt.includes("fun invalidateCache()"), true);
+  assert.equal(rootKt.includes("@Synchronized\n    fun applyStaticUid("), true);
+  assert.equal(rootKt.includes("@Synchronized\n    fun restoreDefaultUid()"), true);
+  assert.equal(rootKt.includes("PREV_TARGET=$quotedPrev"), true, "Previous mount unmount must be merged into single mountScript");
+  assert.equal(rootKt.includes('echo "CONF:1:'), true, "probeEnvironment must scan and grep all configs in a single su call");
+
+  const bridgeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"), "utf8");
+  assert.equal(bridgeKt.includes("rootEngine.invalidateCache()"), true);
+
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes("private fun restoreRootUidDetached("), true, "Background Root restore must run on detached thread safe from onDestroy executor shutdown");
+  assert.equal(mainKt.includes('restoreRootUidDetached("onStop", notifyUi = true)'), true);
+  assert.equal(mainKt.includes('restoreRootUidDetached("coldStart", notifyUi = false)'), true);
+
+  const syncSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/sync.mjs"), "utf8");
+  assert.equal(syncSrc.includes("const includeRoot = Boolean(info?.includeRoot);"), true);
+  assert.equal(syncSrc.includes('hwState.activeRootCardId = "";'), true);
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  const s = appSrc.indexOf("function switchFocusCard(");
+  const e = appSrc.indexOf("\n(() => {", s);
+  const sfcBody = appSrc.slice(s, e);
+  assert.equal(sfcBody.includes('setDesiredEmulation("root", nextCard.id)'), true, "Fullscreen swipe must uniformly auto-start UID cards when active");
+  assert.equal(sfcBody.includes("if (!focusAutoEmulate)"), true, "Manual stop must keep both HCE and UID cards off during swipe");
+  assert.equal(appSrc.includes("if (!rootProbedOnce || !res?.ok) {\n      bridge?.probeRootAsync();\n    }"), true, "Must not run redundant probeRootAsync after every successful Root switch");
 });

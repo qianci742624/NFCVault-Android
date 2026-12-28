@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ExecutorService
 import java.io.ByteArrayOutputStream
@@ -86,6 +87,7 @@ class MainActivity : AppCompatActivity() {
     private val launchVeilFallbackRunnable = Runnable { revealWebViewIfNeeded(forceImmediate = true) }
     @Volatile private var pendingImageTarget: String = "create"
     @Volatile private var isPickingExternal: Boolean = false
+    private val bgRootRestoreRunning = AtomicBoolean(false)
     private var archivePass: CharArray? = null
     @Volatile private var pendingMfdExportBytes: ByteArray? = null
 
@@ -344,9 +346,14 @@ class MainActivity : AppCompatActivity() {
         appLockManager = AppLockManager(applicationContext)
         webDavManager = WebDavSyncManager(applicationContext)
         hapticEnabled = store.isHapticEnabled()
-        if (!store.isBackgroundEmulationEnabled() && store.getActiveHceCardId().isNotEmpty()) {
-            store.clearActiveHce()
-            HceKeepAliveService.stop(applicationContext)
+        if (!store.isBackgroundEmulationEnabled()) {
+            if (store.getActiveHceCardId().isNotEmpty()) {
+                store.clearActiveHce()
+                HceKeepAliveService.stop(applicationContext)
+            }
+            if (store.getActiveRootCardId().isNotEmpty() || store.getActiveRootUid().isNotEmpty()) {
+                restoreRootUidDetached("coldStart", notifyUi = false)
+            }
         }
 
         val launchPrefs = getSharedPreferences("nfcvault_launch", Context.MODE_PRIVATE)
@@ -643,12 +650,38 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    private fun restoreRootUidDetached(reason: String, notifyUi: Boolean = true) {
+        if (!bgRootRestoreRunning.compareAndSet(false, true)) return
+        if (notifyUi) {
+            dispatchEvent("onBackgroundStopped", """{"includeRoot":true}""")
+        }
+        val engine = rootEngine
+        Thread({
+            try {
+                val res = engine.restoreDefaultUid()
+                Log.i(TAG, "Background root restore [$reason] ok=${res.optBoolean("ok")}")
+                if (!isFinishing && !isDestroyed && ::nfcController.isInitialized) {
+                    nfcController.pushHardwareStatus()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Background root restore [$reason] failed", e)
+            } finally {
+                bgRootRestoreRunning.set(false)
+            }
+        }, "nfcvault-root-bg-restore").start()
+    }
+
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
             appLockManager.onAppBackgrounded()
             if (!isPickingExternal) {
                 nfcController.onStopBackgroundCheck()
+                if (!store.isBackgroundEmulationEnabled() &&
+                    (store.getActiveRootCardId().isNotEmpty() || store.getActiveRootUid().isNotEmpty())
+                ) {
+                    restoreRootUidDetached("onStop", notifyUi = true)
+                }
             }
         }
     }

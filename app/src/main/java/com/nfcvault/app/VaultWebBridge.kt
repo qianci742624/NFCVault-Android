@@ -317,6 +317,7 @@ internal class VaultWebBridge(
             return false
         }
         store.setPreferredConfigPath(clean)
+        rootEngine.invalidateCache()
         return true
     }
 
