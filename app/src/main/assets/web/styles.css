@@ -4432,3 +4432,20 @@ dialog.modal-sheet-dialog::backdrop {
     box-shadow: -8px 0 32px rgba(0, 0, 0, 0.16);
   }
 }
+
+/* ==========================================================================
+   v3.1.0 (319) Symmetrical Collapse/Clear Header on Expanded Scan Preview
+   ========================================================================== */
+.scan-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--hairline);
+}
+.scan-preview-label {
+  font-size: 0.75rem;
+  font-weight: 620;
+  color: var(--muted);
+}

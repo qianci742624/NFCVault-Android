@@ -2974,8 +2974,10 @@ function syncReadHeroCard() {
   syncUidFieldVisibility();
 }
 
-el("scan-expand-btn")?.addEventListener("click", () => setScanPreviewCompact(false));
-el("scan-clear-btn")?.addEventListener("click", () => clearCreateForm(true, true));
+el("scan-expand-btn")?.addEventListener("click", () => { emitHaptic(false); setScanPreviewCompact(false); });
+el("scan-collapse-btn")?.addEventListener("click", () => { emitHaptic(false); setScanPreviewCompact(true); });
+el("scan-clear-btn")?.addEventListener("click", () => { clearCreateForm(true, true); showToast("已清除已读内容", false); });
+el("scan-body-clear-btn")?.addEventListener("click", () => { clearCreateForm(true, true); showToast("已清除已读内容", false); });
 el("scan-content")?.addEventListener("click", () => {
   el("scan-content")?.classList.toggle("is-expanded");
 });
@@ -2994,13 +2996,10 @@ function updateScanUi() {
     el("radar-sub").textContent = "轻点顶部状态打开系统设置";
     return;
   }
-  const hasContent = typeof hasReadFormContent === "function" ? hasReadFormContent() : Boolean(scannedData);
   el("radar-title").textContent = on ? "正在读取" : "等待读取";
   el("radar-sub").textContent = on
     ? "请将标签靠近设备背面，轻点停止读取"
-    : hasContent
-      ? "轻点开始读取 · 长按清除内容"
-      : "轻点开始读取，将标签靠近设备背面";
+    : "轻点开始读取，将标签靠近设备背面";
 }
 
 function toggleScanMode() {
@@ -3193,11 +3192,6 @@ function hasReadFormContent() {
 
 function updateClearButtonState() {
   updateFormCapacityHint();
-  if (hwState.nfcEnabled && !hwState.scanMode && el("radar-sub")) {
-    el("radar-sub").textContent = hasReadFormContent()
-      ? "轻点开始读取 · 长按清除内容"
-      : "轻点开始读取，将标签靠近设备背面";
-  }
 }
 
 function clearInlineVcardInputs() {
@@ -3251,74 +3245,13 @@ for (const id of READ_FORM_INPUT_IDS) {
 // ---------------------------------------------------------------------------
 // 10. Create / Scan Form + Direct Write (Way A)
 // ---------------------------------------------------------------------------
-(() => {
-  const radar = el("radar-box");
-  if (!radar) return;
-  let timer = null;
-  let longPressed = false;
-  let moved = false;
-  let startX = 0;
-  let startY = 0;
-  let tracking = false;
-
-  const cancel = () => {
-    if (timer) { clearTimeout(timer); timer = null; }
-    radar.classList.remove("is-pressing");
-  };
-
-  radar.addEventListener("pointerdown", (e) => {
-    if (e.button && e.button !== 0) return;
-    tracking = true;
-    longPressed = false;
-    moved = false;
-    startX = e.clientX;
-    startY = e.clientY;
-    radar.classList.add("is-pressing");
-    cancel();
-    timer = setTimeout(() => {
-      timer = null;
-      if (!tracking || moved) return;
-      longPressed = true;
-      radar.classList.remove("is-pressing");
-      if (hasReadFormContent()) {
-        emitHaptic(true);
-        clearCreateForm(true, true);
-        showToast("已清除当前内容", false);
-      }
-    }, 430);
-  });
-
-  radar.addEventListener("pointermove", (e) => {
-    if (!tracking) return;
-    if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) {
-      moved = true;
-      cancel();
-    }
-  });
-
-  radar.addEventListener("pointerup", () => {
-    const wasTracking = tracking;
-    const wasLong = longPressed;
-    const wasMoved = moved;
-    tracking = false;
-    cancel();
-    if (wasTracking && !wasLong && !wasMoved) {
-      toggleScanMode();
-    }
-  });
-
-  radar.addEventListener("pointercancel", () => {
-    tracking = false;
-    cancel();
-  });
-
-  radar.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      toggleScanMode();
-    }
-  });
-})();
+el("radar-box")?.addEventListener("click", () => toggleScanMode());
+el("radar-box")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    toggleScanMode();
+  }
+});
 
 function setKind(kind, opts = {}) {
   const nextKind = BASE_KINDS.has(kind) || isInlineSceneKind(kind) ? kind : "url";

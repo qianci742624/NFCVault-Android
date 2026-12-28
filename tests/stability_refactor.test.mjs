@@ -315,7 +315,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 318 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 319 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -538,7 +538,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 318"), true);
+  assert.equal(gradle.includes("versionCode = 319"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -842,4 +842,26 @@ test("31. v3.1.0 (318) Review P0/P1 & Minimalist Radars: out-of-order settling, 
 
   const nfcKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NfcSessionController.kt"), "utf8");
   assert.equal(nfcKt.includes("proToolSessionId"), true, "Native pro tool session token must exist");
+});
+
+
+test("32. v3.1.0 (319): fix WalletWidgetProvider topCards scope, remove radar long-press clear & add symmetrical 收起/清除 on expanded scan preview", () => {
+  const widKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/WalletWidgetProvider.kt"), "utf8");
+  const matches = widKt.match(/val topCards = pickTopCards\(store\)/g) || [];
+  assert.equal(matches.length, 1, "pickTopCards(store) must appear exactly once inside onUpdate");
+  assert.ok(
+    widKt.indexOf("val topCards = pickTopCards(store)") < widKt.indexOf("private fun updateSingleWidget"),
+    "topCards must be defined in onUpdate before updateSingleWidget"
+  );
+
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('id="scan-collapse-btn"'), true);
+  assert.equal(html.includes('id="scan-body-clear-btn"'), true);
+  assert.equal(html.includes('id="scan-expand-btn"'), true);
+  assert.equal(html.includes('id="scan-clear-btn"'), true);
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("长按清除内容"), false, "Long-press clear hint must be removed");
+  assert.equal(appSrc.includes('el("scan-collapse-btn")'), true);
+  assert.equal(appSrc.includes('el("scan-body-clear-btn")'), true);
 });
