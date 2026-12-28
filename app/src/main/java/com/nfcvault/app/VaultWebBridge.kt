@@ -14,6 +14,7 @@ import android.webkit.JavascriptInterface
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * WebView JS 桥接层（暴露为 window.NFCVault）：
@@ -31,6 +32,8 @@ internal class VaultWebBridge(
     private val bgExecutor: ExecutorService,
     private val nfcExecutor: ExecutorService,
 ) {
+    private val webDavOpSeq = AtomicLong(0L)
+    @Volatile private var activeWebDavOpId: Long = 0L
 
     @JavascriptInterface
     fun systemAppearance(): String = JSONObject().apply {
@@ -409,20 +412,24 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun syncWebDavUploadAsync() {
+        val opId = webDavOpSeq.incrementAndGet()
+        activeWebDavOpId = opId
         bgExecutor.execute {
             val snapshotJson = try {
-                store.snapshot()
-            } catch (_: Exception) {
+                archive.buildSnapshotWithImagesJson()
+            } catch (e: Exception) {
                 activity.dispatchEvent(
                     "onWebDavResult",
                     JSONObject()
                         .put("ok", false)
-                        .put("message", "本地卡库读取异常，已阻止上传以防覆盖云端备份")
+                        .put("opId", opId)
+                        .put("message", e.message ?: "本地卡库读取异常，已阻止上传以防覆盖云端备份")
                         .toString()
                 )
                 return@execute
             }
             val res = webDavManager.uploadEncrypted(snapshotJson)
+            res.put("opId", opId)
             activity.dispatchEvent("onWebDavResult", res.toString())
         }
     }
@@ -432,18 +439,21 @@ internal class VaultWebBridge(
      */
     @JavascriptInterface
     fun syncWebDavDownloadAsync() {
+        val opId = webDavOpSeq.incrementAndGet()
+        activeWebDavOpId = opId
         bgExecutor.execute {
             val (plainJson, err) = webDavManager.downloadDecryptedJson()
             if (plainJson == null) {
                 activity.dispatchEvent(
                     "onWebDavResult",
-                    JSONObject().put("ok", false).put("message", err).toString()
+                    JSONObject().put("ok", false).put("opId", opId).put("message", err).toString()
                 )
                 return@execute
             }
             try {
                 val preview = archive.previewFromJson(plainJson)
                 preview.put("ok", true)
+                preview.put("opId", opId)
                 preview.put("preview", true)
                 preview.put("source", "webdav")
                 activity.dispatchEvent("onWebDavResult", preview.toString())
@@ -453,6 +463,7 @@ internal class VaultWebBridge(
                     "onWebDavResult",
                     JSONObject()
                         .put("ok", false)
+                        .put("opId", opId)
                         .put("message", e.message ?: "云端备份格式无效，无法预览")
                         .toString()
                 )
@@ -462,12 +473,13 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun finishWebDavRestore(commit: Boolean) {
+        val opId = activeWebDavOpId
         if (!commit) {
             bgExecutor.execute {
                 archive.discard()
                 activity.dispatchEvent(
                     "onWebDavResult",
-                    JSONObject().put("ok", true).put("cancelled", true).put("message", "已取消云端恢复").toString()
+                    JSONObject().put("ok", true).put("opId", opId).put("cancelled", true).put("message", "已取消云端恢复").toString()
                 )
             }
             return

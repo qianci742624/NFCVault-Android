@@ -7,6 +7,7 @@ import android.util.Base64
 import android.util.Log
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
@@ -154,22 +155,45 @@ class WebDavSyncManager(context: Context) {
         }.toString()
     }
 
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                throw IllegalArgumentException("云端备份超过 16 MiB 上限")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     fun uploadEncrypted(cardsJson: String): JSONObject {
         val cfg = getConfig()
         if (!cfg.isReady) return resultJson(false, "请先完整填写 HTTPS WebDAV 地址、账号密码与加密口令")
         return try {
-            val cipherBlob = encrypt(cardsJson.toByteArray(Charsets.UTF_8), cfg.passphrase)
+            val plainBytes = cardsJson.toByteArray(Charsets.UTF_8)
+            if (plainBytes.size > MAX_BACKUP_BYTES) {
+                return resultJson(false, "卡包及背景图总大小超过 16 MiB 上限，无法上传")
+            }
+            val cipherBlob = encrypt(plainBytes, cfg.passphrase)
             val endpoint = normalizeBackupUrl(cfg.url)
             val conn = openConn(endpoint, "PUT", cfg)
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/octet-stream")
-            conn.outputStream.use { it.write(cipherBlob) }
-            val code = conn.responseCode
-            conn.disconnect()
-            if (code in 200..299) {
-                resultJson(true, "已加密上传到 WebDAV（HTTP $code）")
-            } else {
-                resultJson(false, "上传失败（HTTP $code）")
+            try {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/octet-stream")
+                conn.outputStream.use { it.write(cipherBlob) }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    resultJson(true, "已加密上传到 WebDAV（HTTP $code）")
+                } else {
+                    resultJson(false, "上传失败（HTTP $code）")
+                }
+            } finally {
+                conn.disconnect()
             }
         } catch (e: Exception) {
             resultJson(false, "上传异常：${e.message ?: e.javaClass.simpleName}")
@@ -177,7 +201,7 @@ class WebDavSyncManager(context: Context) {
     }
 
     /**
-     * 仅从 WebDAV 拉取并解密出明文 JSON，绝不直接覆盖本地卡库。
+     * 仅从 WebDAV 流式限长拉取并解密出明文 JSON，绝不直接覆盖本地卡库。
      */
     fun downloadDecryptedJson(): Pair<String?, String> {
         val cfg = getConfig()
@@ -185,15 +209,21 @@ class WebDavSyncManager(context: Context) {
         return try {
             val endpoint = normalizeBackupUrl(cfg.url)
             val conn = openConn(endpoint, "GET", cfg)
-            val code = conn.responseCode
-            if (code !in 200..299) {
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    return null to "下载失败（HTTP $code）"
+                }
+                val declaredLen = conn.contentLengthLong
+                if (declaredLen > MAX_BACKUP_BYTES.toLong()) {
+                    return null to "云端备份超过 16 MiB 上限"
+                }
+                val raw = conn.inputStream.use { readBoundedBytes(it, MAX_BACKUP_BYTES) }
+                val plain = String(decrypt(raw, cfg.passphrase), Charsets.UTF_8)
+                plain to ""
+            } finally {
                 conn.disconnect()
-                return null to "下载失败（HTTP $code）"
             }
-            val raw = conn.inputStream.use { it.readBytes() }
-            conn.disconnect()
-            val plain = String(decrypt(raw, cfg.passphrase), Charsets.UTF_8)
-            plain to ""
         } catch (e: Exception) {
             null to "下载或解密失败：${e.message ?: e.javaClass.simpleName}"
         }
@@ -270,6 +300,7 @@ class WebDavSyncManager(context: Context) {
         private const val KEY_ENC_USER = "enc_username"
         private const val KEY_ENC_PASS = "enc_password"
         private const val KEY_ENC_KEY = "enc_passphrase"
+        private const val MAX_BACKUP_BYTES = 16 * 1024 * 1024 + 1024
         private val MAGIC = byteArrayOf('N'.code.toByte(), 'F'.code.toByte(), 'V'.code.toByte(), 1)
     }
 }

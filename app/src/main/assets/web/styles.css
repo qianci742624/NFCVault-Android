@@ -4387,7 +4387,7 @@ button.focus-beacon {
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-button.focus-beacon:active:not([data-state="loading"]) {
+button.focus-beacon:active {
   transform: scale(0.93) !important;
 }
 .focus-stage .focus-beacon .beacon-ico-power,
@@ -4453,7 +4453,7 @@ button.focus-beacon:active:not([data-state="loading"]) {
 .focus-stage .focus-beacon[data-state="loading"] {
   background: color-mix(in srgb, var(--accent, #4d608c) 12%, transparent);
   color: var(--accent, #4d608c);
-  cursor: default;
+  cursor: pointer;
   animation: beaconSoftBreath 1.4s ease-in-out infinite;
 }
 .focus-stage .focus-beacon[data-state="loading"] .beacon-ico-nfc,

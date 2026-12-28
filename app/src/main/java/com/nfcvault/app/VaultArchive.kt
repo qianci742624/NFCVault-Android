@@ -97,6 +97,35 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
     }
 
     /**
+     * 构建含自定义背景图（_jpg）的快照 JSON，供 WebDAV 异机同步复用。
+     * 缺失的本地背景文件会静默跳过，整体大小受 16 MiB 上限保护，完全兼容旧版纯 JSON 备份。
+     */
+    fun buildSnapshotWithImagesJson(): String {
+        val source = store.snapshot()
+        val cards = JSONArray(source)
+        if (cards.length() == 0) return "[]"
+        require(cards.length() <= 5000) { "卡片数量超过上限" }
+        var budget = source.toByteArray(Charsets.UTF_8).size
+        checkSize(budget)
+        for (i in 0 until cards.length()) {
+            val item = cards.getJSONObject(i)
+            val name = item.optString("bgImage")
+            if (name.isNotEmpty()) {
+                val file = images.resolveSafeFile(name)
+                if (file != null && file.isFile && file.length() in 1L..2097152L) {
+                    val jpg = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                    budget += jpg.length
+                    checkSize(budget)
+                    item.put("_jpg", jpg)
+                }
+            }
+        }
+        val out = cards.toString()
+        checkSize(out.toByteArray(Charsets.UTF_8).size + 49)
+        return out
+    }
+
+    /**
      * 供 WebDAV 云端恢复复用：先校验、去重、记录本地快照，禁止直接覆盖本地卡库。
      */
     fun previewFromJson(cardsJson: String): JSONObject {

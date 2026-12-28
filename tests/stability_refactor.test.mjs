@@ -31,6 +31,12 @@ import {
   computeNearestSlotIndex,
   normalizeLayoutMode,
 } from "../app/src/main/assets/web/layouts.mjs";
+import {
+  buildSerialQueueSpec,
+  createSerialQueueState,
+  summarizeSerialQueue,
+  transitionSerialQueue,
+} from "../app/src/main/assets/web/pro_tools.mjs";
 
 function makeMemoryStorage(initial = {}) {
   const map = new Map(Object.entries(initial));
@@ -315,7 +321,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 325 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 327 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -446,7 +452,7 @@ test("16. RootUidEngine.restoreDefaultUid clears state and reports ok=true ONLY 
   const end = rootKt.indexOf("private fun patchNxpCoreConf", start);
   const body = rootKt.slice(start, end);
 
-  assert.equal(body.includes('val restored = res.stdout.contains("RESTORE_OK")'), true);
+  assert.equal(body.includes('val scriptOk = res.stdout.contains("RESTORE_OK")'), true);
   assert.equal(body.includes("if (restored) {\n            store.clearActiveRootState()\n        }"), true, "Must clear active root state ONLY when restored is true");
   assert.equal(body.includes("当前覆盖状态已保留"), true, "Failure message must indicate active state was retained");
 });
@@ -538,7 +544,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 325"), true);
+  assert.equal(gradle.includes("versionCode = 327"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -833,7 +839,7 @@ test("31. v3.1.0 (318) Review P0/P1 & Minimalist Radars: out-of-order settling, 
   assert.equal(appSrc.includes("Math.hypot(dx, dy) > 10"), true, "Grid layout drag must support horizontal drag");
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
-  assert.equal(proSrc.includes("serialAttemptSessionId"), true);
+  assert.equal(proSrc.includes("attemptSessionId"), true);
   assert.equal(proSrc.includes("activeProSessionId"), true);
   assert.equal(proSrc.includes('syncReason = "tag_modified"'), true);
 
@@ -911,8 +917,8 @@ test("33. v3.1.0 (320) Session Ownership & Boundary Hardening: strict write/scan
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
   assert.equal(proSrc.includes("function clearCheckupResult()"), true);
-  assert.equal(proSrc.includes('serialState = "transitioning"'), true);
-  assert.equal(proSrc.includes('serialState = "paused_unverified"'), true);
+  assert.equal(proSrc.includes('phase: "transitioning"'), true);
+  assert.equal(proSrc.includes('phase: "paused_unverified"'), true);
   assert.equal(proSrc.includes("SERIAL_MAX_ITEMS"), true);
   assert.equal(proSrc.includes('syncReason = "read_error"'), true);
 });
@@ -988,9 +994,9 @@ test("36. v3.1.0 (323): restore lab clearTemplateForm/updateMusicPreview (fix do
   assert.equal(appSrc.includes("stop-focus"), false, "No leftover stop-focus references in app.mjs");
   assert.equal(appSrc.includes('rootEl.classList.add("is-focus-open")'), true);
   assert.equal(appSrc.includes('rootEl.classList.remove("is-focus-open")'), true);
-  assert.equal(appSrc.includes("const needsRootRestore = Boolean(hwState.activeRootCardId || hwState.activeRootUid);"), true);
-  assert.equal(appSrc.includes("const isRootActive = Boolean(prevRootId || hwState.activeRootUid);"), true);
-  assert.equal(appSrc.includes("else if (delId === hwState.activeRootCardId)"), true);
+  assert.equal(appSrc.includes("return Boolean(hwState.activeRootCardId || hwState.activeRootUid);"), true);
+  assert.equal(appSrc.includes("function reconcileEmulation("), true);
+  assert.equal(appSrc.includes("else if (delId === hwState.activeRootCardId || desiredEmulation.cardId === delId"), true);
 
   const lcss = fs.readFileSync(path.resolve("app/src/main/assets/web/layouts.css"), "utf8");
   assert.equal(lcss.includes("bottom: calc(var(--safe-bottom) + 84px);"), true, "Toast must anchor at bottom above floating dock");
@@ -1046,4 +1052,108 @@ test("38. v3.1.0 (325): restore soft breathing (rootQuickPulse) without spinners
 
   const ntagKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NtagHardwareEngine.kt"), "utf8");
   assert.equal(ntagKt.includes("随时可凭密码清除"), false, "Redundant NTAG password clear suffix must be removed");
+});
+
+
+test("39. v3.1.0 (326): zero-blocking UI during Root transitions + background desired-state convergence + stale toast suppression", () => {
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("let desiredEmulation ="), true, "Must track latest user-desired emulation state");
+  assert.equal(appSrc.includes("function setDesiredEmulation("), true);
+  assert.equal(appSrc.includes("function reconcileEmulation("), true);
+  assert.equal(appSrc.includes("function isTransitionAlignedWithDesired("), true);
+
+  // Verify ALL 5 primary user interaction entries no longer hard-block on `transition`
+  const extractFn = (name) => {
+    const s = appSrc.indexOf(`function ${name}(`);
+    const e = appSrc.indexOf("\nfunction ", s + 20);
+    return appSrc.slice(s, e === -1 ? s + 2500 : e);
+  };
+  assert.equal(extractFn("stopAllEmulationAndCloseFocus").includes("if (transition)"), false, "Closing fullscreen must NEVER block during transition");
+  assert.equal(extractFn("switchFocusCard").includes("if (transition"), false, "Swiping cards in fullscreen must NEVER block during transition");
+  assert.equal(extractFn("startEmulatingCard").includes("if (transition)"), false, "Opening fullscreen card must NEVER block during transition");
+  assert.equal(extractFn("toggleInlineEmulation").includes("if (transition)"), false, "Wallet quick toggle must NEVER block during transition");
+  assert.equal(extractFn("toggleFocusBeacon").includes("if (!card || transition)"), false, "Fullscreen beacon tap must NEVER block during transition");
+
+  const walletJs = fs.readFileSync(path.resolve("app/src/main/assets/web/wallet.mjs"), "utf8");
+  assert.equal(walletJs.includes("id === activeRootId && !isTransitioning"), true, "Transitioning card must drop settled active class immediately");
+});
+
+
+test("40. v3.1.0 (327): Native hardening (WebDAV bounded stream + bg sync + opId, VaultStore missing-file protection, RootUidEngine post-restore verification), background HCE desired-state sync & pure serial queue unit tests", () => {
+  // 1. Runtime unit tests for pure batch-serial queue functions
+  const list200 = buildSerialQueueSpec({
+    mode: "list",
+    linesText: Array.from({ length: 200 }, (_, i) => `ITEM-${i + 1}`).join("\n"),
+  });
+  assert.equal(list200.error, "");
+  assert.equal(list200.items.length, 200);
+
+  const list201 = buildSerialQueueSpec({
+    mode: "list",
+    linesText: "\n" + Array.from({ length: 201 }, (_, i) => `ITEM-${i + 1}`).join("\n\n") + "\n",
+  });
+  assert.equal(list201.items.length, 0);
+  assert.equal(list201.rawLineCount, 201);
+  assert.ok(list201.error.includes("201"));
+
+  const pat = buildSerialQueueSpec({ mode: "pattern", template: "TAG-{n}", start: 1, pad: 3, count: 3 });
+  assert.deepEqual(pat.items, ["TAG-001", "TAG-002", "TAG-003"]);
+
+  let s = transitionSerialQueue(createSerialQueueState(), { type: "START", items: pat.items, batchId: "b1" }).state;
+  assert.equal(summarizeSerialQueue(s).canSkip, false, "Cannot skip before item is armed");
+  s = transitionSerialQueue(s, { type: "ARMED", attemptSessionId: "serial_b1_1" }).state;
+  assert.equal(summarizeSerialQueue(s).canSkip, true);
+
+  const r1 = transitionSerialQueue(s, { type: "WRITE_RESULT", res: { ok: true, written: true, verified: true, uid: "AA:BB" } });
+  s = r1.state;
+  assert.equal(r1.outcome, "verified");
+  assert.equal(s.phase, "transitioning");
+  assert.equal(s.index, 1);
+  assert.equal(summarizeSerialQueue(s).canSkip, false, "Skip must be locked during transitioning window");
+  const blockedSkip = transitionSerialQueue(s, { type: "SKIP" });
+  assert.equal(blockedSkip.outcome, "ignored");
+  assert.equal(blockedSkip.state.index, 1);
+
+  s = transitionSerialQueue(s, { type: "ARMED", attemptSessionId: "serial_b1_2" }).state;
+  const r2 = transitionSerialQueue(s, { type: "WRITE_RESULT", res: { ok: false, written: true, verified: false, uid: "CC:DD" } });
+  s = r2.state;
+  assert.equal(r2.outcome, "unverified");
+  assert.equal(s.phase, "paused_unverified");
+  assert.equal(s.index, 1, "Unverified pause must preserve current index & queue");
+  assert.equal(summarizeSerialQueue(s).showConfirmNext, true);
+
+  s = transitionSerialQueue(s, { type: "CONFIRM_NEXT" }).state;
+  assert.equal(s.index, 2);
+  assert.equal(s.stats.verified, 2);
+  assert.equal(s.stats.unverified, 0);
+
+  // 2. Native hardening static checks
+  const webdavKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/WebDavSyncManager.kt"), "utf8");
+  assert.equal(webdavKt.includes("private fun readBoundedBytes("), true);
+  assert.equal(webdavKt.includes("MAX_BACKUP_BYTES"), true);
+  assert.equal(webdavKt.includes("it.readBytes()"), false, "Unbounded stream readBytes() must be replaced by bounded reader");
+
+  const archiveKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultArchive.kt"), "utf8");
+  assert.equal(archiveKt.includes("fun buildSnapshotWithImagesJson(): String"), true);
+
+  const bridgeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"), "utf8");
+  assert.equal(bridgeKt.includes("archive.buildSnapshotWithImagesJson()"), true);
+  assert.equal(bridgeKt.includes("webDavOpSeq"), true);
+
+  const storeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultStore.kt"), "utf8");
+  assert.equal(storeKt.includes("KEY_VAULT_INITIALIZED"), true);
+  assert.equal(storeKt.includes("卡库文件异常缺失"), true);
+
+  const rootKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/RootUidEngine.kt"), "utf8");
+  assert.equal(rootKt.includes("WORKDIR_CLEAN"), true);
+  assert.equal(rootKt.includes("MOUNT_CLEAN"), true);
+  assert.equal(rootKt.includes("NfcAdapter.getDefaultAdapter(context)"), true);
+
+  // 3. Background HCE stop syncs desiredEmulation + WebDAV opId guard
+  const syncSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/sync.mjs"), "utf8");
+  assert.equal(syncSrc.includes("onExternalHceStopped?.()"), true);
+  assert.equal(syncSrc.includes("latestWebDavOpId"), true);
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("onExternalHceStopped:"), true);
 });

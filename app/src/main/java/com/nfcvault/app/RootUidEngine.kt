@@ -1,6 +1,7 @@
 package com.nfcvault.app
 
 import android.content.Context
+import android.nfc.NfcAdapter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -264,17 +265,47 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             sleep 1
             svc nfc enable || exit 1
             trap - EXIT
+            if [ ! -d /dev/.nfcvault ]; then
+              echo "WORKDIR_CLEAN"
+            fi
+            if ! grep -Fq "/dev/.nfcvault" /proc/mounts 2>/dev/null && { [ -z "$target" ] || ! grep -Fq " $target " /proc/mounts 2>/dev/null; }; then
+              echo "MOUNT_CLEAN"
+            fi
             echo "RESTORE_OK"
         """.trimIndent()
 
         val res = runSu(script, 18)
-        val restored = res.stdout.contains("RESTORE_OK")
+        val scriptOk = res.stdout.contains("RESTORE_OK")
+        val workdirClean = res.stdout.contains("WORKDIR_CLEAN")
+        val mountClean = res.stdout.contains("MOUNT_CLEAN")
+
+        val adapter = NfcAdapter.getDefaultAdapter(context)
+        var nfcReady = adapter == null || adapter.isEnabled
+        if (scriptOk && workdirClean && mountClean && adapter != null && !nfcReady) {
+            for (attempt in 0 until 10) {
+                try { Thread.sleep(250) } catch (_: InterruptedException) { break }
+                if (adapter.isEnabled) {
+                    nfcReady = true
+                    break
+                }
+            }
+        }
+
+        val restored = scriptOk && workdirClean && mountClean && nfcReady
         if (restored) {
             store.clearActiveRootState()
         }
+        val verifyReasons = mutableListOf<String>()
+        if (!scriptOk) verifyReasons.add("脚本未正常结束(exit=${res.exitCode})")
+        if (!mountClean) verifyReasons.add("挂载点仍存在残留")
+        if (!workdirClean) verifyReasons.add("临时目录未清理")
+        if (!nfcReady) verifyReasons.add("系统 NFC 未恢复开启")
         val rawDetail = res.stderr.ifBlank { res.stdout }.trim()
-        val reasonSummary = rawDetail.lineSequence().lastOrNull { it.isNotBlank() }?.take(120)
-            ?: "exitCode=${res.exitCode}"
+        val reasonSummary = if (verifyReasons.isNotEmpty()) {
+            verifyReasons.joinToString("、")
+        } else {
+            rawDetail.lineSequence().lastOrNull { it.isNotBlank() }?.take(120) ?: "exitCode=${res.exitCode}"
+        }
 
         return JSONObject().apply {
             put("ok", restored)
@@ -283,7 +314,13 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             } else {
                 "还原默认 NFC 配置失败（$reasonSummary），当前覆盖状态已保留，请重试。"
             })
-            put("log", "目标卸载: ${target.ifEmpty { "无" }}\n退出码: ${res.exitCode}\n状态: ${res.stdout.ifEmpty { res.stderr }}")
+            put(
+                "log",
+                "目标卸载: ${target.ifEmpty { "无" }}\n" +
+                    "复核: script=$scriptOk, mountClean=$mountClean, workdirClean=$workdirClean, nfcReady=$nfcReady\n" +
+                    "退出码: ${res.exitCode}\n" +
+                    "状态: ${res.stdout.ifEmpty { res.stderr }}"
+            )
         }
     }
 

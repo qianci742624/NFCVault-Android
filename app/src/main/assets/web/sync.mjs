@@ -72,6 +72,7 @@ export function initSyncAndSecurity(ctx) {
     stopAllEmulationAndCloseFocus,
     getFocusCardId,
     clearInlineEmulation,
+    onExternalHceStopped,
     stopLabTools,
     isReadOnly = () => false,
   } = ctx;
@@ -132,6 +133,7 @@ export function initSyncAndSecurity(ctx) {
   let webdavSilentUpload = false;
   let webdavRestoring = false;
   let restoreDecisionSent = false;
+  let latestWebDavOpId = 0;
 
   const autoUploadScheduler = createAutoUploadScheduler({
     isEnabled: () => Boolean(wAuto?.checked),
@@ -267,6 +269,11 @@ export function initSyncAndSecurity(ctx) {
 
   registerVaultEvents({
     onWebDavResult(res) {
+      const resOpId = Number(res?.opId || 0);
+      if (resOpId > 0) {
+        if (resOpId < latestWebDavOpId) return;
+        latestWebDavOpId = resOpId;
+      }
       const ok = Boolean(res?.ok);
 
       // 预览态：复用 VaultArchive 风格确认合并弹窗，绝不直接覆盖本地卡库
@@ -360,10 +367,11 @@ export function initSyncAndSecurity(ctx) {
       if (!wasSilent || !ok) showToast(msg, !ok);
     },
 
-    // 后台通知栏点击「停止模拟」：同步更新卡包、模拟页面和快捷按钮
+    // 后台通知栏点击「停止模拟」：同步更新目标态、卡包、模拟页面和快捷按钮
     onBackgroundStopped() {
       hwState.activeHceId = "";
       hwState.lastApduStatus = "";
+      onExternalHceStopped?.();
       clearInlineEmulation?.();
       if (getFocusCardId()) {
         stopAllEmulationAndCloseFocus();

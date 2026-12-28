@@ -66,9 +66,9 @@ export function syncWalletEmulationBadges(cards, opts = {}) {
   for (const elCard of stack.querySelectorAll(".wallet-card")) {
     const id = elCard.dataset.cardId || "";
     const card = cardById.get(id);
-    const isHce = Boolean(id && id === activeHceId);
-    const isRoot = Boolean(id && id === activeRootId);
     const isTransitioning = Boolean(id && transitioningMap.has(id));
+    const isHce = Boolean(id && id === activeHceId && !isTransitioning);
+    const isRoot = Boolean(id && id === activeRootId && !isTransitioning);
     const tMode = isTransitioning ? transitioningMap.get(id) : "";
     // Show active green ripple only when settled (not mid-restore / mid-switch) and not in fullscreen
     const isInlineVisible = Boolean(

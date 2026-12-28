@@ -12,9 +12,23 @@ class VaultStore(context: Context) {
     private val prefs = context.getSharedPreferences("nfc_vault_prefs", Context.MODE_PRIVATE)
     private val cardsFile = File(context.filesDir, "cards_v1.json")
 
+    fun isVaultInitialized(): Boolean = prefs.getBoolean(KEY_VAULT_INITIALIZED, false)
+
+    private fun markVaultInitialized() {
+        if (!prefs.getBoolean(KEY_VAULT_INITIALIZED, false)) {
+            prefs.edit().putBoolean(KEY_VAULT_INITIALIZED, true).apply()
+        }
+    }
+
     @Synchronized
     fun snapshot(): String {
-        if (!cardsFile.exists()) return "[]"
+        if (!cardsFile.exists()) {
+            if (isVaultInitialized()) {
+                throw IllegalStateException("卡库文件异常缺失")
+            }
+            return "[]"
+        }
+        markVaultInitialized()
         val text = cardsFile.readText(Charsets.UTF_8)
         if (text.isBlank()) throw IllegalStateException("卡库文件为空")
         JSONArray(text)
@@ -23,7 +37,14 @@ class VaultStore(context: Context) {
 
     @Synchronized
     fun getCardsJson(): String {
-        if (!cardsFile.isFile) return "[]"
+        if (!cardsFile.isFile) {
+            return if (isVaultInitialized()) {
+                "__NFCVAULT_READ_ERROR__:卡库文件异常缺失（已启用只读保护）"
+            } else {
+                "[]"
+            }
+        }
+        markVaultInitialized()
         return try {
             cardsFile.readText(Charsets.UTF_8)
         } catch (e: Exception) {
@@ -38,6 +59,7 @@ class VaultStore(context: Context) {
             val temp = File(cardsFile.parentFile, "cards_v1.tmp")
             temp.outputStream().use { it.write(arr.toString().toByteArray()); it.fd.sync() }
             android.system.Os.rename(temp.path, cardsFile.path)
+            markVaultInitialized()
             WalletWidgetProvider.requestUpdate(appContext)
             true
         } catch (_: Exception) {
@@ -194,5 +216,6 @@ class VaultStore(context: Context) {
         private const val KEY_CUSTOM_HCE_AIDS = "custom_hce_aids_json"
         private const val KEY_M1_CUSTOM_KEYS = "m1_custom_keys_json"
         private const val KEY_M1_USE_DEFAULTS = "m1_use_default_keys"
+        private const val KEY_VAULT_INITIALIZED = "vault_initialized"
     }
 }

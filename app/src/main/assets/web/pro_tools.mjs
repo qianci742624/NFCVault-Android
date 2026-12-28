@@ -77,6 +77,354 @@ function fmtShortTime(ts) {
   return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+
+export const SERIAL_MAX_ITEMS = 200;
+
+/**
+ * 纯函数：根据模式（pattern / list）构建批量编号队列并校验上限。
+ */
+export function buildSerialQueueSpec({
+  mode = "pattern",
+  template = "",
+  start = 1,
+  pad = 3,
+  count = 10,
+  linesText = "",
+  maxItems = SERIAL_MAX_ITEMS,
+} = {}) {
+  if (mode === "list") {
+    const lines = String(linesText || "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (lines.length > maxItems) {
+      return {
+        items: [],
+        rawLineCount: lines.length,
+        error: `清单共 ${lines.length} 条，超过单批 ${maxItems} 条上限，请拆批后再写入`,
+      };
+    }
+    return { items: lines, rawLineCount: lines.length, error: "" };
+  }
+  const tpl = String(template || "").trim();
+  if (!tpl) return { items: [], rawLineCount: 0, error: "" };
+  const startNum = Math.max(0, parseInt(String(start ?? "1"), 10) || 0);
+  const padWidth = Math.min(8, Math.max(1, parseInt(String(pad ?? "3"), 10) || 1));
+  const rawCount = parseInt(String(count ?? "10"), 10) || 0;
+  if (rawCount < 1 || rawCount > maxItems) {
+    return { items: [], rawLineCount: rawCount, error: `单批数量需在 1–${maxItems} 张之间` };
+  }
+  const items = [];
+  for (let i = 0; i < rawCount; i++) {
+    const num = String(startNum + i).padStart(padWidth, "0");
+    items.push(tpl.includes("{n}") ? tpl.replaceAll("{n}", num) : `${tpl}${num}`);
+  }
+  return { items, rawLineCount: items.length, error: "" };
+}
+
+export function createSerialQueueState(overrides = {}) {
+  return {
+    active: false,
+    phase: "idle", // idle | waiting | transitioning | paused_unverified | paused_error | paused_encode
+    queue: [],
+    index: 0,
+    batchId: "",
+    attemptSessionId: "",
+    attemptIndex: -1,
+    attemptValue: "",
+    attemptConsumed: true,
+    stats: { verified: 0, skipped: 0, failed: 0, unverified: 0 },
+    ...overrides,
+  };
+}
+
+/**
+ * 纯函数：统一从状态推算按钮文案、可跳过标志与汇总提示。
+ */
+export function summarizeSerialQueue(state) {
+  const s = state || createSerialQueueState();
+  const total = Array.isArray(s.queue) ? s.queue.length : 0;
+  const stats = s.stats || { verified: 0, skipped: 0, failed: 0, unverified: 0 };
+  const canSkip = Boolean(
+    s.active &&
+    ((s.phase === "waiting" && s.attemptSessionId && !s.attemptConsumed) ||
+      s.phase === "paused_encode")
+  );
+  let startLabel = "开始连续写入";
+  if (s.active) startLabel = "停止连续写入";
+  else if (s.phase === "paused_unverified") startLabel = "等待核对当前条";
+  else if (s.phase === "paused_error" && total > 0 && s.index < total) startLabel = `继续写入 (#${s.index + 1})`;
+
+  const showRecovery = Boolean(
+    !s.active &&
+    (s.phase === "paused_unverified" || s.phase === "paused_error") &&
+    total > 0 &&
+    s.index < total
+  );
+  const showConfirmNext = s.phase === "paused_unverified";
+
+  let finishedText = "";
+  let finishedLevel = "";
+  if (total > 0 && s.index >= total) {
+    if (stats.verified === total) {
+      finishedText = `全部 ${total} 张序列化标签写入完成！`;
+      finishedLevel = "ok";
+    } else {
+      finishedText =
+        `批量队列结束：成功 ${stats.verified} · 跳过 ${stats.skipped}` +
+        (stats.failed ? ` · 失败 ${stats.failed}` : "") +
+        (stats.unverified ? ` · 待核对 ${stats.unverified}` : "");
+      finishedLevel = stats.verified > 0 ? "ok" : "error";
+    }
+  }
+
+  return {
+    total,
+    index: s.index,
+    stats: { ...stats },
+    canSkip,
+    startLabel,
+    showRecovery,
+    showConfirmNext,
+    finishedText,
+    finishedLevel,
+    stopSummaryText: `已停止批量写入（成功 ${stats.verified} · 跳过 ${stats.skipped} · 共 ${total} 条）`,
+  };
+}
+
+/**
+ * 纯函数：批量编号队列状态转换器（无副作用、无 DOM/定时器依赖）。
+ */
+export function transitionSerialQueue(prevState, event) {
+  const prev = prevState || createSerialQueueState();
+  const stats = { ...(prev.stats || { verified: 0, skipped: 0, failed: 0, unverified: 0 }) };
+  const type = event?.type || "";
+
+  if (type === "RESET") {
+    return { state: createSerialQueueState(), logEntry: null, outcome: "reset" };
+  }
+
+  if (type === "START") {
+    const items = Array.isArray(event.items) ? [...event.items] : [];
+    return {
+      state: createSerialQueueState({
+        active: items.length > 0,
+        phase: items.length > 0 ? "transitioning" : "idle",
+        queue: items,
+        index: 0,
+        batchId: String(event.batchId || ""),
+        attemptConsumed: true,
+      }),
+      logEntry: null,
+      outcome: "started",
+    };
+  }
+
+  if (type === "RESUME") {
+    return {
+      state: {
+        ...prev,
+        active: true,
+        phase: "transitioning",
+        batchId: String(event.batchId || prev.batchId),
+        attemptSessionId: "",
+        attemptConsumed: true,
+        stats,
+      },
+      logEntry: null,
+      outcome: "resumed",
+    };
+  }
+
+  if (type === "ARMED") {
+    return {
+      state: {
+        ...prev,
+        active: true,
+        phase: "waiting",
+        attemptSessionId: String(event.attemptSessionId || ""),
+        attemptIndex: prev.index,
+        attemptValue: prev.queue[prev.index] ?? "",
+        attemptConsumed: false,
+        stats,
+      },
+      logEntry: null,
+      outcome: "armed",
+    };
+  }
+
+  if (type === "ENCODE_FAIL") {
+    return {
+      state: {
+        ...prev,
+        phase: "paused_encode",
+        attemptSessionId: "",
+        attemptConsumed: true,
+        stats,
+      },
+      logEntry: null,
+      outcome: "encode_fail",
+    };
+  }
+
+  if (type === "ARM_FAIL") {
+    return {
+      state: {
+        ...prev,
+        active: false,
+        phase: "paused_error",
+        batchId: "",
+        attemptSessionId: "",
+        attemptConsumed: true,
+        stats,
+      },
+      logEntry: null,
+      outcome: "arm_fail",
+    };
+  }
+
+  if (type === "FINISH") {
+    return {
+      state: {
+        ...prev,
+        active: false,
+        phase: "idle",
+        batchId: "",
+        attemptSessionId: "",
+        attemptConsumed: true,
+        stats,
+      },
+      logEntry: null,
+      outcome: "finished",
+    };
+  }
+
+  if (type === "STOP") {
+    return {
+      state: {
+        ...prev,
+        active: false,
+        phase: prev.phase === "paused_unverified" ? "paused_unverified" : "idle",
+        batchId: "",
+        attemptSessionId: "",
+        attemptIndex: -1,
+        attemptValue: "",
+        attemptConsumed: true,
+        stats,
+      },
+      logEntry: null,
+      outcome: "stopped",
+    };
+  }
+
+  if (type === "SKIP") {
+    if (!summarizeSerialQueue(prev).canSkip) {
+      return { state: prev, logEntry: null, outcome: "ignored" };
+    }
+    stats.skipped += 1;
+    return {
+      state: {
+        ...prev,
+        index: prev.index + 1,
+        phase: "transitioning",
+        attemptSessionId: "",
+        attemptConsumed: true,
+        stats,
+      },
+      logEntry: null,
+      outcome: "skipped",
+    };
+  }
+
+  if (type === "CONFIRM_NEXT") {
+    if (prev.active || prev.phase !== "paused_unverified") {
+      return { state: prev, logEntry: null, outcome: "ignored" };
+    }
+    stats.verified += 1;
+    stats.unverified = Math.max(0, stats.unverified - 1);
+    return {
+      state: {
+        ...prev,
+        phase: "idle",
+        index: prev.index + 1,
+        stats,
+      },
+      logEntry: null,
+      outcome: "confirmed_next",
+    };
+  }
+
+  if (type === "RETRY") {
+    if (prev.active || (prev.phase !== "paused_unverified" && prev.phase !== "paused_error")) {
+      return { state: prev, logEntry: null, outcome: "ignored" };
+    }
+    return {
+      state: {
+        ...prev,
+        phase: "idle",
+        stats,
+      },
+      logEntry: null,
+      outcome: "retry",
+    };
+  }
+
+  if (type === "WRITE_RESULT") {
+    const res = event.res || {};
+    const doneIdx = prev.attemptIndex >= 0 ? prev.attemptIndex : prev.index;
+    const val = prev.attemptValue || prev.queue[doneIdx] || "";
+    if (res.ok && res.written !== false && res.verified !== false) {
+      stats.verified += 1;
+      return {
+        state: {
+          ...prev,
+          index: doneIdx + 1,
+          phase: "transitioning",
+          attemptSessionId: "",
+          attemptConsumed: true,
+          stats,
+        },
+        logEntry: { index: doneIdx, value: val, note: `UID ${res.uid || "—"} · 已验证`, badge: "成功", isWarn: false },
+        outcome: "verified",
+      };
+    }
+    if (res.written && res.verified === false) {
+      stats.unverified += 1;
+      return {
+        state: {
+          ...prev,
+          active: false,
+          phase: "paused_unverified",
+          index: doneIdx,
+          batchId: "",
+          attemptSessionId: "",
+          attemptConsumed: true,
+          stats,
+        },
+        logEntry: { index: doneIdx, value: val, note: `UID ${res.uid || "—"} · 已写入但回读未验证`, badge: "待核对", isWarn: true },
+        outcome: "unverified",
+      };
+    }
+    stats.failed += 1;
+    return {
+      state: {
+        ...prev,
+        active: false,
+        phase: "paused_error",
+        index: doneIdx,
+        batchId: "",
+        attemptSessionId: "",
+        attemptConsumed: true,
+        stats,
+      },
+      logEntry: null,
+      outcome: "failed",
+    };
+  }
+
+  return { state: prev, logEntry: null, outcome: "ignored" };
+}
+
 export function createProToolsController(ctx) {
   const {
     el,
@@ -1772,24 +2120,25 @@ export function createProToolsController(ctx) {
   // =========================================================================
   // v3.1.0 B. Batch Serialized NFC Writer
   // =========================================================================
-  const SERIAL_MAX_ITEMS = 200;
   let serialMode = "pattern"; // pattern | list
   let serialKind = "url";     // url | text
-  let serialQueue = [];
-  let serialIndex = 0;
-  let serialState = "idle";   // idle | waiting | transitioning | paused_unverified | paused_error | paused_encode
+  let serialMachine = createSerialQueueState();
+  let serialBatchSeq = 0;
+  let serialAttemptSeq = 0;
+  let serialNextTimer = 0;
+  const serialSeenOps = new Set();
 
-  function parseSerialListLines() {
-    return (el("serial-lines")?.value || "")
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+  function applySerialTransition(event) {
+    const next = transitionSerialQueue(serialMachine, event);
+    serialMachine = next.state;
+    serialActive = serialMachine.active;
+    return next;
   }
 
   function updateSerialListHint() {
     const hint = el("serial-list-hint");
     if (!hint) return;
-    const count = parseSerialListLines().length;
+    const count = buildSerialQueueSpec({ mode: "list", linesText: el("serial-lines")?.value || "" }).rawLineCount;
     hint.textContent = count > SERIAL_MAX_ITEMS
       ? `有效条目：${count} / ${SERIAL_MAX_ITEMS}（超出单批上限，请拆批后再写入）`
       : `有效条目：${count} / ${SERIAL_MAX_ITEMS}`;
@@ -1797,39 +2146,16 @@ export function createProToolsController(ctx) {
   }
 
   function buildSerialQueue() {
-    if (serialMode === "list") {
-      const lines = parseSerialListLines();
-      if (lines.length > SERIAL_MAX_ITEMS) {
-        return { items: [], error: `清单共 ${lines.length} 条，超过单批 ${SERIAL_MAX_ITEMS} 条上限，请拆批后再写入` };
-      }
-      return { items: lines, error: "" };
-    }
-    const tpl = (el("serial-template")?.value || "").trim();
-    if (!tpl) return { items: [], error: "" };
-    const start = Math.max(0, parseInt(el("serial-start")?.value || "1", 10) || 0);
-    const pad = Math.min(8, Math.max(1, parseInt(el("serial-pad")?.value || "3", 10) || 1));
-    const rawCount = parseInt(el("serial-count")?.value || "10", 10) || 0;
-    if (rawCount < 1 || rawCount > SERIAL_MAX_ITEMS) {
-      return { items: [], error: `单批数量需在 1–${SERIAL_MAX_ITEMS} 张之间` };
-    }
-    const items = [];
-    for (let i = 0; i < rawCount; i++) {
-      const num = String(start + i).padStart(pad, "0");
-      items.push(tpl.includes("{n}") ? tpl.replaceAll("{n}", num) : `${tpl}${num}`);
-    }
-    return { items, error: "" };
+    return buildSerialQueueSpec({
+      mode: serialMode,
+      template: el("serial-template")?.value || "",
+      start: el("serial-start")?.value || "1",
+      pad: el("serial-pad")?.value || "3",
+      count: el("serial-count")?.value || "10",
+      linesText: el("serial-lines")?.value || "",
+      maxItems: SERIAL_MAX_ITEMS,
+    });
   }
-
-  let serialBatchSeq = 0;
-  let serialBatchId = "";
-  let serialAttemptSeq = 0;
-  let serialAttemptSessionId = "";
-  let serialAttemptIndex = -1;
-  let serialAttemptValue = "";
-  let serialAttemptConsumed = false;
-  let serialNextTimer = 0;
-  let serialStats = { verified: 0, skipped: 0, failed: 0, unverified: 0 };
-  const serialSeenOps = new Set();
 
   function clearSerialTimer() {
     if (serialNextTimer) {
@@ -1839,148 +2165,99 @@ export function createProToolsController(ctx) {
   }
 
   function canSkipCurrentSerial() {
-    return Boolean(
-      serialActive &&
-      ((serialState === "waiting" && serialAttemptSessionId && !serialAttemptConsumed) ||
-        serialState === "paused_encode")
-    );
+    return summarizeSerialQueue(serialMachine).canSkip;
   }
 
   function syncSerialUi() {
+    const view = summarizeSerialQueue(serialMachine);
     const startBtn = el("serial-start-btn");
     const skipBtn = el("serial-skip-btn");
     const recBar = el("serial-recovery-bar");
     const confirmNextBtn = el("serial-confirm-next");
-    if (startBtn) {
-      if (serialActive) startBtn.textContent = "停止连续写入";
-      else if (serialState === "paused_unverified") startBtn.textContent = "等待核对当前条";
-      else if (serialState === "paused_error" && serialQueue.length > 0 && serialIndex < serialQueue.length) startBtn.textContent = `继续写入 (#${serialIndex + 1})`;
-      else startBtn.textContent = "开始连续写入";
-    }
+    if (startBtn) startBtn.textContent = view.startLabel;
     if (skipBtn) {
-      skipBtn.hidden = !serialActive;
-      skipBtn.disabled = !canSkipCurrentSerial();
+      skipBtn.hidden = !serialMachine.active;
+      skipBtn.disabled = !view.canSkip;
     }
     if (recBar) {
-      const showRec = !serialActive && (serialState === "paused_unverified" || serialState === "paused_error") && serialQueue.length > 0 && serialIndex < serialQueue.length;
-      recBar.hidden = !showRec;
-      if (confirmNextBtn) confirmNextBtn.hidden = serialState !== "paused_unverified";
+      recBar.hidden = !view.showRecovery;
+      if (confirmNextBtn) confirmNextBtn.hidden = !view.showConfirmNext;
     }
   }
 
   function resetSerialQueueState() {
     clearSerialTimer();
-    serialActive = false;
-    serialState = "idle";
-    serialBatchId = "";
-    serialAttemptSessionId = "";
-    serialAttemptIndex = -1;
-    serialAttemptValue = "";
-    serialAttemptConsumed = true;
-    serialQueue = [];
-    serialIndex = 0;
-    serialStats = { verified: 0, skipped: 0, failed: 0, unverified: 0 };
+    applySerialTransition({ type: "RESET" });
     syncSerialUi();
   }
 
   function stopBatchSerial(silent = false) {
     clearSerialTimer();
-    const wasActive = serialActive;
-    serialActive = false;
-    if (serialState !== "paused_unverified") {
-      serialState = "idle";
-    }
-    serialBatchId = "";
-    serialAttemptSessionId = "";
-    serialAttemptIndex = -1;
-    serialAttemptValue = "";
-    serialAttemptConsumed = true;
+    const wasActive = serialMachine.active;
+    applySerialTransition({ type: "STOP" });
     if (wasActive) {
       try { bridge?.stopWriteMode?.(); } catch {}
     }
     syncSerialUi();
     if (!silent && wasActive) {
-      setStatus(
-        "serial-status",
-        `已停止批量写入（成功 ${serialStats.verified} · 跳过 ${serialStats.skipped} · 共 ${serialQueue.length} 条）`
-      );
+      setStatus("serial-status", summarizeSerialQueue(serialMachine).stopSummaryText);
     }
   }
 
-  function armCurrentSerialItem(expectedBatchId = serialBatchId) {
+  function armCurrentSerialItem(expectedBatchId = serialMachine.batchId) {
     clearSerialTimer();
-    if (!serialActive || !expectedBatchId || expectedBatchId !== serialBatchId) return;
-    if (serialIndex >= serialQueue.length) {
-      serialActive = false;
-      serialState = "idle";
-      serialBatchId = "";
-      serialAttemptSessionId = "";
-      serialAttemptConsumed = true;
+    if (!serialMachine.active || !expectedBatchId || expectedBatchId !== serialMachine.batchId) return;
+    if (serialMachine.index >= serialMachine.queue.length) {
+      applySerialTransition({ type: "FINISH" });
       try { bridge?.stopWriteMode?.(); } catch {}
       syncSerialUi();
-      const total = serialQueue.length;
-      if (serialStats.verified === total && total > 0) {
-        setStatus("serial-status", `全部 ${total} 张序列化标签写入完成！`, "ok");
-        showToast(`批量编号写入完成（共 ${total} 张）`, false);
-      } else {
-        const summary = `批量队列结束：成功 ${serialStats.verified} · 跳过 ${serialStats.skipped}` +
-          (serialStats.failed ? ` · 失败 ${serialStats.failed}` : "") +
-          (serialStats.unverified ? ` · 待核对 ${serialStats.unverified}` : "");
-        setStatus("serial-status", summary, serialStats.verified > 0 ? "ok" : "error");
-        showToast(summary, serialStats.verified === 0);
+      const view = summarizeSerialQueue(serialMachine);
+      if (view.finishedText) {
+        setStatus("serial-status", view.finishedText, view.finishedLevel);
+        showToast(view.finishedText, view.finishedLevel === "error");
       }
       return;
     }
-    const idx = serialIndex;
-    const val = serialQueue[idx];
+    const idx = serialMachine.index;
+    const val = serialMachine.queue[idx];
     const b64 = bridge?.encodeNdef?.(serialKind, val, "") || "";
     if (!b64) {
-      serialState = "paused_encode";
-      serialAttemptSessionId = "";
-      serialAttemptConsumed = true;
+      applySerialTransition({ type: "ENCODE_FAIL" });
       setStatus("serial-status", `第 ${idx + 1} 条编码失败（${val}），请修正或点击跳过`, "error");
       syncSerialUi();
       return;
     }
-    const attemptSid = `serial_${serialBatchId}_${++serialAttemptSeq}`;
-    serialAttemptSessionId = attemptSid;
-    serialAttemptIndex = idx;
-    serialAttemptValue = val;
-    serialAttemptConsumed = false;
-    serialState = "waiting";
+    const attemptSid = `serial_${serialMachine.batchId}_${++serialAttemptSeq}`;
+    applySerialTransition({ type: "ARMED", attemptSessionId: attemptSid });
     const started = typeof bridge?.startWriteModeWithGuard === "function"
       ? bridge.startWriteModeWithGuard(b64, "write", attemptSid, "")
       : bridge?.startWriteMode?.(b64, "write");
     if (!started) {
-      serialActive = false;
-      serialState = "paused_error";
-      serialBatchId = "";
-      serialAttemptSessionId = "";
-      serialAttemptConsumed = true;
+      applySerialTransition({ type: "ARM_FAIL" });
       syncSerialUi();
       setStatus("serial-status", "无法开启写入模式，请检查系统 NFC 是否开启", "error");
       return;
     }
-    setStatus("serial-status", `待写入 [${idx + 1}/${serialQueue.length}]：${val}（靠近下一张标签）`);
+    setStatus("serial-status", `待写入 [${idx + 1}/${serialMachine.queue.length}]：${val}（靠近下一张标签）`);
     syncSerialUi();
   }
 
   function handleBatchSerialTagWritten(res) {
     const resSid = String(res?.sessionId || "");
     const isSerialSid = resSid.startsWith("serial_");
-    if (!serialActive || serialState !== "waiting") {
+    if (!serialMachine.active || serialMachine.phase !== "waiting") {
       return isSerialSid;
     }
     // Strictly require non-empty matching sessionId AND label === "write" (never accept sessionless or batch callbacks!)
-    if (!resSid || resSid !== serialAttemptSessionId || (res?.label && res.label !== "write")) {
+    if (!resSid || resSid !== serialMachine.attemptSessionId || (res?.label && res.label !== "write")) {
       return isSerialSid;
     }
-    if (!serialAttemptSessionId || serialAttemptConsumed) {
+    if (!serialMachine.attemptSessionId || serialMachine.attemptConsumed) {
       return true;
     }
     const opId = res?.opId;
     if (opId !== undefined && opId !== null && String(opId) !== "") {
-      const opKey = `${serialAttemptSessionId}:${opId}`;
+      const opKey = `${serialMachine.attemptSessionId}:${opId}`;
       if (serialSeenOps.has(opKey)) return true;
       serialSeenOps.add(opKey);
       if (serialSeenOps.size > 300) {
@@ -1989,73 +2266,52 @@ export function createProToolsController(ctx) {
       }
     }
 
-    const doneIdx = serialAttemptIndex;
-    const val = serialAttemptValue;
-    const batchSnap = serialBatchId;
-    serialAttemptConsumed = true;
-    serialAttemptSessionId = "";
+    const batchSnap = serialMachine.batchId;
     clearSerialTimer();
+    const { outcome, logEntry } = applySerialTransition({ type: "WRITE_RESULT", res });
 
-    const logEl = el("serial-log");
-    const appendLog = (note, badgeText, isWarn = false) => {
-      if (!logEl) return;
-      const row = document.createElement("div");
-      row.className = "asset-row";
-      row.innerHTML = `<div class="asset-meta"><strong>#${doneIdx + 1} · ${String(val).replace(/</g, "&lt;")}</strong><span class="micro-note">${note}</span></div><span class="lab-badge${isWarn ? " is-warn" : ""}">${badgeText}</span>`;
-      logEl.prepend(row);
-    };
+    if (logEntry) {
+      const logEl = el("serial-log");
+      if (logEl) {
+        const row = document.createElement("div");
+        row.className = "asset-row";
+        row.innerHTML = `<div class="asset-meta"><strong>#${logEntry.index + 1} · ${String(logEntry.value).replace(/</g, "&lt;")}</strong><span class="micro-note">${logEntry.note}</span></div><span class="lab-badge${logEntry.isWarn ? " is-warn" : ""}">${logEntry.badge}</span>`;
+        logEl.prepend(row);
+      }
+    }
 
-    if (res?.ok && res?.written !== false && res?.verified !== false) {
-      serialStats.verified += 1;
-      appendLog(`UID ${res.uid || "—"} · 已验证`, "成功", false);
-      serialIndex = doneIdx + 1;
-      // Lock skip button during transition window until next item is visibly armed!
-      serialState = "transitioning";
+    if (outcome === "verified") {
       syncSerialUi();
       serialNextTimer = setTimeout(() => armCurrentSerialItem(batchSnap), 260);
-    } else if (res?.written && res?.verified === false) {
-      // Written but readback failed: PAUSE and preserve queue, index & logs!
-      serialStats.unverified += 1;
-      serialActive = false;
-      serialState = "paused_unverified";
-      serialIndex = doneIdx;
-      serialBatchId = "";
+    } else if (outcome === "unverified") {
       try { bridge?.stopWriteMode?.(); } catch {}
       syncSerialUi();
-      appendLog(`UID ${res.uid || "—"} · 已写入但回读未验证`, "待核对", true);
-      setStatus("serial-status", `第 ${doneIdx + 1} 张已写入但回读未通过，已暂停！请核对后选择「确认并继续」或「重试本条」`, "error");
+      setStatus("serial-status", `第 ${serialMachine.index + 1} 张已写入但回读未通过，已暂停！请核对后选择「确认并继续」或「重试本条」`, "error");
     } else {
-      serialStats.failed += 1;
-      serialActive = false;
-      serialState = "paused_error";
-      serialIndex = doneIdx;
-      serialBatchId = "";
       try { bridge?.stopWriteMode?.(); } catch {}
       syncSerialUi();
-      setStatus("serial-status", `第 ${doneIdx + 1} 张写入失败（${res?.message || "未写入"}），已暂停，可点击继续重试本条`, "error");
+      setStatus("serial-status", `第 ${serialMachine.index + 1} 张写入失败（${res?.message || "未写入"}），已暂停，可点击继续重试本条`, "error");
     }
     return true;
   }
 
   function resumeSerialFromCurrentIndex() {
     if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
-    if (!serialQueue.length || serialIndex >= serialQueue.length) return;
+    if (!serialMachine.queue.length || serialMachine.index >= serialMachine.queue.length) return;
     stopWriteAndScanBeforeTools?.();
     stopLabTools?.(true);
     stopProTools(true);
     clearSerialTimer();
-    serialBatchId = `b${++serialBatchSeq}_${Date.now().toString(36)}`;
-    serialAttemptSessionId = "";
-    serialAttemptConsumed = true;
-    serialActive = true;
-    armCurrentSerialItem(serialBatchId);
+    const nextBatchId = `b${++serialBatchSeq}_${Date.now().toString(36)}`;
+    applySerialTransition({ type: "RESUME", batchId: nextBatchId });
+    armCurrentSerialItem(nextBatchId);
   }
 
   el("serial-lines")?.addEventListener("input", updateSerialListHint);
 
   el("serial-mode-seg")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-serial-mode]");
-    if (!btn || serialActive) return;
+    if (!btn || serialMachine.active) return;
     serialMode = btn.dataset.serialMode;
     for (const b of el("serial-mode-seg").querySelectorAll("button[data-serial-mode]")) {
       const on = b.dataset.serialMode === serialMode;
@@ -2070,7 +2326,7 @@ export function createProToolsController(ctx) {
 
   el("serial-kind-seg")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-serial-kind]");
-    if (!btn || serialActive) return;
+    if (!btn || serialMachine.active) return;
     serialKind = btn.dataset.serialKind;
     for (const b of el("serial-kind-seg").querySelectorAll("button[data-serial-kind]")) {
       const on = b.dataset.serialKind === serialKind;
@@ -2081,16 +2337,15 @@ export function createProToolsController(ctx) {
   });
 
   el("serial-start-btn")?.addEventListener("click", () => {
-    if (serialActive) return stopBatchSerial(false);
+    if (serialMachine.active) return stopBatchSerial(false);
     // Preserve unverified pause: NEVER silently wipe logs or restart from 001!
-    if (serialState === "paused_unverified") {
-      const msg = `第 ${serialIndex + 1} 张回读未验证，请先核对后选择「确认并继续」「重试本条」或「从头开始」`;
+    if (serialMachine.phase === "paused_unverified") {
+      const msg = `第 ${serialMachine.index + 1} 张回读未验证，请先核对后选择「确认并继续」「重试本条」或「从头开始」`;
       setStatus("serial-status", msg, "error");
       showToast(msg, true);
       return;
     }
-    // Resume from paused_error at current index without wiping progress
-    if (serialState === "paused_error" && serialQueue.length > 0 && serialIndex < serialQueue.length) {
+    if (serialMachine.phase === "paused_error" && serialMachine.queue.length > 0 && serialMachine.index < serialMachine.queue.length) {
       resumeSerialFromCurrentIndex();
       return;
     }
@@ -2105,34 +2360,24 @@ export function createProToolsController(ctx) {
     stopLabTools?.(true);
     stopProTools(true);
     clearSerialTimer();
-    serialQueue = built.items;
-    serialIndex = 0;
-    serialStats = { verified: 0, skipped: 0, failed: 0, unverified: 0 };
-    serialBatchId = `b${++serialBatchSeq}_${Date.now().toString(36)}`;
-    serialAttemptSessionId = "";
-    serialAttemptConsumed = true;
-    serialActive = true;
+    const nextBatchId = `b${++serialBatchSeq}_${Date.now().toString(36)}`;
+    applySerialTransition({ type: "START", items: built.items, batchId: nextBatchId });
     if (el("serial-log")) el("serial-log").replaceChildren();
-    armCurrentSerialItem(serialBatchId);
+    armCurrentSerialItem(nextBatchId);
   });
 
   el("serial-confirm-next")?.addEventListener("click", () => {
-    if (serialActive || serialState !== "paused_unverified") return;
-    serialStats.verified += 1;
-    serialStats.unverified = Math.max(0, serialStats.unverified - 1);
-    serialIndex += 1;
-    serialState = "idle";
-    resumeSerialFromCurrentIndex();
+    const { outcome } = applySerialTransition({ type: "CONFIRM_NEXT" });
+    if (outcome === "confirmed_next") resumeSerialFromCurrentIndex();
   });
 
   el("serial-retry-item")?.addEventListener("click", () => {
-    if (serialActive || (serialState !== "paused_unverified" && serialState !== "paused_error")) return;
-    serialState = "idle";
-    resumeSerialFromCurrentIndex();
+    const { outcome } = applySerialTransition({ type: "RETRY" });
+    if (outcome === "retry") resumeSerialFromCurrentIndex();
   });
 
   el("serial-restart-btn")?.addEventListener("click", () => {
-    if (serialActive) return;
+    if (serialMachine.active) return;
     confirmTask(
       "从头开始批量写入？",
       "将清空当前批次日志并重置进度至第 1 条。",
@@ -2150,13 +2395,9 @@ export function createProToolsController(ctx) {
     if (!canSkipCurrentSerial()) return;
     clearSerialTimer();
     try { bridge?.stopWriteMode?.(); } catch {}
-    serialAttemptSessionId = "";
-    serialAttemptConsumed = true;
-    serialStats.skipped += 1;
-    serialIndex += 1;
-    serialState = "transitioning";
+    applySerialTransition({ type: "SKIP" });
     syncSerialUi();
-    armCurrentSerialItem(serialBatchId);
+    armCurrentSerialItem(serialMachine.batchId);
   });
 
   // =========================================================================
