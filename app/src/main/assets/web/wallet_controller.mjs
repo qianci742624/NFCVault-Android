@@ -1,0 +1,719 @@
+/**
+ * wallet_controller.mjs — Wallet Stack Renderer, Drag-to-Reorder, Pull-Down Fan-Out & Search/Filter.
+ * Unidirectional DAG Level 2.
+ */
+import { computeNearestSlotIndex } from "./layouts.mjs";
+import { syncWalletEmulationBadges } from "./wallet.mjs";
+import { bridge, hwState } from "./nfc.mjs";
+import { logError } from "./storage.mjs";
+import {
+  applyCardBgStyle,
+  applyCardThemeVisual,
+  base64ByteLength,
+  bgUrlFor,
+  createWaveSvg,
+  getGlyphBitmapUrl,
+  normalizeCardPattern,
+  resolveCardGlyph,
+} from "./app_state.mjs";
+
+export function createWalletController(ctx) {
+  const {
+    el,
+    rootEl,
+    appState,
+    task,
+    panel,
+    walletLayouts,
+    commitCards,
+    emitHaptic,
+    isGlobalInfoHidden,
+    renderWriteSources,
+    renderFocusStage,
+    toggleInlineEmulation,
+    startEmulatingCard,
+    stopAllEmulationAndCloseFocus,
+    openCardMenu,
+    closeCardMenu,
+  } = ctx;
+
+  function syncWalletBadges() {
+    const transitioningCards = [];
+    const seen = new Set();
+    const addTrans = (id, mode) => {
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        transitioningCards.push({ id, mode });
+      }
+    };
+    if (appState.transition) {
+      const primaryId = appState.transition.animCardId || appState.transition.targetCardId || "";
+      if (primaryId) {
+        const primaryMode = appState.transition.isRestore
+          ? "restoring"
+          : (appState.desiredEmulation.mode === "root" && appState.desiredEmulation.cardId === primaryId ? "starting" : "restoring");
+        addTrans(primaryId, primaryMode);
+      }
+      if (appState.desiredEmulation.mode !== "off" && appState.desiredEmulation.cardId) {
+        addTrans(appState.desiredEmulation.cardId, "starting");
+      }
+    }
+    syncWalletEmulationBadges(appState.cards, {
+      inlineCardId: appState.inlineCardId,
+      focusCardId: appState.focusCardId,
+      transitioningCards,
+    });
+  }
+
+  function getDisplayCards() {
+    const mode = appState.userSettings.sortMode || "manual";
+    const q = appState.walletSearchQuery.trim().toLowerCase();
+    const f = appState.walletFilterMode || "all";
+    const arr = appState.cards.filter((c) => {
+      if (f === "pinned" && !c.pinned) return false;
+      if (f === "ndef" && !c.ndefBase64) return false;
+      if (f === "uid" && !c.uid) return false;
+      if (f.startsWith("group:")) {
+        const targetGrp = f.slice(6);
+        if (String(c.group || "").trim() !== targetGrp) return false;
+      }
+      if (q) {
+        const hay = `${c.name || ""} ${c.group || ""} ${c.summary || ""} ${c.payloadText || ""} ${c.uid || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    arr.sort((a, b) => {
+      const pa = a.pinned ? 1 : 0;
+      const pb = b.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      if (mode === "frequent") {
+        const diff = (Number(b.useCount) || 0) - (Number(a.useCount) || 0);
+        if (diff !== 0) return diff;
+        return (Number(b.lastUsedAt) || 0) - (Number(a.lastUsedAt) || 0);
+      }
+      if (mode === "recent") {
+        return (Number(b.lastUsedAt) || 0) - (Number(a.lastUsedAt) || 0);
+      }
+      return 0;
+    });
+    return arr;
+  }
+
+  function getScrollContainer() {
+    const pane = document.querySelector(".pane-primary");
+    if (pane && pane.scrollHeight > pane.clientHeight + 4) return pane;
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function bindStackCardGestures(cardEl, cardIndex, card, visibleCards = appState.cards) {
+    let holdTimer = null;
+    let armed = false;
+    let dragging = false;
+    let cancelledByScroll = false;
+    let startX = 0;
+    let startY = 0;
+    let startScrollTop = 0;
+    let activePointerId = null;
+
+    let stackEl = null;
+    let siblingEls = [];
+    let slots = [];
+    let targetIndex = cardIndex;
+
+    const clearTimer = () => {
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+    };
+
+    const beginDrag = (e) => {
+      if (appState.cards.length < 2) return;
+      walletLayouts.finish();
+      dragging = true;
+      stackEl = el("wallet-stack");
+      siblingEls = [...stackEl.querySelectorAll(".wallet-card")];
+      slots = siblingEls.map((elItem) => ({ x: elItem.offsetLeft, y: elItem.offsetTop }));
+      targetIndex = cardIndex;
+      startScrollTop = getScrollContainer().scrollTop;
+
+      cardEl.classList.remove("is-pressing", "is-armed");
+      cardEl.classList.add("is-dragging");
+      stackEl.classList.add("is-dragging-active");
+      try { cardEl.setPointerCapture(e.pointerId); } catch (err) { logError("app", err); }
+    };
+
+    const updateDrag = (e) => {
+      const scroller = getScrollContainer();
+      const vh = window.innerHeight;
+      if (e.clientY < 96) scroller.scrollTop = Math.max(0, scroller.scrollTop - 8);
+      else if (e.clientY > vh - 96) scroller.scrollTop = scroller.scrollTop + 8;
+
+      const scrollDelta = scroller.scrollTop - startScrollTop;
+      const dy = (e.clientY - startY) + scrollDelta;
+      const dx = rootEl.dataset.layout === "grid" ? (e.clientX - startX) : 0;
+      cardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+
+      const nextIdx = computeNearestSlotIndex(slots, cardIndex, dx, dy);
+      if (nextIdx === targetIndex) return;
+      targetIndex = nextIdx;
+      siblingEls.forEach((sib, idx) => {
+        if (idx === cardIndex) return;
+        const to = idx > cardIndex && idx <= nextIdx ? idx - 1
+          : idx < cardIndex && idx >= nextIdx ? idx + 1
+          : idx;
+        sib.style.transform = to === idx
+          ? ""
+          : `translate3d(${slots[to].x - slots[idx].x}px, ${slots[to].y - slots[idx].y}px, 0)`;
+      });
+    };
+
+    const finishDrag = (commit) => {
+      if (stackEl) stackEl.classList.remove("is-dragging-active");
+      cardEl.classList.remove("is-dragging");
+      for (const sib of siblingEls) sib.style.transform = "";
+      if (commit && targetIndex !== cardIndex) {
+        const visibleIds = visibleCards.map((c) => c.id);
+        commitCards((draft) => {
+          const slotPositions = [];
+          for (let i = 0; i < draft.length; i++) {
+            if (visibleIds.includes(draft[i].id)) slotPositions.push(i);
+          }
+          const reorderedVisible = visibleIds
+            .map((id) => draft.find((x) => x.id === id))
+            .filter(Boolean);
+          if (reorderedVisible.length !== slotPositions.length || cardIndex >= reorderedVisible.length || targetIndex >= reorderedVisible.length) {
+            return draft;
+          }
+          const [moved] = reorderedVisible.splice(cardIndex, 1);
+          reorderedVisible.splice(targetIndex, 0, moved);
+          for (let k = 0; k < slotPositions.length; k++) {
+            draft[slotPositions[k]] = reorderedVisible[k];
+          }
+          return draft;
+        }, { errorMsg: "排序保存失败，已恢复原顺序" });
+      }
+      dragging = false;
+      armed = false;
+      renderWallet();
+      renderWriteSources();
+    };
+
+    // Prevent Android WebView from hijacking vertical drag into page scroll once armed
+    cardEl.addEventListener("touchmove", (e) => {
+      if (armed || dragging) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    cardEl.addEventListener("pointerdown", (e) => {
+      if (e.button && e.button !== 0) return;
+      if (e.target.closest(".quick-emulate-btn")) return;
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      armed = false;
+      dragging = false;
+      cancelledByScroll = false;
+
+      cardEl.classList.add("is-pressing");
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        armed = true;
+        cardEl.classList.remove("is-pressing");
+        cardEl.classList.add("is-armed");
+        try { cardEl.setPointerCapture(activePointerId); } catch (err) { logError("app", err); }
+        emitHaptic(true);
+        openCardMenu(card.id, startX, startY);
+      }, 340);
+    });
+
+    cardEl.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== activePointerId) return;
+      const dx = Math.abs(e.clientX - startX);
+      const dy = Math.abs(e.clientY - startY);
+
+      if (dragging) { e.preventDefault(); updateDrag(e); return; }
+      if (armed) {
+        const isGrid = walletLayouts.getMode() === "grid";
+        const movedEnough = isGrid ? Math.hypot(dx, dy) > 10 : dy > 10;
+        const canReorder = (appState.userSettings.sortMode || "manual") === "manual" && visibleCards.length >= 2;
+        if (movedEnough && canReorder) {
+          closeCardMenu();
+          e.preventDefault();
+          beginDrag(e);
+          updateDrag(e);
+        }
+        return;
+      }
+      if (dx > 10 || dy > 10) {
+        cancelledByScroll = true;
+        clearTimer();
+        cardEl.classList.remove("is-pressing");
+      }
+    });
+
+    cardEl.addEventListener("pointerup", (e) => {
+      if (e.pointerId !== activePointerId) return;
+      activePointerId = null;
+      clearTimer();
+      cardEl.classList.remove("is-pressing", "is-armed");
+
+      if (dragging) { finishDrag(true); return; }
+      if (armed) { armed = false; return; }
+
+      if (!cancelledByScroll) {
+        if (appState.focusCardId === card.id) {
+          stopAllEmulationAndCloseFocus();
+        } else {
+          startEmulatingCard(card);
+        }
+      }
+    });
+
+    cardEl.addEventListener("pointercancel", (e) => {
+      if (e.pointerId !== activePointerId) return;
+      activePointerId = null;
+      clearTimer();
+      cardEl.classList.remove("is-pressing", "is-armed");
+      if (dragging) finishDrag(false);
+      else if (armed) closeCardMenu();
+      armed = false;
+    });
+  }
+
+  function bindSimpleGestures(element, onTap, onLongPress) {
+    let timer = null;
+    let longPressed = false;
+    let moved = false;
+    let startX = 0;
+    let startY = 0;
+
+    const clear = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      element.classList.remove("is-pressing");
+    };
+
+    element.addEventListener("pointerdown", (e) => {
+      if (e.button && e.button !== 0) return;
+      longPressed = false;
+      moved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      element.classList.add("is-pressing");
+      timer = setTimeout(() => {
+        longPressed = true;
+        timer = null;
+        element.classList.remove("is-pressing");
+        emitHaptic(true);
+        onLongPress?.();
+      }, 430);
+    });
+
+    element.addEventListener("pointermove", (e) => {
+      if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) {
+        moved = true;
+        clear();
+      }
+    });
+
+    element.addEventListener("pointerup", () => {
+      const wasLong = longPressed;
+      const wasMoved = moved;
+      clear();
+      if (!wasLong && !wasMoved) onTap?.();
+    });
+
+    element.addEventListener("pointercancel", clear);
+  }
+
+  function renderWallet() {
+    el("card-count").textContent = `${appState.cards.length} 张`;
+    el("empty-state").hidden = appState.cards.length > 0 || appState.cardsReadOnly;
+    if (appState.cardsReadOnly) {
+      el("wallet-tip").hidden = false;
+      el("wallet-tip").textContent = "卡库数据读取异常，已进入只读保护并停止写入与自动备份（原始数据已保留，未被覆盖）";
+    } else {
+      el("wallet-tip").hidden = true;
+      el("wallet-tip").textContent = "";
+    }
+    syncWalletSearchUi();
+
+    const stack = el("wallet-stack");
+    stack.replaceChildren();
+
+    renderWalletFilterChips();
+    syncWalletSearchUi();
+    const displayCards = getDisplayCards();
+    displayCards.forEach((card, idx) => {
+      const isHce = card.id === hwState.activeHceId;
+      const isRoot = card.id === hwState.activeRootCardId;
+      const hidden = isGlobalInfoHidden();
+      const hasCustomBg = Boolean(card.bgImage);
+
+      const item = document.createElement("div");
+      item.className = "wallet-card" + (hasCustomBg ? " has-custom-bg" : "");
+      item.setAttribute("role", "button");
+      item.setAttribute("tabindex", "0");
+      item.dataset.cardId = card.id;
+      const rawTheme = card.theme || "copper";
+      applyCardThemeVisual(item, rawTheme);
+      const cardPat = normalizeCardPattern(card.pattern);
+      item.dataset.cardPattern = cardPat;
+      if (cardPat === "glyph" && !hasCustomBg) {
+        const glyphImg = document.createElement("img");
+        glyphImg.className = "card-pattern-glyph";
+        glyphImg.alt = "";
+        glyphImg.draggable = false;
+        glyphImg.setAttribute("aria-hidden", "true");
+        glyphImg.src = getGlyphBitmapUrl(resolveCardGlyph(card), rawTheme, item.classList.contains("same-tone"));
+        item.append(glyphImg);
+      }
+      const above = stack.lastElementChild;
+      if (above?.dataset.cardTheme === item.dataset.cardTheme && !above.classList.contains("same-tone")) {
+        item.classList.add("same-tone");
+      }
+      item.style.zIndex = String(idx + 1);
+
+      if (hasCustomBg) {
+        const img = document.createElement("img");
+        img.className = "card-bg-img";
+        img.src = bgUrlFor(card.bgImage);
+        img.alt = "";
+        img.draggable = false;
+        const scrim = document.createElement("div");
+        scrim.className = "card-bg-scrim";
+        scrim.setAttribute("aria-hidden", "true");
+        item.append(img, scrim);
+        applyCardBgStyle(item, img, scrim, card.bgStyle, true);
+      }
+
+      const top = document.createElement("div");
+      top.className = "wallet-card-top";
+
+      const nameEl = document.createElement("div");
+      nameEl.className = "wallet-card-name";
+      if (card.pinned) {
+        const pin = document.createElement("span");
+        pin.className = "card-pin-mark";
+        pin.textContent = "★";
+        pin.setAttribute("aria-hidden", "true");
+        nameEl.append(pin, document.createTextNode(card.name));
+      } else {
+        nameEl.textContent = card.name;
+      }
+
+      const right = document.createElement("div");
+      right.className = "wallet-card-right";
+
+
+      if (card.ndefBase64 || card.uid) {
+        const quickBtn = document.createElement("button");
+        quickBtn.type = "button";
+        quickBtn.className = "quick-emulate-btn" + (isHce || isRoot ? " is-active" : "");
+        quickBtn.setAttribute("aria-label", isHce || isRoot ? "停止快捷模拟" : "快捷模拟");
+        quickBtn.setAttribute("aria-pressed", String(isHce || isRoot));
+        quickBtn.append(createWaveSvg());
+        quickBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+        quickBtn.addEventListener("pointerup", (e) => e.stopPropagation());
+        quickBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toggleInlineEmulation(card);
+        });
+        right.append(quickBtn);
+      } else {
+        const badge = document.createElement("span");
+        badge.className = "card-wave-badge" + (isHce || isRoot ? " is-active" : "");
+        badge.setAttribute("aria-hidden", "true");
+        badge.append(createWaveSvg());
+        right.append(badge);
+      }
+
+      const compactLine = card.kind === "uid"
+        ? (card.uid ? `UID ${card.uid}` : "")
+        : (card.summary || card.payloadText || (card.uid ? `UID ${card.uid}` : ""));
+      const typeEl = document.createElement("span");
+      typeEl.className = "layout-kind";
+      typeEl.hidden = !compactLine;
+      typeEl.textContent = compactLine;
+      top.append(nameEl, typeEl, right);
+      item.append(top);
+
+      if (true) {
+        const fullContent = card.payloadText || card.summary || "";
+        const isPureUidDup = card.kind === "uid" && card.uid;
+        const sumText = isPureUidDup ? "" : fullContent;
+        const uidText = card.uid ? `UID ${card.uid}` : "";
+        const sizeBytes = base64ByteLength(card.ndefBase64);
+        const extraText = sizeBytes > 0 ? `${sizeBytes} B` : (card.sak ? `SAK ${card.sak}` : "");
+        if (sumText || uidText || extraText) {
+          const bottom = document.createElement("div");
+          bottom.className = "wallet-card-bottom";
+          if (sumText) {
+            const sum = document.createElement("div");
+            sum.className = "wallet-card-summary";
+            sum.textContent = sumText;
+            bottom.append(sum);
+          }
+          if (uidText || extraText) {
+            const metaRow = document.createElement("div");
+            metaRow.className = "wallet-card-meta-row";
+            const uidEl = document.createElement("span");
+            uidEl.className = "wallet-card-uid";
+            uidEl.textContent = uidText;
+            const extraEl = document.createElement("span");
+            extraEl.className = "wallet-card-extra";
+            extraEl.textContent = extraText;
+            metaRow.append(uidEl, extraEl);
+            bottom.append(metaRow);
+          }
+          item.append(bottom);
+        }
+      }
+
+      bindStackCardGestures(item, idx, card, displayCards);
+      stack.append(item);
+    });
+
+    if (appState.focusCardId) renderFocusStage();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Elastic pull-down card-stack fan-out (bounded gap expansion + spring back)
+  (() => {
+    const pane = document.querySelector(".pane-primary");
+    if (!pane) return;
+    let startX = 0;
+    let startY = 0;
+    let pulling = false;
+    let lockedOut = false;
+    let activeCards = [];
+    let settleTimer = null;
+
+    const clearSettle = () => {
+      if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+    };
+
+    const resetPull = (animate) => {
+      clearSettle();
+      if (!activeCards.length) { pulling = false; return; }
+      const stack = el("wallet-stack");
+      const isDragging = stack?.classList.contains("is-dragging-active");
+      if (!isDragging) {
+        for (const c of activeCards) {
+          if (animate) {
+            c.style.transition = "transform 420ms cubic-bezier(0.22, 1, 0.36, 1)";
+            c.style.transform = "translate3d(0, 0, 0)";
+          } else {
+            c.style.transition = "";
+            c.style.transform = "";
+          }
+        }
+        if (animate) {
+          const snapshot = activeCards;
+          settleTimer = setTimeout(() => {
+            settleTimer = null;
+            if (el("wallet-stack")?.classList.contains("is-dragging-active")) return;
+            for (const c of snapshot) {
+              c.style.transition = "";
+              c.style.transform = "";
+            }
+          }, 440);
+        }
+      }
+      activeCards = [];
+      pulling = false;
+    };
+
+    pane.addEventListener("touchstart", (e) => {
+      if (rootEl.dataset.layout && rootEl.dataset.layout !== "stack") { lockedOut = true; return; }
+      if (e.touches.length !== 1) { lockedOut = true; return; }
+      if (appState.focusCardId || appState.cardMenuOpen || appState.editSheetOpen || appState.bgEditorOpen || appState.settingsSheetOpen || panel.open || task.open) {
+        lockedOut = true;
+        return;
+      }
+      if (el("wallet-stack")?.classList.contains("is-dragging-active")) {
+        lockedOut = true;
+        return;
+      }
+      clearSettle();
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      pulling = false;
+      lockedOut = false;
+      activeCards = [];
+    }, { passive: true });
+
+    pane.addEventListener("touchmove", (e) => {
+      if (lockedOut || e.touches.length !== 1) return;
+      const stack = el("wallet-stack");
+      if (!stack || stack.classList.contains("is-dragging-active") || stack.querySelector(".wallet-card.is-armed") || appState.cardMenuOpen) {
+        if (pulling) resetPull(false);
+        lockedOut = true;
+        return;
+      }
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+      if (!pulling) {
+        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) { lockedOut = true; return; }
+        if (dy <= 8) return;
+        if (getScrollContainer().scrollTop > 1) { lockedOut = true; return; }
+        activeCards = [...stack.querySelectorAll(".wallet-card")];
+        if (!activeCards.length) { lockedOut = true; return; }
+        pulling = true;
+      }
+      if (dy <= 0) {
+        for (const c of activeCards) {
+          c.style.transition = "none";
+          c.style.transform = "translate3d(0, 0, 0)";
+        }
+        return;
+      }
+      e.preventDefault();
+      const pull = Math.max(0, dy - 8);
+      const ratio = 1 - Math.exp(-pull / 155);
+      const baseShift = 6 * ratio;
+      const perGap = 15 * ratio;
+      for (let i = 0; i < activeCards.length; i++) {
+        const factor = i <= 6 ? i : 6 + (i - 6) * 0.35;
+        const y = baseShift + factor * perGap;
+        activeCards[i].style.transition = "none";
+        activeCards[i].style.transform = `translate3d(0, ${y.toFixed(1)}px, 0)`;
+      }
+    }, { passive: false });
+
+    pane.addEventListener("touchend", () => {
+      if (pulling) resetPull(true);
+      lockedOut = false;
+    }, { passive: true });
+
+    pane.addEventListener("touchcancel", () => {
+      if (pulling) resetPull(true);
+      lockedOut = false;
+    }, { passive: true });
+  })();
+
+  function getDistinctCardGroups() {
+    const seen = new Set();
+    const out = [];
+    for (const c of appState.cards) {
+      const g = String(c?.group || "").trim();
+      if (g && !seen.has(g)) {
+        seen.add(g);
+        out.push(g);
+      }
+    }
+    return out;
+  }
+
+  function renderWalletFilterChips() {
+    const container = el("wallet-filter-chips");
+    if (!container) return;
+    const groups = getDistinctCardGroups();
+    for (const old of container.querySelectorAll("button[data-wfilter^='group:']")) {
+      old.remove();
+    }
+    if (appState.walletFilterMode.startsWith("group:") && !groups.includes(appState.walletFilterMode.slice(6))) {
+      appState.walletFilterMode = "all";
+    }
+    for (const g of groups) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "uri-chip";
+      chip.dataset.wfilter = `group:${g}`;
+      chip.textContent = `#${g}`;
+      container.append(chip);
+    }
+    for (const b of container.querySelectorAll("button[data-wfilter]")) {
+      const on = b.dataset.wfilter === appState.walletFilterMode;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+  }
+
+  function syncWalletSearchUi() {
+    const bar = el("wallet-filter-bar");
+    const btn = el("wallet-search-toggle");
+    const hasFilter = Boolean(appState.walletSearchQuery.trim() || appState.walletFilterMode !== "all");
+    if (bar) {
+      bar.classList.toggle("is-open", appState.walletSearchOpen);
+      bar.setAttribute("aria-hidden", String(!appState.walletSearchOpen));
+    }
+    if (btn) {
+      btn.setAttribute("aria-expanded", String(appState.walletSearchOpen));
+      btn.classList.toggle("is-open", appState.walletSearchOpen);
+      btn.classList.toggle("has-filter", hasFilter);
+      btn.classList.remove("is-active");
+    }
+    const pill = el("wallet-active-filter");
+    const pillTxt = el("wallet-active-filter-text");
+    if (pill && pillTxt) {
+      const showPill = hasFilter && !appState.walletSearchOpen;
+      pill.hidden = !showPill;
+      if (showPill) {
+        const parts = [];
+        if (appState.walletFilterMode.startsWith("group:")) parts.push(`分组 #${appState.walletFilterMode.slice(6)}`);
+        else if (appState.walletFilterMode === "pinned") parts.push("置顶");
+        else if (appState.walletFilterMode === "ndef") parts.push("贴纸");
+        else if (appState.walletFilterMode === "uid") parts.push("门禁/UID");
+        if (appState.walletSearchQuery.trim()) parts.push(`关键词「${appState.walletSearchQuery.trim()}」`);
+        pillTxt.textContent = `当前筛选：${parts.join(" · ")}`;
+      }
+    }
+  }
+
+  el("wallet-active-filter-clear")?.addEventListener("click", () => {
+    appState.walletSearchQuery = "";
+    appState.walletFilterMode = "all";
+    if (el("wallet-search")) el("wallet-search").value = "";
+    if (el("wallet-search-clear")) el("wallet-search-clear").hidden = true;
+    renderWalletFilterChips();
+    syncWalletSearchUi();
+    renderWallet();
+  });
+
+  el("wallet-search-toggle")?.addEventListener("click", (e) => {
+    appState.walletSearchOpen = !appState.walletSearchOpen;
+    e.currentTarget?.blur?.();
+    if (!appState.walletSearchOpen) el("wallet-search")?.blur?.();
+    emitHaptic(false);
+    syncWalletSearchUi();
+  });
+
+  el("wallet-search")?.addEventListener("input", (e) => {
+    appState.walletSearchQuery = e.target.value || "";
+    if (el("wallet-search-clear")) el("wallet-search-clear").hidden = !appState.walletSearchQuery;
+    syncWalletSearchUi();
+    renderWallet();
+  });
+  el("wallet-search-clear")?.addEventListener("click", () => {
+    appState.walletSearchQuery = "";
+    if (el("wallet-search")) el("wallet-search").value = "";
+    if (el("wallet-search-clear")) el("wallet-search-clear").hidden = true;
+    syncWalletSearchUi();
+    renderWallet();
+  });
+  el("wallet-filter-chips")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-wfilter]");
+    if (!btn) return;
+    appState.walletFilterMode = btn.dataset.wfilter || "all";
+    for (const b of el("wallet-filter-chips").querySelectorAll("button[data-wfilter]")) {
+      const on = b.dataset.wfilter === appState.walletFilterMode;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+    emitHaptic(false);
+    syncWalletSearchUi();
+    renderWallet();
+  });
+
+  return {
+    syncWalletBadges,
+    getDisplayCards,
+    getDistinctCardGroups,
+    renderWalletFilterChips,
+    syncWalletSearchUi,
+    getScrollContainer,
+    bindStackCardGestures,
+    bindSimpleGestures,
+    renderWallet,
+  };
+}

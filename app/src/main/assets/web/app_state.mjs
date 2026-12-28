@@ -1,0 +1,593 @@
+/**
+ * app_state.mjs — Centralized mutable application state container & pure card/NDEF/UID helpers.
+ * Unidirectional DAG Level 1: imports ONLY ./nfc.mjs.
+ */
+import { bridge } from "./nfc.mjs";
+
+export const THEME_KEY = "nfcvault-theme";
+export const SETTINGS_KEY = "nfcvault-settings-v1";
+
+export const CARD_THEMES = ["copper", "glacier", "sage", "sand", "obsidian", "clay", "pearl"];
+export const THEME_FAMILY = {
+  copper: "warm",
+  clay: "warm",
+  sand: "light",
+  pearl: "light",
+  obsidian: "dark",
+  glacier: "cool",
+  sage: "green",
+};
+
+export function pickNextCardTheme(list = []) {
+  const counts = Object.fromEntries(CARD_THEMES.map((t) => [t, 0]));
+  for (const c of list) {
+    if (c?.theme && counts[c.theme] !== undefined) counts[c.theme] += 1;
+  }
+  const last = list.length ? list[list.length - 1]?.theme : null;
+  const prev2 = list.length > 1 ? list[list.length - 2]?.theme : null;
+  let best = CARD_THEMES[0];
+  let bestScore = Infinity;
+  for (let i = 0; i < CARD_THEMES.length; i++) {
+    const t = CARD_THEMES[i];
+    let score = counts[t] * 12 + i * 0.1;
+    if (last) {
+      if (t === last) score += 1000;
+      else if (THEME_FAMILY[t] && THEME_FAMILY[t] === THEME_FAMILY[last]) score += 320;
+    }
+    if (prev2) {
+      if (t === prev2) score += 90;
+      else if (THEME_FAMILY[t] && THEME_FAMILY[t] === THEME_FAMILY[prev2]) score += 30;
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      best = t;
+    }
+  }
+  return best;
+}
+
+export function nextAutoCardName(base, cards = []) {
+  const used = new Set(cards.map((c) => (c?.name || "").trim()));
+  let n = 1;
+  while (used.has(`${base}${n}`)) n += 1;
+  return `${base}${n}`;
+}
+
+export const VALID_CARD_PATTERNS = new Set(["none", "chevron", "topo", "wave", "glyph"]);
+export const CARD_THEME_HEX = {
+  copper: "#b5633a",
+  obsidian: "#24262b",
+  sage: "#2b6e5d",
+  glacier: "#32618c",
+  alipay: "#1677ff",
+  sand: "#e3d6bc",
+  clay: "#915249",
+  pearl: "#e7e6e1",
+  wechat: "#07c160",
+  crimson: "#d13b47",
+  indigo: "#5856d6",
+  amber: "#d97724",
+  teal: "#0f8f9e",
+};
+export function isHexColor(v) {
+  return /^#[0-9a-f]{6}$/i.test(String(v || "").trim());
+}
+export function isLightHex(hex) {
+  if (!isHexColor(hex)) return false;
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.56;
+}
+export function applyCardThemeVisual(elNode, theme) {
+  if (!elNode) return;
+  const raw = String(theme || "copper").trim();
+  if (isHexColor(raw)) {
+    const hex = raw.toLowerCase();
+    elNode.dataset.cardTheme = isLightHex(hex) ? "custom-light" : "custom-dark";
+    elNode.style.setProperty("--card-color", hex);
+  } else {
+    elNode.dataset.cardTheme = CARD_THEME_HEX[raw] ? raw : "copper";
+    elNode.style.removeProperty("--card-color");
+  }
+}
+const glyphBitmapCache = new Map();
+export function mixRgbHex(baseHex, inkHex, ratio) {
+  const b = [1, 3, 5].map((i) => parseInt(baseHex.slice(i, i + 2), 16));
+  const k = [1, 3, 5].map((i) => parseInt(inkHex.slice(i, i + 2), 16));
+  const r = Math.round(b[0] * (1 - ratio) + k[0] * ratio);
+  const g = Math.round(b[1] * (1 - ratio) + k[1] * ratio);
+  const bl = Math.round(b[2] * (1 - ratio) + k[2] * ratio);
+  return `rgb(${r},${g},${bl})`;
+}
+export function resolveCardGlyph(card) {
+  const custom = [...String(card?.patternText || "").trim()].slice(0, 2).join("");
+  if (custom) return custom;
+  const first = [...String(card?.name || "").trim()][0];
+  return first || "卡";
+}
+export function getGlyphBitmapUrl(glyph, theme, sameTone = false) {
+  const darkUi = document.documentElement.dataset.effective === "dark";
+  let baseHex = isHexColor(theme)
+    ? theme.toLowerCase()
+    : ((theme === "pearl" && darkUi) ? "#e2e1dc" : (CARD_THEME_HEX[theme] || "#32618c"));
+  if (sameTone) {
+    const b = [1, 3, 5].map((i) => Math.round(parseInt(baseHex.slice(i, i + 2), 16) * 0.91));
+    baseHex = "#" + b.map((v) => v.toString(16).padStart(2, "0")).join("");
+  }
+  const isLight = isHexColor(theme) ? isLightHex(baseHex) : (theme === "pearl" || theme === "sand");
+  const fontFam = getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim() || "sans-serif";
+  const key = `${glyph}|${baseHex}|${isLight ? "L" : "D"}|${fontFam.slice(0, 24)}`;
+  const cached = glyphBitmapCache.get(key);
+  if (cached) return cached;
+
+  const scale = 2; // crisp 2x retina bitmap (680x428), rendered once & GPU-cached
+  const cw = 340, ch = 214;
+  const canvas = document.createElement("canvas");
+  canvas.width = cw * scale;
+  canvas.height = ch * scale;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+  ctx.scale(scale, scale);
+
+  const inkHex = isLight ? "#1f2024" : "#ffffff";
+  const isTwo = [...glyph].length > 1;
+  const cx = isTwo ? 216 : 230;
+  const cy = isTwo ? 124 : 128;
+  const size = isTwo ? 112 : 164;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate((-8 * Math.PI) / 180);
+  ctx.font = `800 ${size}px ${fontFam}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+
+  const count = 14;
+  for (let i = count - 1; i >= 0; i--) {
+    const w = 18 + i * 24;
+    const t = i / (count - 1);
+    const ratio = isLight ? (0.145 - t * 0.10) : (0.23 - t * 0.16);
+    ctx.strokeStyle = mixRgbHex(baseHex, inkHex, ratio);
+    ctx.lineWidth = w;
+    ctx.strokeText(glyph, 0, 0);
+
+    ctx.strokeStyle = baseHex;
+    ctx.fillStyle = baseHex;
+    ctx.lineWidth = w - 3.0;
+    ctx.strokeText(glyph, 0, 0);
+    ctx.fillText(glyph, 0, 0);
+  }
+  ctx.fillStyle = mixRgbHex(baseHex, inkHex, isLight ? 0.13 : 0.20);
+  ctx.fillText(glyph, 0, 0);
+  ctx.restore();
+
+  const url = canvas.toDataURL("image/png");
+  if (glyphBitmapCache.size > 40) glyphBitmapCache.clear();
+  glyphBitmapCache.set(key, url);
+  return url;
+}
+export function normalizeCardPattern(v) {
+  return VALID_CARD_PATTERNS.has(v) ? v : "none";
+}
+export function getDefaultCardPattern() {
+  return normalizeCardPattern(document.documentElement.dataset.defaultCardPattern || "none");
+}
+export const DEFAULT_BG_STYLE = {
+  opacity: 100,
+  scale: 100,
+  posX: 50,
+  posY: 50,
+  scrim: 35,
+  blur: 0,
+  ink: "auto",
+  hideName: false,
+};
+
+export function normalizeBgStyle(raw) {
+  const s = raw && typeof raw === "object" ? raw : {};
+  const clampNum = (v, min, max, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  return {
+    opacity: clampNum(s.opacity, 20, 100, DEFAULT_BG_STYLE.opacity),
+    scale: clampNum(s.scale, 100, 220, DEFAULT_BG_STYLE.scale),
+    posX: clampNum(s.posX, 0, 100, DEFAULT_BG_STYLE.posX),
+    posY: clampNum(s.posY, 0, 100, DEFAULT_BG_STYLE.posY),
+    scrim: clampNum(s.scrim, 0, 80, DEFAULT_BG_STYLE.scrim),
+    blur: clampNum(s.blur, 0, 12, DEFAULT_BG_STYLE.blur),
+    ink: ["auto", "light", "dark"].includes(s.ink) ? s.ink : "auto",
+    hideName: Boolean(s.hideName),
+  };
+}
+
+export function applyCardBgStyle(cardEl, imgEl, scrimEl, rawStyle, hasCustomBg) {
+  if (!cardEl) return;
+  if (!hasCustomBg) {
+    delete cardEl.dataset.bgInk;
+    cardEl.classList.remove("is-pure-image");
+    cardEl.style.removeProperty("--bg-scrim");
+    cardEl.style.removeProperty("background");
+    if (imgEl) {
+      imgEl.style.opacity = "";
+      imgEl.style.objectPosition = "";
+      imgEl.style.transformOrigin = "";
+      imgEl.style.transform = "";
+      imgEl.style.filter = "";
+    }
+    if (scrimEl) scrimEl.style.removeProperty("--bg-scrim");
+    return;
+  }
+  const st = normalizeBgStyle(rawStyle);
+  const effectiveInk = st.ink === "auto" ? "light" : st.ink;
+  cardEl.dataset.bgInk = effectiveInk;
+  cardEl.classList.toggle("is-pure-image", st.hideName);
+  // Blend translucent images into the card's theme color instead of milky gray / stack bleed
+  if (st.opacity < 100) {
+    cardEl.style.background = "var(--card-color, #24262b)";
+  } else {
+    cardEl.style.removeProperty("background");
+  }
+  const scrimAlpha = (st.scrim / 100).toFixed(3);
+  cardEl.style.setProperty("--bg-scrim", scrimAlpha);
+  if (scrimEl) scrimEl.style.setProperty("--bg-scrim", scrimAlpha);
+  if (imgEl) {
+    const bleed = st.blur > 0 ? (1 + st.blur * 0.015) : 1;
+    const scaleVal = ((st.scale / 100) * bleed).toFixed(3);
+    const posStr = `${st.posX.toFixed(1)}% ${st.posY.toFixed(1)}%`;
+    imgEl.style.opacity = (st.opacity / 100).toFixed(2);
+    imgEl.style.objectPosition = posStr;
+    imgEl.style.transformOrigin = posStr;
+    imgEl.style.transform = scaleVal !== "1.000" ? `scale(${scaleVal})` : "";
+    imgEl.style.filter = st.blur > 0 ? `blur(${st.blur}px)` : "";
+  }
+}
+
+
+export function createAppState() {
+  return {
+    cards: [],
+    cardsReadOnly: false,
+    cardsCorruptRaw: "",
+    cardsReadOnlyReason: "",
+
+    currentTab: "cards",
+    splitTab: "read",
+    currentKind: "url",
+    detail: null,
+    settingsSheetOpen: false,
+    editSheetOpen: false,
+    bgEditorOpen: false,
+    cardMenuOpen: false,
+    disclaimerOpen: false,
+    disclaimerMandatory: false,
+    selectSheetOpen: false,
+    isPageScrollLocked: false,
+    lockedScrollY: 0,
+    pendingTask: null,
+
+    focusCardId: null,
+    inlineCardId: "",
+    transition: null,
+    desiredEmulation: { mode: "off", cardId: "" },
+    emulationIntentDirty: false,
+    focusAutoEmulate: false,
+    rootProbedOnce: false,
+    rootAvailable: false,
+    rootProbing: false,
+
+    scannedData: null,
+    transitFormFilled: false,
+    selectedSwatch: "copper",
+    createBgFile: "",
+    createBgStyle: { ...DEFAULT_BG_STYLE },
+    scanPreviewCompact: false,
+
+    selectedWriteSourceId: "",
+    writeSessionCount: 0,
+    pendingStickerSync: null,
+    writeDraft: null,
+    scannedWriteDismissed: false,
+
+    editingCardId: null,
+    walletSearchQuery: "",
+    walletFilterMode: "all",
+    walletSearchOpen: false,
+
+    userSettings: {
+      density: "normal",
+      sortMode: "manual",
+      globalHideInfo: true,
+      privacyDefaultV2: false,
+      autoRead: false,
+      autoWrite: false,
+      keepAwake: true,
+      haptic: true,
+      rememberTemplateDraft: false,
+      autoProbeRoot: true,
+    },
+  };
+}
+
+export function describeCardNdef(card) {
+  if (!card?.ndefBase64 || typeof bridge?.describeNdef !== "function") return null;
+  try {
+    const raw = bridge.describeNdef(card.ndefBase64);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function repairCardPayloadFromNdef(card) {
+  if (!card || !card.ndefBase64 || card.kind === "uid") return false;
+  let changed = false;
+  // Clean up legacy bug where pure-AAR cards had payloadText overwritten with "android.com:pkg"
+  if (card.aarPkg && String(card.payloadText || "").trim().toLowerCase() === "android.com:pkg") {
+    card.payloadText = "";
+    changed = true;
+  }
+  const uid = (card.uid || "").trim();
+  const isPureAar = Boolean(card.aarPkg && !card.payloadText);
+  const badPayload = !isPureAar && (!card.payloadText || (uid && card.payloadText.trim() === uid));
+  const badSummary = !card.summary || (uid && card.summary.trim() === uid);
+  const missingWifiPass = card.kind === "wifi" && !card.wifiPass;
+  if (!badPayload && !badSummary && !missingWifiPass) return changed;
+  const info = describeCardNdef(card);
+  if (!info) return changed;
+  const infoPayload = String(info.payloadText || "").trim();
+  if (badPayload && infoPayload && infoPayload.toLowerCase() !== "android.com:pkg") {
+    card.payloadText = infoPayload;
+    changed = true;
+  }
+  if (badSummary && info.summary) { card.summary = info.summary; changed = true; }
+  if (missingWifiPass && info.wifiPass) { card.wifiPass = info.wifiPass; changed = true; }
+  return changed;
+}
+
+export function bgUrlFor(fileName) {
+  return fileName ? `/card-bg/${encodeURIComponent(fileName)}` : "";
+}
+
+export function base64ByteLength(b64) {
+  if (!b64) return 0;
+  const clean = b64.replace(/=+$/, "");
+  return Math.floor((clean.length * 3) / 4);
+}
+
+export function kindLabel(kind) {
+  switch (kind) {
+    case "url": return "URL";
+    case "text": return "TEXT";
+    case "wifi": return "WI-FI";
+    case "bluetooth": return "蓝牙";
+    case "vcard": return "名片";
+    case "multi": return "复合";
+    case "auto": return "任务";
+    case "raw": return "NDEF";
+    default: return "UID";
+  }
+}
+
+export function normalizeUidInput(raw) {
+  const trimmed = raw.trim().toUpperCase();
+  if (!trimmed) return { ok: true, uid: "" };
+  const clean = trimmed.replace(/[^0-9A-F]/g, "");
+  if (![8, 14, 20].includes(clean.length)) {
+    return { ok: false, error: "UID 须为 4 字节（8 位）或 7 字节（14 位）十六进制" };
+  }
+  return { ok: true, uid: clean.match(/.{2}/g).join(":") };
+}
+
+export function createWaveSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.9");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("class", "nfc-wave-icon");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ["M7.5 9.5a5.5 5.5 0 0 1 0 5", "M11.5 7a9.5 9.5 0 0 1 0 10", "M15.5 4.5a13.5 13.5 0 0 1 0 15"]) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+export function utf8ByteLength(str) {
+  try {
+    return new TextEncoder().encode(String(str || "")).length;
+  } catch {
+    return String(str || "").length * 2;
+  }
+}
+
+export function normalizeTargetTagSnapshot(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const uid = String(raw.uid || "").trim();
+  if (!uid) return null;
+  const snap = { uid };
+  const maxSize = Number(raw.maxSize) || 0;
+  if (maxSize > 0) snap.maxSize = maxSize;
+  if (typeof raw.writable === "boolean") snap.writable = raw.writable;
+  return snap;
+}
+
+export function extractAarFromNdefBase64(b64) {
+  if (!b64) return "";
+  try {
+    const bin = atob(b64);
+    const marker = "android.com:pkg";
+    const idx = bin.indexOf(marker);
+    if (idx < 0) return "";
+    const after = bin.slice(idx + marker.length);
+    const m = after.match(/^[a-zA-Z0-9._-]+/);
+    return (m && m[0].includes(".")) ? m[0] : "";
+  } catch {
+    return "";
+  }
+}
+
+export function extractVcardFromNdefBase64(b64) {
+  if (!b64) return null;
+  try {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    if (!text.includes("BEGIN:VCARD")) return null;
+    const getField = (prefix) => {
+      const m = text.match(new RegExp(`^${prefix}[^:\r\n]*:([^\r\n]+)`, "mi"));
+      return m ? m[1].trim() : "";
+    };
+    return {
+      name: getField("FN") || getField("N").replace(/;/g, "").trim(),
+      phone: getField("TEL"),
+      email: getField("EMAIL"),
+      url: getField("URL"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function resolveEditableCardModel(card) {
+  const sum = String(card.summary || "");
+  const pay = String(card.payloadText || "");
+  const ndefAar = extractAarFromNdefBase64(card.ndefBase64);
+
+  if (card.kind === "multi" || (Array.isArray(card.multiRecords) && card.multiRecords.length > 0)) {
+    return { mode: "multi" };
+  }
+
+  if (card.kind === "bluetooth" || (card.kind === "raw" && sum.startsWith("蓝牙配对"))) {
+    let mac = card.btMac || "";
+    let devName = card.btName || "";
+    if (!mac) {
+      const macM = (pay + " " + sum).match(/([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})/);
+      if (macM) mac = macM[1].toUpperCase();
+    }
+    if (!devName) {
+      const nm = sum.match(/^蓝牙配对\s*·\s*(.+?)\s*\(/);
+      if (nm) devName = nm[1].trim();
+    }
+    return { mode: "bluetooth", btMac: mac, btName: devName };
+  }
+
+  const parsedVc = extractVcardFromNdefBase64(card.ndefBase64);
+  if (card.kind === "vcard" || parsedVc) {
+    return {
+      mode: "vcard",
+      vcName: card.vcName || parsedVc?.name || "",
+      vcPhone: card.vcPhone || parsedVc?.phone || "",
+      vcEmail: card.vcEmail || parsedVc?.email || "",
+      vcUrl: card.vcUrl || parsedVc?.url || "",
+    };
+  }
+
+  const isLegacyAppRaw = card.kind === "raw" && (
+    sum.startsWith("启动应用") ||
+    Boolean(ndefAar) ||
+    /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+){2,}$/.test(pay.trim())
+  );
+  if (card.kind === "url" || isLegacyAppRaw) {
+    let aar = card.aarPkg || ndefAar || "";
+    if (!aar) {
+      const am = sum.match(/AAR:([a-zA-Z0-9._-]+)/);
+      if (am) aar = am[1];
+      else if (sum.startsWith("启动应用")) {
+        const pm = sum.match(/启动应用\s*·\s*([a-zA-Z0-9._-]+)/);
+        if (pm) aar = pm[1];
+      }
+    }
+    let urlVal = "";
+    if (!isLegacyAppRaw) {
+      urlVal = (pay && pay !== card.uid && pay !== aar) ? pay : ((sum && sum !== card.uid && !sum.startsWith("启动应用")) ? sum.replace(/\s*·\s*AAR:\S+$/, "") : "");
+    } else if (pay && (pay.includes("://") || pay.startsWith("tel:") || pay.startsWith("sms:") || pay.startsWith("mailto:"))) {
+      urlVal = pay;
+    }
+    return { mode: "url", url: urlVal, aarPkg: aar };
+  }
+
+  if (card.kind === "wifi") return { mode: "wifi" };
+  if (card.kind === "text") return { mode: "text" };
+  if (card.kind === "uid") return { mode: "uid" };
+  return { mode: "raw" };
+}
+
+export function computeUidMeta(raw) {
+  const clean = String(raw || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+  if (!clean) return null;
+  if (clean.length % 2 !== 0) return { valid: false, text: "UID 长度需为偶数位十六进制" };
+  const bytes = [];
+  for (let i = 0; i < clean.length; i += 2) bytes.push(parseInt(clean.slice(i, i + 2), 16));
+  const len = bytes.length;
+  if (len === 4) {
+    const bcc = (bytes[0] ^ bytes[1] ^ bytes[2] ^ bytes[3]).toString(16).toUpperCase().padStart(2, "0");
+    return { valid: true, len, bcc, text: `4 字节标准 UID · BCC 校验码 ${bcc}` };
+  }
+  if (len === 7 || len === 10) {
+    return { valid: true, len, bcc: "", text: `${len} 字节扩展 UID（ISO 14443-A）` };
+  }
+  return { valid: false, text: `${len} 字节（常见标准为 4 / 7 字节）` };
+}
+
+
+export function diagnoseScannedTag(info) {
+  if (!info) return "";
+  const parts = [];
+  const max = Number(info.maxSize || 0);
+  const techs = String(info.techs || "");
+  if (max >= 850 && max <= 900) parts.push("疑似 NTAG216");
+  else if (max >= 480 && max <= 520) parts.push("疑似 NTAG215");
+  else if (max >= 130 && max <= 160) parts.push("疑似 NTAG213");
+  else if (/MifareClassic/i.test(techs)) parts.push("MIFARE Classic 门禁/加密卡");
+  else if (/IsoDep/i.test(techs)) parts.push("ISO-DEP (Type 4 / CPU 卡)");
+
+  const uidMeta = computeUidMeta(info.uid);
+  if (uidMeta?.bcc) parts.push(`BCC ${uidMeta.bcc}`);
+
+  if (info.hasNdef) {
+    parts.push(info.writable ? "支持 HCE 模拟与写贴纸" : "只读标签 · 可 HCE 模拟或克隆到可写贴纸");
+  } else if (info.uid) {
+    parts.push("无 NDEF · 仅支持 Root UID 模拟");
+  }
+  return parts.join(" · ");
+}
+
+export function copyTextFallback(text) {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    });
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  ta.remove();
+  return Promise.resolve();
+}
+
+export function findExistingCardForScan(info, cards = []) {
+  const norm = (v) => (v || "").replace(/[: -]/g, "").toUpperCase();
+  const uid = norm(info?.uid);
+  if (uid) return cards.find((c) => norm(c.uid) === uid) || null;
+  if (info?.ndefBase64) return cards.find((c) => !c.uid && c.ndefBase64 === info.ndefBase64) || null;
+  return null;
+}

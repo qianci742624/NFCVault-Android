@@ -368,7 +368,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 341 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 342 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -410,19 +410,21 @@ test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters
   assert.equal(vsKt.includes('catch (_: Exception) {\n            "[]"\n        }'), false, "VaultStore.getCardsJson must not convert corrupt JSON to []");
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("parseStoredCardsJson("), true);
-  assert.equal(appSrc.includes("if (cardsReadOnly) return false;"), true);
+  assert.equal(appSrc.includes("if (appState.cardsReadOnly) return false;"), true);
 });
 
 test("14. Unified save path: saveCandidate and recordCardUsage route through commitCards (schedules WebDAV on new/update, rolls back on failure)", () => {
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  const settingsSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/settings_controller.mjs"), "utf8");
 
-  // No bare saveCardsJson in app.mjs
+  // No bare saveCardsJson in app.mjs or split domain controllers
   assert.equal(appSrc.includes("bridge?.saveCardsJson?.("), false, "No business path may call bare bridge.saveCardsJson()");
+  assert.equal(settingsSrc.includes("bridge?.saveCardsJson?.("), false, "No business path may call bare bridge.saveCardsJson()");
 
   // saveCandidate must call commitCards, not bare saveCards()
-  const scStart = appSrc.indexOf("function saveCandidate(");
-  const scEnd = appSrc.indexOf("function review()", scStart);
-  const scBody = appSrc.slice(scStart, scEnd);
+  const scStart = settingsSrc.indexOf("function saveCandidate(");
+  const scEnd = settingsSrc.indexOf("function review()", scStart);
+  const scBody = settingsSrc.slice(scStart, scEnd);
   assert.equal(scBody.includes("commitCards("), true, "saveCandidate must route through commitCards()");
   assert.equal(scBody.includes("saveCards("), false, "saveCandidate must not call bare saveCards()");
 
@@ -557,13 +559,14 @@ test("18. Encoding failure blocks saving empty cards and preserves existing card
   assert.equal(validateCardEncoding({ kind: "uid", uid: "04:AA:BB:CC", ndefBase64: "" }).ok, true);
   assert.equal(validateCardEncoding({ kind: "url", ndefBase64: "AQID" }).ok, true);
 
-  // Verify app.mjs has ZERO silent `|| ndefBase64` / `|| newNdef` fallbacks on encodeNdef
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes('encodeNdef("url", editedUrl, "") || ndefBase64'), false);
-  assert.equal(appSrc.includes('encodeNdef("text", editedText, "") || ndefBase64'), false);
-  assert.equal(appSrc.includes('encodeNdef("wifi", finalSsid, editedPass) || ndefBase64'), false);
-  assert.equal(appSrc.includes('encodeNdef("text", text, "") || newNdef'), false);
-  assert.equal(appSrc.includes('encodeNdef("wifi", ssid, pass) || newNdef'), false);
+  // Verify read_controller.mjs & card_editor_controller.mjs have ZERO silent `|| ndefBase64` / `|| newNdef` fallbacks on encodeNdef
+  const readSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/read_controller.mjs"), "utf8");
+  const editSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/card_editor_controller.mjs"), "utf8");
+  assert.equal(readSrc.includes('encodeNdef("url", editedUrl, "") || ndefBase64'), false);
+  assert.equal(readSrc.includes('encodeNdef("text", editedText, "") || ndefBase64'), false);
+  assert.equal(readSrc.includes('encodeNdef("wifi", finalSsid, editedPass) || ndefBase64'), false);
+  assert.equal(editSrc.includes('encodeNdef("text", text, "") || newNdef'), false);
+  assert.equal(editSrc.includes('encodeNdef("wifi", ssid, pass) || newNdef'), false);
 });
 
 test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-only differs from session snapshot + versionCode 318 + hasNdef intact", () => {
@@ -591,7 +594,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 341"), true);
+  assert.equal(gradle.includes("versionCode = 342"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -642,10 +645,13 @@ test("21. Beta9 static checks: NdefCodec raw regex, QrScanActivity + CAMERA, #de
   assert.equal(html.includes('is-privacy-hidden'), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  const writeSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/write_controller.mjs"), "utf8");
+  const stateSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app_state.mjs"), "utf8");
+  const settingsSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/settings_controller.mjs"), "utf8");
   assert.equal(appSrc.includes("function bindDialogBackdropClose("), true);
-  assert.equal(appSrc.includes("function syncSticker("), true);
-  assert.equal(appSrc.includes("privacyDefaultV2"), true);
-  assert.equal(appSrc.includes("pinned: Boolean(c.pinned)"), true);
+  assert.equal(writeSrc.includes("function syncSticker("), true);
+  assert.equal(stateSrc.includes("privacyDefaultV2"), true);
+  assert.equal(settingsSrc.includes("pinned: Boolean(c.pinned)"), true);
 
   const syncSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/sync.mjs"), "utf8");
   assert.equal(syncSrc.includes("webdavRestoring"), true);
@@ -670,8 +676,9 @@ test("22. Anti-white-flash cold start (boot.js + is-booting + postVisualStateCal
   assert.equal(ndefKt.includes('ext.equals("android.com:pkg", ignoreCase = true)'), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  const stateSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app_state.mjs"), "utf8");
   assert.equal(appSrc.includes('rootEl.classList.remove("is-booting")'), true);
-  assert.equal(appSrc.includes('=== "android.com:pkg"'), true);
+  assert.equal(stateSrc.includes('=== "android.com:pkg"'), true);
 });
 
 
@@ -760,10 +767,10 @@ test("26. v3.1.0 (313->314): launchVeil cold-start fix, theme pre-warm, inline r
   assert.equal(html.includes('id="read-history-collapse"'), true);
   assert.equal(html.includes('class="modal-sheet-dialog"'), true);
 
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("let detailReturnTab = null;"), true);
-  assert.equal(appSrc.includes('proToolsCtrl?.switchAdvTab?.("query")'), true);
-  assert.equal(appSrc.includes('themePage.classList.add("is-prewarming")'), true);
+  const settingsSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/settings_controller.mjs"), "utf8");
+  assert.equal(settingsSrc.includes("let detailReturnTab = null;"), true);
+  assert.equal(settingsSrc.includes('getProToolsCtrl()?.switchAdvTab?.("query")'), true);
+  assert.equal(settingsSrc.includes('themePage.classList.add("is-prewarming")'), true);
 
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes("dialog.modal-sheet-dialog"), true);
@@ -787,18 +794,18 @@ test("27. v3.1.0 (314) Unified Read Builder: single scan health card, 2x4 inline
     "Should have exact 12 deduplicated inline scenarios (8 core + 4 added in v335: pay-link, quick-link, ice-card, print-tag)"
   );
 
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("function buildCurrentFormCard()"), true);
-  assert.equal(appSrc.includes("function updateFormCapacityHint()"), true);
-  assert.equal(appSrc.includes("function setScanPreviewCompact("), true);
-  assert.equal(appSrc.includes('el("write-direct-btn")'), true);
+  const readSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/read_controller.mjs"), "utf8");
+  assert.equal(readSrc.includes("function buildCurrentFormCard()"), true);
+  assert.equal(readSrc.includes("function updateFormCapacityHint()"), true);
+  assert.equal(readSrc.includes("function setScanPreviewCompact("), true);
+  assert.equal(readSrc.includes('el("write-direct-btn")'), true);
 });
 
 
 test("28. v3.1.0 (315) Hotfix: zero duplicate top-level declarations (single bindSimpleGestures) across all web ES modules", async () => {
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  const bindMatches = appSrc.match(/\bfunction\s+bindSimpleGestures\s*\(/g) || [];
-  assert.equal(bindMatches.length, 1, "bindSimpleGestures must be declared exactly once in app.mjs");
+  const walletCtrlSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/wallet_controller.mjs"), "utf8");
+  const bindMatches = walletCtrlSrc.match(/\bfunction\s+bindSimpleGestures\s*\(/g) || [];
+  assert.equal(bindMatches.length, 1, "bindSimpleGestures must be declared exactly once in wallet_controller.mjs");
 
   const webDir = path.resolve("app/src/main/assets/web");
   const vm = await import("node:vm");
@@ -815,14 +822,16 @@ test("28. v3.1.0 (315) Hotfix: zero duplicate top-level declarations (single bin
 
 
 test("29. v3.1.0 (316): restore toggleScanMode/#scan-toggle, unify .detail transition with settings-visible theme prewarm, and annotate temporary write sources", () => {
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("function toggleScanMode()"), true, "toggleScanMode() must exist");
-  assert.equal(appSrc.includes("function toggleWriteMode()"), true, "toggleWriteMode() must exist for direct write radar control");
-  assert.equal(appSrc.includes("function prewarmThemeDetailOnce()"), true, "Settings-visible theme prewarm must exist");
-  assert.equal(appSrc.includes('activePage.classList.add("is-entering")'), true, "Unified layout-before-transition for detail pages");
-  assert.equal(appSrc.includes("source-temp-badge"), true, "Temporary write source badge must be rendered");
-  assert.equal(appSrc.includes("含临时卡片"), true, "Write source count must flag temporary items");
-  assert.equal(appSrc.includes("等待写入 · "), true, "Write radar title must use symmetrical 等待写入 · 卡名 format");
+  const readSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/read_controller.mjs"), "utf8");
+  const writeSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/write_controller.mjs"), "utf8");
+  const settingsSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/settings_controller.mjs"), "utf8");
+  assert.equal(readSrc.includes("function toggleScanMode()"), true, "toggleScanMode() must exist");
+  assert.equal(writeSrc.includes("function toggleWriteMode()"), true, "toggleWriteMode() must exist for direct write radar control");
+  assert.equal(settingsSrc.includes("function prewarmThemeDetailOnce()"), true, "Settings-visible theme prewarm must exist");
+  assert.equal(settingsSrc.includes('activePage.classList.add("is-entering")'), true, "Unified layout-before-transition for detail pages");
+  assert.equal(writeSrc.includes("source-temp-badge"), true, "Temporary write source badge must be rendered");
+  assert.equal(writeSrc.includes("含临时卡片"), true, "Write source count must flag temporary items");
+  assert.equal(writeSrc.includes("等待写入 · "), true, "Write radar title must use symmetrical 等待写入 · 卡名 format");
 
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes(".detail.is-entering"), true);
@@ -856,8 +865,8 @@ test("30. v3.1.0 (317->318): haptic 60ms coalesce, QS tile live sync, unified sw
     "root-status", "m1", "geek-ntag", "geek-hce", "geek-apdu"
   ]);
 
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("if (isTempItem) {"), true, "Both __draft__ and __scanned__ must support swipe-left delete");
+  const writeSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/write_controller.mjs"), "utf8");
+  assert.equal(writeSrc.includes("if (isTempItem) {"), true, "Both __draft__ and __scanned__ must support swipe-left delete");
 });
 
 test("31. v3.1.0 (318) Review P0/P1 & Minimalist Radars: out-of-order settling, targeted sync isolation, serial guard, confirm-task Back priority, live asset hash, group preserve & bounded .mfd", () => {
@@ -879,15 +888,18 @@ test("31. v3.1.0 (318) Review P0/P1 & Minimalist Radars: out-of-order settling, 
   assert.equal(html.includes('id="write-cancel-sync"'), true, "Write radar must expose explicit exit-sync control");
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  const settingsSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/settings_controller.mjs"), "utf8");
+  const writeSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/write_controller.mjs"), "utf8");
+  const walletCtrlSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/wallet_controller.mjs"), "utf8");
   assert.ok(
-    appSrc.indexOf("if (task.open) return dismissTask();") < appSrc.indexOf("if (proToolsCtrl?.isToolSheetOpen?.())"),
+    appSrc.indexOf("if (task.open) return dismissTask();") < appSrc.indexOf("if (ctrls.proTools?.isToolSheetOpen?.())"),
     "Confirm dialog Back handling must run before closing tool sheet"
   );
   assert.equal(appSrc.includes("stopWriteAndScanBeforeTools()"), true);
   assert.equal(appSrc.includes("writeSessionCtrl.markHardwareIdle("), true);
-  assert.equal(appSrc.includes("group: next.group || c.group ||"), true, "Updating duplicate card must preserve group");
-  assert.equal(appSrc.includes("isTempItem && isGlobalInfoHidden()"), true, "Global privacy hide must mask temp write sources");
-  assert.equal(appSrc.includes("Math.hypot(dx, dy) > 10"), true, "Grid layout drag must support horizontal drag");
+  assert.equal(settingsSrc.includes("group: next.group || c.group ||"), true, "Updating duplicate card must preserve group");
+  assert.equal(writeSrc.includes("isTempItem && isGlobalInfoHidden()"), true, "Global privacy hide must mask temp write sources");
+  assert.equal(walletCtrlSrc.includes("Math.hypot(dx, dy) > 10"), true, "Grid layout drag must support horizontal drag");
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
   assert.equal(proSrc.includes("attemptSessionId"), true);
@@ -918,9 +930,10 @@ test("32. v3.1.0 (319): fix WalletWidgetProvider topCards scope, remove radar lo
   assert.equal(html.includes('id="scan-clear-btn"'), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("长按清除内容"), false, "Long-press clear hint must be removed");
-  assert.equal(appSrc.includes('el("scan-collapse-btn")'), true);
-  assert.equal(appSrc.includes('el("scan-body-clear-btn")'), true);
+  const readSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/read_controller.mjs"), "utf8");
+  assert.equal(appSrc.includes("长按清除内容") || readSrc.includes("长按清除内容"), false, "Long-press clear hint must be removed");
+  assert.equal(readSrc.includes('el("scan-collapse-btn")'), true);
+  assert.equal(readSrc.includes('el("scan-body-clear-btn")'), true);
 });
 
 
@@ -961,10 +974,11 @@ test("33. v3.1.0 (320) Session Ownership & Boundary Hardening: strict write/scan
   assert.equal(labSrc.includes("lab_lock_"), true, "Permanent lock must allocate guarded sessionId");
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("if (e.target !== e.currentTarget || e.repeat) return;"), true, "Write radar keydown must ignore bubbled child button Enter/Space");
+  const writeSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/write_controller.mjs"), "utf8");
+  assert.equal(writeSrc.includes("if (e.target !== e.currentTarget || e.repeat) return;"), true, "Write radar keydown must ignore bubbled child button Enter/Space");
   assert.equal(appSrc.includes('resSid.startsWith("serial_")'), true, "onTagWritten must strictly route by sessionId prefix");
   assert.equal(appSrc.includes('resSid.startsWith("lab_lock_")'), true);
-  assert.equal(appSrc.includes("writeSessionCtrl.isSettling()"), true);
+  assert.equal(writeSrc.includes("writeSessionCtrl.isSettling()"), true);
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
   assert.equal(proSrc.includes("function clearCheckupResult()"), true);
@@ -1020,10 +1034,13 @@ test("35. v3.1.0 (322) Final Streamline + Autofill Off + Bank Card Privacy/Manua
   assert.equal(css.includes("rootQuickPulse"), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  const walletCtrlSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/wallet_controller.mjs"), "utf8");
+  const emuSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/emulation_controller.mjs"), "utf8");
+  const readSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/read_controller.mjs"), "utf8");
   assert.equal(appSrc.includes("function openAdvSection("), false, "Dead openAdvSection must be removed");
-  assert.equal(appSrc.includes("if (card.ndefBase64 || card.uid) {"), true, "Root-only cards must have clickable inline quick-emulate-btn");
-  assert.equal(appSrc.includes("toggleFocusBeacon"), true, "Unified fullscreen beacon toggle replaces swipe auto-start");
-  assert.equal(appSrc.includes("const isTransitOrBank = Boolean(info.transitInfo?.ok);"), true);
+  assert.equal(walletCtrlSrc.includes("if (card.ndefBase64 || card.uid) {"), true, "Root-only cards must have clickable inline quick-emulate-btn");
+  assert.equal(emuSrc.includes("toggleFocusBeacon"), true, "Unified fullscreen beacon toggle replaces swipe auto-start");
+  assert.equal(readSrc.includes("const isTransitOrBank = Boolean(info.transitInfo?.ok);"), true);
   assert.equal(appSrc.includes("onFillTransitToForm(res, smartName)"), true);
 
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
@@ -1042,12 +1059,14 @@ test("36. v3.1.0 (323): restore lab clearTemplateForm/updateMusicPreview (fix do
   assert.equal(html.includes('id="stop-focus"'), false, "Disabled 处理中 button must be removed");
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("stop-focus"), false, "No leftover stop-focus references in app.mjs");
-  assert.equal(appSrc.includes('rootEl.classList.add("is-focus-open")'), true);
-  assert.equal(appSrc.includes('rootEl.classList.remove("is-focus-open")'), true);
-  assert.equal(appSrc.includes("return Boolean(hwState.activeRootCardId || hwState.activeRootUid);"), true);
-  assert.equal(appSrc.includes("function reconcileEmulation("), true);
-  assert.equal(appSrc.includes("else if (delId === hwState.activeRootCardId || desiredEmulation.cardId === delId"), true);
+  const emuSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/emulation_controller.mjs"), "utf8");
+  const editSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/card_editor_controller.mjs"), "utf8");
+  assert.equal(appSrc.includes("stop-focus") || emuSrc.includes("stop-focus"), false, "No leftover stop-focus references");
+  assert.equal(emuSrc.includes('rootEl.classList.add("is-focus-open")'), true);
+  assert.equal(emuSrc.includes('rootEl.classList.remove("is-focus-open")'), true);
+  assert.equal(emuSrc.includes("return Boolean(hwState.activeRootCardId || hwState.activeRootUid);"), true);
+  assert.equal(emuSrc.includes("function reconcileEmulation("), true);
+  assert.equal(editSrc.includes("else if (delId === hwState.activeRootCardId || appState.desiredEmulation.cardId === delId"), true);
 
   const lcss = fs.readFileSync(path.resolve("app/src/main/assets/web/layouts.css"), "utf8");
   assert.equal(lcss.includes("#app-toast"), false, "Floating toast capsule CSS must be completely removed");
@@ -1066,12 +1085,12 @@ test("37. v3.1.0 (324->325): unified 4-state #focus-beacon switch, manual UID st
   assert.equal(html.includes('id="focus-status"'), false, "Small status line below fullscreen card name must be removed");
   assert.equal(html.includes('id="start-uid"'), false, "Redundant start-uid button must be removed");
 
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("focusRootDebounceTimer"), false, "Swipe 500ms auto-start debounce must be removed");
-  assert.equal(appSrc.includes("animCardId"), true, "changeUid must preserve animCardId during restore");
-  assert.equal(appSrc.includes("function toggleFocusBeacon()"), true);
-  assert.equal(appSrc.includes("focus-status"), false);
-  assert.equal(appSrc.includes("start-uid"), false);
+  const emuSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/emulation_controller.mjs"), "utf8");
+  assert.equal(emuSrc.includes("focusRootDebounceTimer"), false, "Swipe 500ms auto-start debounce must be removed");
+  assert.equal(emuSrc.includes("animCardId"), true, "changeUid must preserve animCardId during restore");
+  assert.equal(emuSrc.includes("function toggleFocusBeacon()"), true);
+  assert.equal(emuSrc.includes("focus-status"), false);
+  assert.equal(emuSrc.includes("start-uid"), false);
 
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes('.focus-beacon[data-state="idle"]'), true);
@@ -1090,9 +1109,10 @@ test("38. v3.1.0 (325): restore soft breathing (rootQuickPulse) without spinners
   assert.equal(walletJs.includes("quick-spinner"), false, "Hard spinning arc must be removed from wallet cards");
   assert.equal(walletJs.includes("opts.transitioningCards"), true, "Wallet badge sync must support simultaneous UID->HCE handoff cards");
 
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("pendingHceCard"), true, "UID->HCE switch must animate both cards and activate HCE once NFC restores");
-  assert.equal(appSrc.includes("transitioningCards"), true);
+  const emuSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/emulation_controller.mjs"), "utf8");
+  const walletCtrlSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/wallet_controller.mjs"), "utf8");
+  assert.equal(emuSrc.includes("pendingHceCard"), true, "UID->HCE switch must animate both cards and activate HCE once NFC restores");
+  assert.equal(walletCtrlSrc.includes("transitioningCards"), true);
 
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes("@keyframes rootQuickPulse"), true, "Soft breathing animation must be restored");
@@ -1106,34 +1126,31 @@ test("38. v3.1.0 (325): restore soft breathing (rootQuickPulse) without spinners
 
 
 test("39. v3.1.0 (326): zero-blocking UI during Root transitions + background desired-state convergence + stale toast suppression", () => {
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("let desiredEmulation ="), true, "Must track latest user-desired emulation state");
-  assert.equal(appSrc.includes("function setDesiredEmulation("), true);
-  assert.equal(appSrc.includes("function reconcileEmulation("), true);
-  assert.equal(appSrc.includes("function isTransitionAlignedWithDesired("), true);
+  const stateSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app_state.mjs"), "utf8");
+  const emuSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/emulation_controller.mjs"), "utf8");
+  assert.equal(stateSrc.includes('desiredEmulation: { mode: "off", cardId: "" }'), true, "Must track latest user-desired emulation state in appState");
+  assert.equal(emuSrc.includes("function setDesiredEmulation("), true);
+  assert.equal(emuSrc.includes("function reconcileEmulation("), true);
+  assert.equal(emuSrc.includes("function isTransitionAlignedWithDesired("), true);
 
-  // Verify ALL 5 primary user interaction entries no longer hard-block on `transition`
-  const extractFn = (name) => {
-    const s = appSrc.indexOf(`function ${name}(`);
-    const e = appSrc.indexOf("\nfunction ", s + 20);
-    return appSrc.slice(s, e === -1 ? s + 2500 : e);
-  };
-  assert.equal(extractFn("stopAllEmulationAndCloseFocus").includes("if (transition)"), false, "Closing fullscreen must NEVER block during transition");
-  const sfcSrc = extractBraceBlock(appSrc, "function switchFocusCard(");
-  const focusAssignIdx = sfcSrc.indexOf("focusCardId = nextCard.id;");
-  const transIfIdx = sfcSrc.indexOf("if (transition)");
+  // Verify ALL 5 primary user interaction entries no longer hard-block on `appState.transition`
+  const extractFn = (name) => extractBraceBlock(emuSrc, `function ${name}(`);
+  assert.equal(extractFn("stopAllEmulationAndCloseFocus").includes("if (appState.transition)"), false, "Closing fullscreen must NEVER block during transition");
+  const sfcSrc = extractFn("switchFocusCard");
+  const focusAssignIdx = sfcSrc.indexOf("appState.focusCardId = nextCard.id;");
+  const transIfIdx = sfcSrc.indexOf("if (appState.transition)");
   const animIdx = sfcSrc.indexOf("const outAnim = fc.animate(");
   assert.ok(focusAssignIdx > 0 && animIdx > focusAssignIdx, "switchFocusCard must commit focusCardId and run slide animation");
   assert.equal(/if\s*\([^)]*transition[^)]*\)\s*\{?\s*return\b/.test(sfcSrc), false, "switchFocusCard must NEVER early-return on transition");
   if (transIfIdx >= 0) {
-    assert.ok(focusAssignIdx < transIfIdx && transIfIdx < animIdx, "if (transition) must occur after committing focusCardId and before slide animation");
-    const transBranch = extractBraceBlock(sfcSrc.slice(transIfIdx), "if (transition)");
-    assert.equal(/\breturn\b/.test(transBranch), false, "if (transition) branch inside switchFocusCard must NOT return/block swipe");
-    assert.equal(transBranch.includes("reconcileEmulation("), true, "if (transition) branch must delegate to reconcileEmulation without blocking");
+    assert.ok(focusAssignIdx < transIfIdx && transIfIdx < animIdx, "if (appState.transition) must occur after committing focusCardId and before slide animation");
+    const transBranch = extractBraceBlock(sfcSrc.slice(transIfIdx), "if (appState.transition)");
+    assert.equal(/\breturn\b/.test(transBranch), false, "if (appState.transition) branch inside switchFocusCard must NOT return/block swipe");
+    assert.equal(transBranch.includes("reconcileEmulation("), true, "if (appState.transition) branch must delegate to reconcileEmulation without blocking");
   }
-  assert.equal(extractFn("startEmulatingCard").includes("if (transition)"), false, "Opening fullscreen card must NEVER block during transition");
-  assert.equal(extractFn("toggleInlineEmulation").includes("if (transition)"), false, "Wallet quick toggle must NEVER block during transition");
-  assert.equal(extractFn("toggleFocusBeacon").includes("if (!card || transition)"), false, "Fullscreen beacon tap must NEVER block during transition");
+  assert.equal(extractFn("startEmulatingCard").includes("if (appState.transition)"), false, "Opening fullscreen card must NEVER block during transition");
+  assert.equal(extractFn("toggleInlineEmulation").includes("if (appState.transition)"), false, "Wallet quick toggle must NEVER block during transition");
+  assert.equal(extractFn("toggleFocusBeacon").includes("if (!card || appState.transition)"), false, "Fullscreen beacon tap must NEVER block during transition");
 
   const walletJs = fs.readFileSync(path.resolve("app/src/main/assets/web/wallet.mjs"), "utf8");
   assert.equal(walletJs.includes("id === activeRootId && !isTransitioning"), true, "Transitioning card must drop settled active class immediately");
@@ -1228,9 +1245,9 @@ test("41. v3.1.0 (328): Option A haptics (no delayed native Root completion buzz
   assert.equal(bridgeKt.slice(s1, e1).includes("hapticTickAsync"), false, "Native Root apply must not buzz asynchronously after user switched away");
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  const stStart = appSrc.indexOf("function settleTransition(");
-  const stEnd = appSrc.indexOf("function changeUid(", stStart);
-  assert.equal(appSrc.slice(stStart, stEnd).includes("showToast(rawMsg, false)"), false, "Routine Root start/restore success must not pop floating toast");
+  const emuSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/emulation_controller.mjs"), "utf8");
+  const stBody = extractBraceBlock(emuSrc, "function settleTransition(");
+  assert.equal(stBody.includes("showToast(rawMsg, false)"), false, "Routine Root start/restore success must not pop floating toast");
 
   const oraStart = appSrc.indexOf("onRootAction(res)");
   const oraEnd = appSrc.indexOf("onQrImage(res)", oraStart);
@@ -1250,19 +1267,19 @@ test("42. v3.1.0 (329): fix dark-mode green idle/loading beacon specificity, eli
   assert.equal(css.includes(".focus-stage.is-closing .focus-beacon { animation: none !important; }"), true, "Closing stage must kill beacon animation immediately to prevent ghost residue");
   assert.equal(css.includes(".focus-stage.is-open:not(.is-closing) .focus-beacon[data-state=\"disabled\"]"), true, "Disabled opacity must not override closing opacity: 0");
 
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  const s = appSrc.indexOf("function switchFocusCard(");
-  const e = appSrc.indexOf("\n(() => {", s);
-  const body = appSrc.slice(s, e);
-  assert.equal(body.includes("if (!focusAutoEmulate)"), true, "Fullscreen swipe must honor manual stop for all cards and uniformly auto-enable both HCE and UID cards when active");
+  const emuSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/emulation_controller.mjs"), "utf8");
+  const body = extractBraceBlock(emuSrc, "function switchFocusCard(");
+  assert.equal(body.includes("if (!appState.focusAutoEmulate)"), true, "Fullscreen swipe must honor manual stop for all cards and uniformly auto-enable both HCE and UID cards when active");
   assert.equal(body.includes('setDesiredEmulation("off");'), true);
 });
 
 
 test("43. v3.1.0 (330): fullscreen swipe honors manual stop vs active non-UID carry-over (focusAutoEmulate) + bulletproof launchVeil dismissal & WebView renderer crash recovery", () => {
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("let focusAutoEmulate = false;"), true);
-  assert.equal(appSrc.includes('setDesiredEmulation("root", nextCard.id)'), true);
+  const stateSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app_state.mjs"), "utf8");
+  const emuSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/emulation_controller.mjs"), "utf8");
+  assert.equal(stateSrc.includes("focusAutoEmulate: false"), true);
+  assert.equal(emuSrc.includes('setDesiredEmulation("root", nextCard.id)'), true);
   assert.equal(appSrc.includes("setTimeout(finishBoot, 120);"), true, "Boot reveal must have rAF-throttle fallback");
 
   const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
@@ -1481,19 +1498,20 @@ test("46. v3.1.0 (333): clear form on new scan, keep UID input visible in uid ki
 
   // 2. Form reset on new scan + UID box visibility fix + recordRead bank/transit filter
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("function resetCreateFormInputs(deleteStagedBg = true)"), true);
-  assert.equal(
-    appSrc.includes("function applyScannedInfoToForm(info, fromHistory = false) {\n  if (!info) return;\n  resetCreateFormInputs(true);"),
-    true,
+  const readSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/read_controller.mjs"), "utf8");
+  assert.equal(readSrc.includes("function resetCreateFormInputs(deleteStagedBg = true)"), true);
+  const applyScanBody = extractBraceBlock(readSrc, "function applyScannedInfoToForm(");
+  assert.ok(
+    applyScanBody.indexOf("if (!info) return;") < applyScanBody.indexOf("resetCreateFormInputs(true);"),
     "Scanning a new card must clear previous form inputs"
   );
   assert.equal(
-    appSrc.includes('grp.hidden = !(currentKind === "uid" || (Boolean(scannedData) && !isUnfilledTransit));'),
+    readSrc.includes('grp.hidden = !(appState.currentKind === "uid" || (Boolean(appState.scannedData) && !isUnfilledTransit));'),
     true,
     "Pure UID kind must keep UID input visible even when an unfilled bank/transit card is scanned"
   );
   assert.equal(
-    appSrc.includes("if (!info || info.transitInfo?.ok || (!info.uid && !info.hasNdef)) return;"),
+    readSrc.includes("if (!info || info.transitInfo?.ok || (!info.uid && !info.hasNdef)) return;"),
     true,
     "recordRead must skip bank/transit cards"
   );
@@ -1531,12 +1549,11 @@ test("47. v3.1.0 (334): Root UID fast switching (single-su probe, path cache, me
   assert.equal(syncSrc.includes('hwState.activeRootCardId = "";'), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  const s = appSrc.indexOf("function switchFocusCard(");
-  const e = appSrc.indexOf("\n(() => {", s);
-  const sfcBody = appSrc.slice(s, e);
+  const emuSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/emulation_controller.mjs"), "utf8");
+  const sfcBody = extractBraceBlock(emuSrc, "function switchFocusCard(");
   assert.equal(sfcBody.includes('setDesiredEmulation("root", nextCard.id)'), true, "Fullscreen swipe must uniformly auto-start UID cards when active");
-  assert.equal(sfcBody.includes("if (!focusAutoEmulate)"), true, "Manual stop must keep both HCE and UID cards off during swipe");
-  assert.equal(appSrc.includes("if (!rootProbedOnce || !res?.ok) {\n      bridge?.probeRootAsync();\n    }"), true, "Must not run redundant probeRootAsync after every successful Root switch");
+  assert.equal(sfcBody.includes("if (!appState.focusAutoEmulate)"), true, "Manual stop must keep both HCE and UID cards off during swipe");
+  assert.equal(appSrc.includes("if (!appState.rootProbedOnce || !res?.ok) {\n      bridge?.probeRootAsync();\n    }"), true, "Must not run redundant probeRootAsync after every successful Root switch");
 });
 
 
@@ -1642,11 +1659,12 @@ test("49. v3.1.0 (336): real payment URI protocols (PayPal currency, Venmo/Bitco
   assert.equal(css.includes("dialog.select-sheet-dialog"), true);
 
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes("function enhanceSelectElement(sel)"), true);
-  assert.equal(appSrc.includes("if (selectSheetOpen) { closeSelectSheet(); return; }"), true);
+  const csSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/custom_select.mjs"), "utf8");
+  assert.equal(csSrc.includes("function enhanceSelectElement(sel)"), true);
+  assert.equal(appSrc.includes("if (appState.selectSheetOpen) { ctrls.customSelect?.closeSelectSheet?.(); return; }"), true);
   assert.ok(
-    appSrc.indexOf("let selectSheetOpen = false;") < appSrc.indexOf("function syncPageScrollLock()"),
-    "selectSheetOpen must be declared BEFORE syncPageScrollLock/syncBackInterceptor to prevent ESM TDZ startup crash"
+    appSrc.indexOf("const appState = createAppState();") < appSrc.indexOf("function syncPageScrollLock()"),
+    "appState (holding selectSheetOpen) must be initialized BEFORE syncPageScrollLock/syncBackInterceptor to prevent ESM TDZ startup crash"
   );
 
   // 3. Android WebView Autofill suppression (eliminates unrelated nickname/account popups on inputs)
@@ -1713,8 +1731,8 @@ test("50. v3.1.0 (338): frequency-first & paired ordering for Settings, NFC Tool
   assert.equal(privPane.includes("Android Keystore"), true);
   assert.equal(privPane.includes("2026 年 12 月 28 日"), true);
 
-  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
-  assert.equal(appSrc.includes('/blob/main/PRIVACY.md'), true);
+  const settingsSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/settings_controller.mjs"), "utf8");
+  assert.equal(settingsSrc.includes('/blob/main/PRIVACY.md'), true);
 
   // 5. MifareClassicEngine auth catches log via Log.w + zero silent empty catches across Kotlin & Web JS
   const m1Kt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MifareClassicEngine.kt"), "utf8");
@@ -1783,4 +1801,70 @@ test("51. v3.1.0 (341): F-02 unified VaultWebBridge lock guard + unused bridge c
   assert.equal(confirmBody.includes('.setPositiveButton("确认执行")'), true);
   assert.equal(confirmBody.includes("if (appLockManager.needsUnlockOnResume())"), true, "Positive confirmation must re-verify app lock state before execution");
   assert.equal(confirmBody.includes("pendingAutoConfirmDialog = dialog"), true);
+});
+
+
+test("52. v3.1.0 (342): app.mjs domain modularization (10-module unidirectional DAG, zero circular imports, centralized appState, zero top-level let in app.mjs)", async () => {
+  const webDir = path.resolve("app/src/main/assets/web");
+  const expectedModules = [
+    "app_state.mjs",
+    "custom_select.mjs",
+    "share_qr.mjs",
+    "emulation_controller.mjs",
+    "wallet_controller.mjs",
+    "write_controller.mjs",
+    "read_controller.mjs",
+    "card_editor_controller.mjs",
+    "settings_controller.mjs",
+    "app.mjs",
+  ];
+  for (const mod of expectedModules) {
+    assert.equal(fs.existsSync(path.join(webDir, mod)), true, `Expected split module ${mod}`);
+  }
+
+  // 1. app.mjs drastically reduced (< 1200 lines) with ZERO top-level mutable let declarations
+  const appSrc = fs.readFileSync(path.join(webDir, "app.mjs"), "utf8");
+  const appLines = appSrc.split("\n");
+  assert.ok(appLines.length < 1200, `app.mjs should remain a lean bootstrapper (<1200 lines, got ${appLines.length})`);
+  const topLevelLets = appLines.filter((l) => /^let\s+/.test(l));
+  assert.equal(topLevelLets.length, 0, `app.mjs must have 0 scattered top-level let declarations (found: ${topLevelLets.join("; ")})`);
+
+  // 2. Strict DAG check across ALL .mjs/.js files in web/ (ZERO circular imports!)
+  const files = fs.readdirSync(webDir).filter((f) => f.endsWith(".mjs") || f.endsWith(".js"));
+  const graph = new Map(files.map((f) => [f, []]));
+  const indeg = new Map(files.map((f) => [f, 0]));
+  for (const fn of files) {
+    const src = fs.readFileSync(path.join(webDir, fn), "utf8");
+    for (const m of src.matchAll(/from\s+["']\.\/([^"']+)["']/g)) {
+      const target = m[1];
+      assert.ok(graph.has(target), `Broken relative import ./${target} in ${fn}`);
+      graph.get(fn).push(target);
+      indeg.set(target, indeg.get(target) + 1);
+    }
+  }
+  const queue = files.filter((f) => indeg.get(f) === 0);
+  let visited = 0;
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    visited += 1;
+    for (const nxt of graph.get(cur)) {
+      indeg.set(nxt, indeg.get(nxt) - 1);
+      if (indeg.get(nxt) === 0) queue.push(nxt);
+    }
+  }
+  assert.equal(visited, files.length, `Circular ES module import detected! Visited ${visited}/${files.length}`);
+
+  // 3. Behavioral verification of extracted app_state.mjs module
+  const stateMod = await import("../app/src/main/assets/web/app_state.mjs");
+  const st = stateMod.createAppState();
+  assert.equal(st.currentTab, "cards");
+  assert.equal(st.selectSheetOpen, false);
+  assert.equal(st.focusAutoEmulate, false);
+  assert.deepEqual(st.desiredEmulation, { mode: "off", cardId: "" });
+  assert.equal(stateMod.normalizeUidInput("04a1b2c3").uid, "04:A1:B2:C3");
+  assert.equal(stateMod.normalizeUidInput("123").ok, false);
+  assert.equal(stateMod.kindLabel("wifi"), "WI-FI");
+  assert.equal(stateMod.base64ByteLength("AAAA"), 3);
+  assert.equal(stateMod.nextAutoCardName("门禁卡", [{ name: "门禁卡1" }]), "门禁卡2");
+  assert.equal(stateMod.computeUidMeta("04:A1:B2:C3").valid, true);
 });
