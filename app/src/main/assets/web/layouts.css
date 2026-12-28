@@ -315,7 +315,18 @@ html.large-type[data-layout="stack"] #focus-card-name {
 
 #focus-card { box-shadow: none !important; }
 
-/* Apple-inspired Top Warm-Porcelain Floating Capsule Notification */
+/* Bottom Floating Capsule Notification (clears dock & adapts to detail/focus/landscape) */
+[data-dock="fixed"] #app-toast.app-toast {
+  bottom: calc(var(--safe-bottom) + 76px);
+}
+:is(.in-detail, .is-focus-open) #app-toast.app-toast {
+  bottom: calc(var(--safe-bottom) + 28px);
+}
+@media (min-width: 720px), (orientation: landscape) and (min-width: 560px) {
+  #app-toast.app-toast {
+    bottom: calc(var(--safe-bottom) + 28px);
+  }
+}
 #app-toast.app-toast {
   display: inline-flex;
   align-items: center;
@@ -323,10 +334,10 @@ html.large-type[data-layout="stack"] #focus-card-name {
   gap: 8px;
   width: max-content;
   max-width: min(calc(100vw - 32px), 356px);
-  top: calc(var(--safe-top) + 12px);
-  bottom: auto;
+  top: auto;
+  bottom: calc(var(--safe-bottom) + 84px);
   z-index: 140;
-  transform: translate3d(-50%, -12px, 0) scale(0.96);
+  transform: translate3d(-50%, 10px, 0) scale(0.96);
   padding: 10px 16px;
   border-radius: 20px;
   font-size: 0.8125rem;

@@ -315,7 +315,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 322 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 323 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -538,7 +538,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 322"), true);
+  assert.equal(gradle.includes("versionCode = 323"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -972,4 +972,33 @@ test("35. v3.1.0 (322) Final Streamline + Autofill Off + Bank Card Privacy/Manua
   const proSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/pro_tools.mjs"), "utf8");
   assert.equal(proSrc.includes("function buildTransitCardName(res)"), true);
   assert.equal(proSrc.includes("lookupStickerAsset(res.uid, res)"), true, "Unified checkup must verify live sticker asset");
+});
+
+
+test("36. v3.1.0 (323): restore lab clearTemplateForm/updateMusicPreview (fix dock), card-form autocomplete=off, remove #stop-focus, Root stop auto-restore, bottom toast & trim Root copy", () => {
+  const labSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/lab.mjs"), "utf8");
+  assert.equal(labSrc.includes("function clearTemplateForm("), true, "clearTemplateForm must be defined in lab.mjs");
+  assert.equal(labSrc.includes("function updateMusicPreview("), true, "updateMusicPreview must be defined in lab.mjs");
+
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('<form id="card-form" class="clean-form" autocomplete="off">'), true);
+  assert.equal(html.includes('id="stop-focus"'), false, "Disabled 处理中 button must be removed");
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("stop-focus"), false, "No leftover stop-focus references in app.mjs");
+  assert.equal(appSrc.includes('rootEl.classList.add("is-focus-open")'), true);
+  assert.equal(appSrc.includes('rootEl.classList.remove("is-focus-open")'), true);
+  assert.equal(appSrc.includes("const needsRootRestore = Boolean(hwState.activeRootCardId || hwState.activeRootUid);"), true);
+  assert.equal(appSrc.includes("const isRootActive = Boolean(hwState.activeRootCardId || hwState.activeRootUid);"), true);
+  assert.equal(appSrc.includes("else if (delId === hwState.activeRootCardId)"), true);
+
+  const lcss = fs.readFileSync(path.resolve("app/src/main/assets/web/layouts.css"), "utf8");
+  assert.equal(lcss.includes("bottom: calc(var(--safe-bottom) + 84px);"), true, "Toast must anchor at bottom above floating dock");
+  assert.equal(lcss.includes("top: calc(var(--safe-top) + 12px);"), false, "Top toast rule must be removed");
+
+  const stylesCss = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(stylesCss.includes("#stop-focus"), false);
+
+  const rootKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/RootUidEngine.kt"), "utf8");
+  assert.equal(rootKt.includes("可随时一键还原"), false, "Redundant （可随时一键还原） suffix must be removed");
 });

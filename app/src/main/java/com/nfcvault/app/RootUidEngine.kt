@@ -236,7 +236,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             put("ok", true)
             put("uid", uidFormatted)
             put("targetPath", targetPath)
-            put("message", "已应用静态 UID：$uidFormatted（可随时一键还原）")
+            put("message", "已应用静态 UID：$uidFormatted")
             put("log", logs.joinToString("\n"))
         }
     }

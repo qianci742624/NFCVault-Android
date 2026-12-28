@@ -1144,7 +1144,6 @@ for (const btn of dockButtons) {
 for (const btn of splitButtons) {
   btn.addEventListener("click", () => selectSplitTab(btn.dataset.splitTab, true));
 }
-el("stop-focus").addEventListener("click", () => stopAllEmulationAndCloseFocus());
 el("add-card")?.addEventListener("click", () => {
   selectTab("read");
   window.scrollTo(0, 0);
@@ -1470,6 +1469,7 @@ function bindStackCardGestures(cardEl, cardIndex, card, visibleCards = cards) {
           renderFocusStage();
           el("focus-stage").classList.add("is-open");
           el("focus-stage").setAttribute("aria-hidden", "false");
+          rootEl.classList.add("is-focus-open");
           motion.focus(focusCardId, true);
           try { bridge?.setKeepScreenOn?.(Boolean(userSettings.keepAwake)); } catch (err) { logError("app", err); }
           syncBackInterceptor();
@@ -1575,6 +1575,7 @@ function settleTransition(timeout = false) {
   if (!isErr) {
     if (op.isRestore) {
       hwState.activeRootCardId = "";
+      hwState.activeRootUid = "";
     } else if (op.targetCardId) {
       hwState.activeRootCardId = op.targetCardId;
       rootAvailable = true;
@@ -1639,12 +1640,13 @@ function changeUid(card = null) {
 function stopEmulationOnly(withHaptic = false) {
   cancelFocusRootAutoStart();
   hwState.lastApduStatus = "";
-  const prevRootCard = hwState.activeRootCardId;
+  const needsRootRestore = Boolean(hwState.activeRootCardId || hwState.activeRootUid);
   hwState.activeHceId = "";
   hwState.activeRootCardId = "";
+  hwState.activeRootUid = "";
   inlineCardId = "";
   try { bridge?.stopHceEmulation?.(); } catch (err) { logError("app.stopHce", err); }
-  if (prevRootCard) {
+  if (needsRootRestore) {
     changeUid(null);
   }
   if (withHaptic) emitHaptic(false);
@@ -1747,6 +1749,7 @@ function startEmulatingCard(card) {
   renderFocusStage();
   el("focus-stage").classList.add("is-open");
   el("focus-stage").setAttribute("aria-hidden", "false");
+  rootEl.classList.add("is-focus-open");
   motion.focus(focusCardId, true);
 
   // Defer synchronous Android WebView IPC bridge calls by 1 frame so GPU animation starts with 0ms stall!
@@ -1776,10 +1779,11 @@ function stopAllEmulationAndCloseFocus(releaseRect = null) {
   cancelFocusAnimations();
   const token = ++focusSessionToken;
   const closingId = focusCardId;
-  const keepInline = Boolean(closingId && closingId === inlineCardId);
+  const isRootActive = Boolean(hwState.activeRootCardId || hwState.activeRootUid);
+  const keepInline = !isRootActive && Boolean(closingId && closingId === inlineCardId);
   const active = Boolean(
     (closingId && [hwState.activeRootCardId, hwState.activeHceId].includes(closingId)) ||
-    hwState.activeRootCardId ||
+    isRootActive ||
     hwState.activeHceId
   );
   focusCardId = null;
@@ -1787,6 +1791,7 @@ function stopAllEmulationAndCloseFocus(releaseRect = null) {
   el("focus-beacon").classList.remove("is-tapped");
   el("focus-stage").classList.remove("is-open");
   el("focus-stage").setAttribute("aria-hidden", "true");
+  rootEl.classList.remove("is-focus-open");
   motion.focus(closingId, false, releaseRect);
 
   // Defer native teardown IPC by 1 frame so close flight launches immediately on the GPU compositor!
@@ -1878,9 +1883,6 @@ function renderFocusStage() {
   const noRoot = rootProbedOnce && !rootAvailable;
   el("start-uid").hidden = !preview || !!transition || autoPending || noRoot;
   el("start-uid").disabled = !hwState.nfcEnabled;
-  el("stop-focus").hidden = !transition;
-  el("stop-focus").disabled = true;
-  el("stop-focus").textContent = "处理中…";
   if (transition) {
     el("focus-status").textContent = transition.label;
   } else if (!hwState.nfcEnabled) {
@@ -4229,11 +4231,20 @@ function triggerCardUidSim(card, onBeforeRun) {
   if (!card || !card.uid) return;
   const restore = card.id === hwState.activeRootCardId;
   if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
-  confirmTask(restore ? "还原系统 UID" : "Root 模拟",
+  if (restore) {
+    onBeforeRun?.();
+    hwState.activeRootCardId = "";
+    hwState.activeRootUid = "";
+    inlineCardId = "";
+    syncWalletBadges();
+    changeUid(null);
+    return;
+  }
+  confirmTask("Root 模拟",
     "此操作会重启系统 NFC，期间刷卡会暂时中断。", "继续", () => {
     onBeforeRun?.();
-    if (!restore && !focusCardId && !card.ndefBase64) startEmulatingCard(card);
-    changeUid(restore ? null : card);
+    if (!focusCardId && !card.ndefBase64) startEmulatingCard(card);
+    changeUid(card);
   });
 }
 
@@ -4248,6 +4259,11 @@ function deleteCardById(delId) {
   if (!ok) return;
   if (delId === focusCardId) {
     stopAllEmulationAndCloseFocus();
+  } else if (delId === hwState.activeRootCardId) {
+    hwState.activeRootCardId = "";
+    hwState.activeRootUid = "";
+    inlineCardId = "";
+    changeUid(null);
   } else if (delId === hwState.activeHceId) {
     hwState.lastApduStatus = "";
     bridge?.stopHceEmulation();
@@ -4619,6 +4635,7 @@ window.__vaultEvents = {
     Object.assign(hwState, state);
     if (transition?.isRestore) {
       hwState.activeRootCardId = "";
+      hwState.activeRootUid = "";
     }
     if (!hwState.writeMode) {
       writeSessionCtrl.markHardwareIdle(() => {
@@ -4629,8 +4646,6 @@ window.__vaultEvents = {
       inlineCardId = "";
     } else if (hwState.activeHceId && hwState.activeHceId !== prevHceId && !focusCardId) {
       inlineCardId = hwState.activeHceId;
-    } else if (hwState.activeRootCardId && hwState.activeRootCardId !== prevRootId && !focusCardId) {
-      inlineCardId = hwState.activeRootCardId;
     }
     const nfcOn = Boolean(hwState.nfcSupported && hwState.nfcEnabled);
     settleTransition();

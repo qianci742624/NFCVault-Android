@@ -1791,7 +1791,8 @@ section.tab-panel.is-active {
 .app-toast {
   position: fixed;
   left: 50%;
-  top: calc(var(--safe-top) + 58px);
+  top: auto;
+  bottom: calc(var(--safe-bottom) + 84px);
   z-index: 90;
   max-width: min(360px, calc(100vw - 32px));
   padding: 9px 16px;
@@ -1804,7 +1805,7 @@ section.tab-panel.is-active {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: translate3d(-50%, -8px, 0) scale(0.96);
+  transform: translate3d(-50%, 10px, 0) scale(0.96);
   transition: opacity 0.22s ease, transform 0.26s var(--ease-spring), visibility 0.22s linear;
   text-align: center;
   overflow-wrap: anywhere;
@@ -2044,7 +2045,6 @@ body { background-image:none; }
 .focus-stage[data-active-theme="pearl"]    { --stage-tint: #787b86; }
 .focus-stage:not(.is-open) .beacon-pulse,
 .focus-stage:not(.is-open) .focus-beacon::after { animation-play-state: paused; }
-#stop-focus { margin-top:10px; width:min(100%,220px); border-radius:32px; opacity:.88; }
 .radar-icon { position:relative; }
 .is-scanning .radar-icon::before,.is-scanning .radar-icon::after {
   content:""; position:absolute; inset:0; border:1px solid var(--accent); border-radius:inherit;
@@ -2231,8 +2231,7 @@ body { background-image:none; }
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }
-.focus-meta #start-uid,
-.focus-meta #stop-focus {
+.focus-meta #start-uid {
   margin: 16px auto 0;
   width: auto;
   min-width: 0;

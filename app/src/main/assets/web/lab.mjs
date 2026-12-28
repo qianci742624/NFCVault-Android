@@ -472,6 +472,51 @@ export function createLabController(ctx) {
     showToast(`已将「${newCard.name}」存入卡包`, false);
   });
 
+  function updateMusicPreview() {
+    const rawInput = (el("lab-tpl-url")?.value || "").trim();
+    const rowEl = el("lab-tpl-preview-row");
+    const previewEl = el("lab-tpl-preview");
+    const copyBtn = el("lab-tpl-copy-scheme");
+    if (!rawInput) {
+      lastMusicDirectScheme = "";
+      if (rowEl) rowEl.hidden = true;
+      if (previewEl) previewEl.textContent = "";
+      if (copyBtn) copyBtn.hidden = true;
+      onInlineFormMutated?.();
+      return;
+    }
+    const resolved = resolveMusicCardTarget(rawInput);
+    if (!resolved) {
+      lastMusicDirectScheme = "";
+      if (rowEl) rowEl.hidden = true;
+      if (previewEl) previewEl.textContent = "";
+      if (copyBtn) copyBtn.hidden = true;
+      onInlineFormMutated?.();
+      return;
+    }
+    lastMusicDirectScheme = resolved.directScheme || "";
+    if (rowEl) rowEl.hidden = false;
+    if (previewEl) previewEl.textContent = resolved.note || "";
+    if (copyBtn) copyBtn.hidden = !lastMusicDirectScheme;
+    onInlineFormMutated?.();
+  }
+
+  function clearTemplateForm(kind = "") {
+    if (!kind || kind === "music-tpl") {
+      if (el("lab-tpl-url")) el("lab-tpl-url").value = "";
+      lastMusicDirectScheme = "";
+      if (el("lab-tpl-preview-row")) el("lab-tpl-preview-row").hidden = true;
+      if (el("lab-tpl-preview")) el("lab-tpl-preview").textContent = "";
+      if (el("lab-tpl-copy-scheme")) el("lab-tpl-copy-scheme").hidden = true;
+    }
+    if (!kind || kind === "vcard-wifi") {
+      for (const id of ["lab-vc-name", "lab-vc-phone", "lab-vc-email", "lab-vc-url", "lab-wf-ssid", "lab-wf-pass"]) {
+        if (el(id)) el(id).value = "";
+      }
+      setLabStatus("lab-hce-status", "");
+    }
+  }
+
   el("lab-tpl-url")?.addEventListener("input", updateMusicPreview);
 
   el("lab-tpl-copy-scheme")?.addEventListener("click", () => {
