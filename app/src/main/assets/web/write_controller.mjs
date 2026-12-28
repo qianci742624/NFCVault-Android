@@ -495,8 +495,10 @@ export function createWriteController(ctx) {
     if (hwState.writeMode || writeSessionCtrl.isLocked()) {
       appState.pendingStickerSync = null;
       writeSessionCtrl.stop();
-      bridge?.stopWriteMode();
+      hwState.writeMode = false;
+      hwState.writeLabel = "";
       updateWriteUi();
+      bridge?.stopWriteMode();
       emitHaptic(false);
       return;
     }

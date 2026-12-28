@@ -368,7 +368,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 344 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 345 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -594,7 +594,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 344"), true);
+  assert.equal(gradle.includes("versionCode = 345"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -1955,4 +1955,19 @@ test("54. v3.1.0 (344): fix cold-start createMotion-before-setupAppearance (#mot
   assert.equal(bootSrc.includes('window.addEventListener("unhandledrejection"'), true);
   assert.equal(bootSrc.includes('root.classList.remove("is-booting")'), true);
   assert.equal(bootSrc.includes('document.getElementById("wallet-tip")'), true);
+});
+
+
+test("55. v3.1.0 (345): fix stop-read & stop-write radar card flash (remove #radar-box:active opacity bounce, scope active tint to :not(.is-scanning), optimistic hwState.writeMode reset)", () => {
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes("#radar-box:active"), false, "Legacy #radar-box:active opacity bounce must be removed");
+  assert.equal(css.includes(".radar-box.is-interactive:active:not([aria-disabled=\"true\"]) {\n  transform: scale(0.988);\n}"), true);
+  assert.equal(css.includes(".radar-box.is-interactive:not(.is-scanning):active:not([aria-disabled=\"true\"])"), true, "Active press background tint must not darken scanning state");
+
+  const writeSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/write_controller.mjs"), "utf8");
+  const twm = extractBraceBlock(writeSrc, "function toggleWriteMode(");
+  const idxReset = twm.indexOf("hwState.writeMode = false;");
+  const idxUi = twm.indexOf("updateWriteUi();", idxReset);
+  const idxStop = twm.indexOf("bridge?.stopWriteMode();", idxReset);
+  assert.ok(idxReset > 0 && idxUi > idxReset && idxStop > idxUi, "toggleWriteMode stop must optimistically clear hwState.writeMode before updateWriteUi() & native stop");
 });

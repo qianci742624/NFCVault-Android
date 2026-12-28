@@ -2441,8 +2441,6 @@ button.menu-row:active:not(:disabled), button.tool:active:not(:disabled) { backg
   opacity: 0.86;
 }
 
-#radar-box { cursor: pointer; }
-#radar-box:active { opacity: 0.84; }
 .log-entry.is-clickable {
   cursor: pointer;
   display: flex;
@@ -4019,9 +4017,12 @@ section.surface.read-history-card {
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
-  transition: border-color 0.2s ease, background-color 0.14s ease;
+  transition: transform 0.14s ease, border-color 0.2s ease, background-color 0.2s ease;
 }
 .radar-box.is-interactive:active:not([aria-disabled="true"]) {
+  transform: scale(0.988);
+}
+.radar-box.is-interactive:not(.is-scanning):active:not([aria-disabled="true"]) {
   background: color-mix(in srgb, var(--accent) 11%, var(--well));
 }
 .radar-box.is-interactive[aria-disabled="true"] {
