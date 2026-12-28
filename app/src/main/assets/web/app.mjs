@@ -1549,6 +1549,7 @@ let transition = null;
 // Decoupled target-state convergence: UI interactions NEVER block on Root HAL restarts.
 let desiredEmulation = { mode: "off", cardId: "" }; // mode: "off" | "hce" | "root"
 let emulationIntentDirty = false;
+let focusAutoEmulate = false;
 
 function getDesiredCard() {
   return desiredEmulation.cardId ? (cards.find((c) => c.id === desiredEmulation.cardId) || null) : null;
@@ -1876,12 +1877,15 @@ function startEmulatingCard(card) {
 
   // Option 1: tapping a card into fullscreen auto-targets emulation (HCE or Root), always interruptible!
   if (card.ndefBase64) {
+    focusAutoEmulate = true;
     desiredEmulation = { mode: "hce", cardId: card.id };
     emulationIntentDirty = true;
   } else if (card.uid && (hwState.nfcEnabled || transition) && (!rootProbedOnce || rootAvailable)) {
+    focusAutoEmulate = true;
     desiredEmulation = { mode: "root", cardId: card.id };
     emulationIntentDirty = true;
   } else {
+    focusAutoEmulate = false;
     desiredEmulation = { mode: "off", cardId: "" };
     emulationIntentDirty = true;
   }
@@ -1920,6 +1924,7 @@ function stopAllEmulationAndCloseFocus(releaseRect = null) {
   );
   const keepInline = !isRootInvolved && Boolean(closingId && closingId === inlineCardId);
   focusCardId = null;
+  focusAutoEmulate = false;
   el("focus-tap-badge").classList.remove("is-visible");
   el("focus-beacon").classList.remove("is-tapped");
   el("focus-stage").classList.remove("is-open");
@@ -2093,8 +2098,9 @@ function switchFocusCard(delta) {
   focusCardId = nextCard.id;
   hwState.lastApduStatus = "";
 
-  // Sliding to an HCE card targets HCE; sliding to a UID card stays idle (manual tap on beacon to start)
-  if (nextCard.ndefBase64) {
+  // Swipe rule: if manually turned off, swiping stays off for ALL cards;
+  // if turned on, non-UID (HCE) cards auto-enable while UID cards stay off (manual start via beacon).
+  if (focusAutoEmulate && nextCard.ndefBase64) {
     setDesiredEmulation("hce", nextCard.id);
   } else {
     setDesiredEmulation("off");
@@ -4631,6 +4637,7 @@ function toggleFocusBeacon() {
   if (isDesiredThis || isSettledActive) {
     hwState.lastApduStatus = "";
     if (inlineCardId === card.id) inlineCardId = "";
+    focusAutoEmulate = false;
     emitHaptic(false);
     setDesiredEmulation("off");
     reconcileEmulation(card.id);
@@ -4638,6 +4645,7 @@ function toggleFocusBeacon() {
   }
   if (card.ndefBase64) {
     hwState.lastApduStatus = "";
+    focusAutoEmulate = true;
     emitHaptic(false);
     setDesiredEmulation("hce", card.id);
     reconcileEmulation();
@@ -4649,6 +4657,7 @@ function toggleFocusBeacon() {
       return;
     }
     hwState.lastApduStatus = "";
+    focusAutoEmulate = true;
     emitHaptic(false);
     setDesiredEmulation("root", card.id);
     reconcileEmulation();
@@ -6132,6 +6141,7 @@ syncCtrl = initSyncAndSecurity({
   },
   onExternalHceStopped: () => {
     if (desiredEmulation.mode === "hce") {
+      focusAutoEmulate = false;
       desiredEmulation = { mode: "off", cardId: "" };
       emulationIntentDirty = false;
     }
@@ -6257,15 +6267,18 @@ function checkFirstLaunchDisclaimer() {
   checkFirstLaunchDisclaimer();
 })();
 
-requestAnimationFrame(() =>
-  requestAnimationFrame(() => {
+(() => {
+  let readyNotified = false;
+  const finishBoot = () => {
+    if (readyNotified) return;
+    readyNotified = true;
     try {
       bridge?.onAppReady?.();
     } catch (err) {
       logError("onAppReady", err);
     }
-    requestAnimationFrame(() => {
-      rootEl.classList.remove("is-booting");
-    });
-  })
-);
+    rootEl.classList.remove("is-booting");
+  };
+  requestAnimationFrame(finishBoot);
+  setTimeout(finishBoot, 120);
+})();

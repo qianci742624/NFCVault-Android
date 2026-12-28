@@ -512,7 +512,7 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   place-items: center;
   transition: background-color 0.25s ease, color 0.25s ease, transform 0.25s var(--ease-spring);
 }
-:root[data-effective="dark"] .focus-beacon {
+:root[data-effective="dark"] .focus-beacon[data-state="active"] {
   background: rgba(52, 211, 153, 0.15);
   color: #34d399;
 }
@@ -1935,7 +1935,7 @@ body { background-image:none; }
   will-change: opacity, transform;
   transition: opacity 110ms ease, transform 130ms ease, background-color 220ms ease, color 220ms ease, box-shadow 220ms ease;
 }
-:root[data-effective="dark"] .focus-stage .focus-beacon {
+:root[data-effective="dark"] .focus-stage .focus-beacon[data-state="active"] {
   background: rgba(52, 211, 153, 0.16);
   color: #34d399;
 }
@@ -2034,7 +2034,11 @@ body { background-image:none; }
 .focus-stage[data-active-theme="clay"]     { --stage-tint: #b8685c; }
 .focus-stage[data-active-theme="pearl"]    { --stage-tint: #787b86; }
 .focus-stage:not(.is-open) .beacon-pulse,
-.focus-stage:not(.is-open) .focus-beacon::after { animation-play-state: paused; }
+.focus-stage:not(.is-open) .focus-beacon::after,
+.focus-stage:not(.is-open) .beacon-dots i,
+.focus-stage.is-closing .beacon-dots i { animation-play-state: paused; }
+.focus-stage:not(.is-open) .focus-beacon,
+.focus-stage.is-closing .focus-beacon { animation: none !important; }
 .radar-icon { position:relative; }
 .is-scanning .radar-icon::before,.is-scanning .radar-icon::after {
   content:""; position:absolute; inset:0; border:1px solid var(--accent); border-radius:inherit;
@@ -4454,6 +4458,8 @@ button.focus-beacon:active {
   background: color-mix(in srgb, var(--accent, #4d608c) 12%, transparent);
   color: var(--accent, #4d608c);
   cursor: pointer;
+}
+.focus-stage.is-open:not(.is-closing) .focus-beacon[data-state="loading"] {
   animation: beaconSoftBreath 1.4s ease-in-out infinite;
 }
 .focus-stage .focus-beacon[data-state="loading"] .beacon-ico-nfc,
@@ -4473,6 +4479,8 @@ button.focus-beacon:active {
 .focus-stage .focus-beacon[data-state="disabled"] {
   background: color-mix(in srgb, var(--text) 6%, transparent);
   color: color-mix(in srgb, var(--text) 32%, transparent);
+}
+.focus-stage.is-open:not(.is-closing) .focus-beacon[data-state="disabled"] {
   opacity: 0.65;
 }
 .focus-stage .focus-beacon[data-state="disabled"] .beacon-ico-nfc,

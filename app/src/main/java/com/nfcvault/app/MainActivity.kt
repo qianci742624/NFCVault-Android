@@ -26,6 +26,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
@@ -72,6 +73,10 @@ class MainActivity : AppCompatActivity() {
     private var lastHapticAtMs: Long = 0L
     private var lastHapticHeavy: Boolean = false
     @Volatile private var uiFirstFrameReady: Boolean = false
+    @Volatile private var pageFinished: Boolean = false
+    private var currentSurfaceBg: Int = Color.parseColor("#111113")
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val launchVeilFallbackRunnable = Runnable { revealWebViewIfNeeded(forceImmediate = true) }
     @Volatile private var pendingImageTarget: String = "create"
     @Volatile private var isPickingExternal: Boolean = false
     private var archivePass: CharArray? = null
@@ -336,6 +341,7 @@ class MainActivity : AppCompatActivity() {
             hapticTick = ::hapticTick
         )
 
+        currentSurfaceBg = initialBg
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(initialBg)
             isHapticFeedbackEnabled = hapticEnabled
@@ -343,44 +349,8 @@ class MainActivity : AppCompatActivity() {
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             }
         }
-        webView = object : WebView(this) {
-            override fun performHapticFeedback(feedbackConstant: Int): Boolean {
-                if (!hapticEnabled) return false
-                if (feedbackConstant == HapticFeedbackConstants.LONG_PRESS &&
-                    hitTestResult.type != HitTestResult.EDIT_TEXT_TYPE
-                ) {
-                    return false
-                }
-                return super.performHapticFeedback(feedbackConstant)
-            }
-
-            override fun performHapticFeedback(feedbackConstant: Int, flags: Int): Boolean {
-                if (!hapticEnabled) return false
-                if (feedbackConstant == HapticFeedbackConstants.LONG_PRESS &&
-                    hitTestResult.type != HitTestResult.EDIT_TEXT_TYPE
-                ) {
-                    return false
-                }
-                return super.performHapticFeedback(feedbackConstant, flags)
-            }
-        }.apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            isHapticFeedbackEnabled = hapticEnabled
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-            }
-            setBackgroundColor(initialBg)
-            overScrollMode = View.OVER_SCROLL_NEVER
-            alpha = 1f
-            setOnLongClickListener { view ->
-                val hit = (view as? WebView)?.hitTestResult
-                hit?.type != WebView.HitTestResult.EDIT_TEXT_TYPE
-            }
-        }
-        rootContainer.addView(webView)
+        webView = buildWebViewInstance(initialBg)
+        rootContainer.addView(webView, 0)
 
         launchVeil = View(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -388,8 +358,8 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(initialBg)
-            isClickable = true
-            isFocusable = true
+            isClickable = false
+            isFocusable = false
         }
         rootContainer.addView(launchVeil)
 
@@ -401,7 +371,7 @@ class MainActivity : AppCompatActivity() {
             setLockedUiState(true, "验证身份以继续访问卡包")
         }
 
-        Handler(Looper.getMainLooper()).postDelayed({ revealWebViewIfNeeded(forceImmediate = true) }, 450L)
+        scheduleLaunchVeilFallback(260L)
 
         setupWindowInsets(rootContainer)
         configureWebView()
@@ -495,11 +465,89 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun buildWebViewInstance(bgColor: Int): WebView {
+        return object : WebView(this) {
+            override fun performHapticFeedback(feedbackConstant: Int): Boolean {
+                if (!hapticEnabled) return false
+                if (feedbackConstant == HapticFeedbackConstants.LONG_PRESS &&
+                    hitTestResult.type != HitTestResult.EDIT_TEXT_TYPE
+                ) {
+                    return false
+                }
+                return super.performHapticFeedback(feedbackConstant)
+            }
+
+            override fun performHapticFeedback(feedbackConstant: Int, flags: Int): Boolean {
+                if (!hapticEnabled) return false
+                if (feedbackConstant == HapticFeedbackConstants.LONG_PRESS &&
+                    hitTestResult.type != HitTestResult.EDIT_TEXT_TYPE
+                ) {
+                    return false
+                }
+                return super.performHapticFeedback(feedbackConstant, flags)
+            }
+        }.apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            isHapticFeedbackEnabled = hapticEnabled
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            }
+            setBackgroundColor(bgColor)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            alpha = 1f
+            setOnLongClickListener { view ->
+                val hit = (view as? WebView)?.hitTestResult
+                hit?.type != WebView.HitTestResult.EDIT_TEXT_TYPE
+            }
+        }
+    }
+
+    private fun scheduleLaunchVeilFallback(delayMs: Long) {
+        mainHandler.removeCallbacks(launchVeilFallbackRunnable)
+        mainHandler.postDelayed(launchVeilFallbackRunnable, delayMs)
+    }
+
+    private fun recoverWebViewAfterRendererCrash() {
+        if (isFinishing || isDestroyed) return
+        Log.w(TAG, "WebView renderer process gone; rebuilding WebView cleanly")
+        val oldView = if (::webView.isInitialized) webView else null
+        try {
+            oldView?.removeJavascriptInterface("NFCVault")
+            if (oldView != null && ::rootContainer.isInitialized) {
+                rootContainer.removeView(oldView)
+            }
+            oldView?.destroy()
+        } catch (_: Exception) {
+        }
+        pageFinished = false
+        uiFirstFrameReady = false
+        visualRevealRequested = false
+        webView = buildWebViewInstance(currentSurfaceBg)
+        if (::rootContainer.isInitialized) {
+            rootContainer.addView(webView, 0)
+        }
+        configureWebView()
+        dismissLaunchVeil()
+        enforceAppLock()
+        webView.onResume()
+        webView.resumeTimers()
+        webView.loadUrl(ENTRY_URL)
+    }
+
     override fun onResume() {
         super.onResume()
         isPickingExternal = false
-        if (uiFirstFrameReady) {
-            dismissLaunchVeil()
+        if (::webView.isInitialized) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
+        if (uiFirstFrameReady || pageFinished) {
+            commitWebViewVisible()
+        } else {
+            scheduleLaunchVeilFallback(240L)
         }
         enforceAppLock()
         nfcController.onResume()
@@ -507,8 +555,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && ::nfcController.isInitialized) {
-            nfcController.syncExternalStateOnFocus()
+        if (hasFocus) {
+            if (uiFirstFrameReady || pageFinished) {
+                commitWebViewVisible()
+            } else {
+                scheduleLaunchVeilFallback(240L)
+            }
+            if (::nfcController.isInitialized) {
+                nfcController.syncExternalStateOnFocus()
+            }
         }
     }
 
@@ -542,6 +597,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(launchVeilFallbackRunnable)
         nfcController.onDestroy(isChangingConfigurations)
         nfcExecutor.shutdownNow()
         bgExecutor.shutdownNow()
@@ -558,6 +614,7 @@ class MainActivity : AppCompatActivity() {
     private var visualRevealRequested = false
 
     private fun dismissLaunchVeil() {
+        mainHandler.removeCallbacks(launchVeilFallbackRunnable)
         if (::launchVeil.isInitialized && launchVeil.visibility != View.GONE) {
             launchVeil.visibility = View.GONE
             (launchVeil.parent as? android.view.ViewGroup)?.removeView(launchVeil)
@@ -609,6 +666,7 @@ class MainActivity : AppCompatActivity() {
             if (hasExplicitBg) {
                 try {
                     val c = Color.parseColor(bgHex)
+                    currentSurfaceBg = c
                     window.decorView.setBackgroundColor(c)
                     if (::rootContainer.isInitialized) rootContainer.setBackgroundColor(c)
                     if (::webView.isInitialized) webView.setBackgroundColor(c)
@@ -1041,10 +1099,25 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest
             ): Boolean = request.url.host != ASSET_HOST
 
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                super.onPageCommitVisible(view, url)
+                commitWebViewVisible()
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
+                pageFinished = true
+                revealWebViewIfNeeded(forceImmediate = true)
                 nfcController.onPageReady()
                 deliverPendingShortcut()
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (::webView.isInitialized && view === webView) {
+                    recoverWebViewAfterRendererCrash()
+                    return true
+                }
+                return super.onRenderProcessGone(view, detail)
             }
         }
     }

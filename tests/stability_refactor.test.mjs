@@ -321,7 +321,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 328 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 330 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -544,7 +544,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 328"), true);
+  assert.equal(gradle.includes("versionCode = 330"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -1181,4 +1181,37 @@ test("41. v3.1.0 (328): Option A haptics (no delayed native Root completion buzz
   const detailIdx = lcss.indexOf(":is(.in-detail, .is-focus-open) #app-toast.app-toast {");
   assert.ok(baseIdx > 0 && fixedIdx > baseIdx && detailIdx > baseIdx, "Override toast rules must come after base #app-toast.app-toast rule");
   assert.equal(lcss.includes("bottom: calc(var(--safe-bottom) + 56px);"), true);
+});
+
+
+test("42. v3.1.0 (329): fix dark-mode green idle/loading beacon specificity, eliminate loading/disabled close ghost residue & unify fullscreen swipe to always land in idle", () => {
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes(':root[data-effective="dark"] .focus-beacon[data-state="active"]'), true);
+  assert.equal(css.includes(':root[data-effective="dark"] .focus-stage .focus-beacon[data-state="active"]'), true);
+  assert.equal(css.includes(':root[data-effective="dark"] .focus-stage .focus-beacon {'), false, "Dark mode green rule must not override idle/loading/disabled states");
+  assert.equal(css.includes(".focus-stage.is-open:not(.is-closing) .focus-beacon[data-state=\"loading\"]"), true, "Loading breath animation must only run while open and not closing");
+  assert.equal(css.includes(".focus-stage.is-closing .focus-beacon { animation: none !important; }"), true, "Closing stage must kill beacon animation immediately to prevent ghost residue");
+  assert.equal(css.includes(".focus-stage.is-open:not(.is-closing) .focus-beacon[data-state=\"disabled\"]"), true, "Disabled opacity must not override closing opacity: 0");
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  const s = appSrc.indexOf("function switchFocusCard(");
+  const e = appSrc.indexOf("\n(() => {", s);
+  const body = appSrc.slice(s, e);
+  assert.equal(body.includes("if (focusAutoEmulate && nextCard.ndefBase64)"), true, "Fullscreen swipe must auto-enable non-UID cards only when active, keeping UID cards off and honoring manual stop");
+  assert.equal(body.includes('setDesiredEmulation("off");'), true);
+});
+
+
+test("43. v3.1.0 (330): fullscreen swipe honors manual stop vs active non-UID carry-over (focusAutoEmulate) + bulletproof launchVeil dismissal & WebView renderer crash recovery", () => {
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("let focusAutoEmulate = false;"), true);
+  assert.equal(appSrc.includes("if (focusAutoEmulate && nextCard.ndefBase64)"), true);
+  assert.equal(appSrc.includes("setTimeout(finishBoot, 120);"), true, "Boot reveal must have rAF-throttle fallback");
+
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes("override fun onPageCommitVisible("), true, "Must dismiss launchVeil immediately on first committed frame");
+  assert.equal(mainKt.includes("override fun onRenderProcessGone("), true, "Must recover WebView cleanly if OS kills renderer in background");
+  assert.equal(mainKt.includes("private fun recoverWebViewAfterRendererCrash()"), true);
+  assert.equal(mainKt.includes("webView.onResume()"), true, "Must resume WebView compositor on Activity resume");
+  assert.equal(mainKt.includes("isClickable = false"), true, "launchVeil must not block touch input");
 });
