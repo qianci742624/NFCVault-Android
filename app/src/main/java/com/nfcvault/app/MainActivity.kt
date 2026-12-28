@@ -1152,14 +1152,9 @@ class MainActivity : AppCompatActivity() {
 
             val summaryBody = buildString {
                 append("外部链接请求执行「").append(preview.title).append("」（共 ")
-                append(preview.stepCount).append(" 步）：
-
-")
-                append(preview.summaryLines.joinToString("
-"))
-                append("
-
-如非本人主动触发，请点取消。")
+                append(preview.stepCount).append(" 步）：\n\n")
+                append(preview.summaryLines.joinToString("\n"))
+                append("\n\n如非本人主动触发，请点取消。")
             }
             val decided = AtomicBoolean(false)
             val notifyCancelled = {
