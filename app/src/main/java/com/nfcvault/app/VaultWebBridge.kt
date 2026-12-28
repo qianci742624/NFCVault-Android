@@ -450,7 +450,7 @@ internal class VaultWebBridge(
                         .put("message", e.message ?: "本地卡库读取异常，已阻止上传以防覆盖云端备份")
                         .toString()
                 )
-                return@execute
+                return@executeSafe
             }
             val res = webDavManager.uploadEncrypted(snapshotJson)
             res.put("opId", opId)
@@ -473,7 +473,7 @@ internal class VaultWebBridge(
                     "onWebDavResult",
                     JSONObject().put("ok", false).put("opId", opId).put("message", err).toString()
                 )
-                return@execute
+                return@executeSafe
             }
             try {
                 val preview = archive.previewFromJson(plainJson)
