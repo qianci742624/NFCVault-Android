@@ -368,7 +368,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 343 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 344 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -594,7 +594,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 343"), true);
+  assert.equal(gradle.includes("versionCode = 344"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -1926,4 +1926,33 @@ test("53. v3.1.0 (343): fix real-data cold-start bare refs (settings_controller 
   assert.equal(stateMod.normalizeBgStyle(realCards[2].bgStyle).hideName, true);
   assert.equal(stateMod.isLightHex("#ffffff"), true);
   assert.equal(stateMod.isLightHex("#1a2b3c"), false);
+});
+
+
+test("54. v3.1.0 (344): fix cold-start createMotion-before-setupAppearance (#motion-mode null) crash, hoist runBootStep over all 8 factories, harden motion.mjs & add boot.js global error fail-safe", () => {
+  // 1. Root-cause fix: createSettingsController (setupAppearance -> #motion-mode) MUST execute BEFORE createMotion
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  const idxBootHelper = appSrc.indexOf("function runBootStep(stepName, fn)");
+  const idxCustomSelect = appSrc.indexOf('runBootStep("createCustomSelect"');
+  const idxSettings = appSrc.indexOf('runBootStep("createSettings"');
+  const idxMotion = appSrc.indexOf('runBootStep("createMotion"');
+  assert.ok(idxBootHelper > 0 && idxBootHelper < idxCustomSelect, "runBootStep must be declared before all controller factories");
+  assert.ok(idxSettings > 0 && idxMotion > idxSettings, "createSettingsController (setupAppearance) MUST run before createMotion so #motion-mode exists");
+  for (const step of ["setupLayouts", "createCustomSelect", "createSettings", "createMotion", "createShareQr", "createEmulation", "createWallet", "createWrite", "createRead", "createCardEditor"]) {
+    assert.equal(appSrc.includes(`runBootStep("${step}"`), true, `Controller/setup ${step} must be guarded by runBootStep`);
+  }
+  assert.ok(appSrc.indexOf("try {\nctrls.customSelect") < appSrc.indexOf("} finally {"), "All controller assembly and boot steps must sit inside try/finally releasing is-booting");
+
+  // 2. motion.mjs defensive guard against missing #motion-mode
+  const motSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/motion.mjs"), "utf8");
+  assert.equal(motSrc.includes("mode ? [...mode.querySelectorAll(\"button\")] : []"), true, "createMotion must not crash if #motion-mode is missing");
+  assert.equal(motSrc.includes("const buttons = [...mode.querySelectorAll"), false, "Unguarded mode.querySelectorAll must be removed");
+  assert.equal(motSrc.includes("if (!indicator || !track) return;"), true);
+
+  // 3. boot.js global error & unhandledrejection fail-safe (catches module-load errors & removes is-booting)
+  const bootSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/boot.js"), "utf8");
+  assert.equal(bootSrc.includes('window.addEventListener("error"'), true);
+  assert.equal(bootSrc.includes('window.addEventListener("unhandledrejection"'), true);
+  assert.equal(bootSrc.includes('root.classList.remove("is-booting")'), true);
+  assert.equal(bootSrc.includes('document.getElementById("wallet-tip")'), true);
 });

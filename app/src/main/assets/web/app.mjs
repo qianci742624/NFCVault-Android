@@ -41,8 +41,23 @@ const writeSessionCtrl = createWriteSessionController();
 const task = el("confirm-task");
 const panel = el("vault-panel");
 
+const NOOP_MOTION = Object.freeze({
+  begin: () => () => {},
+  move() {},
+  focus() {},
+  reset() {},
+  clearFlight() {},
+});
+
+const NOOP_LAYOUTS = Object.freeze({
+  finish() {},
+  take() { return null; },
+  getMode() { return "stack"; },
+});
+
 // Single controller registry (zero scattered top-level mutable lets / zero TDZ)
 const ctrls = {
+  motion: NOOP_MOTION,
   customSelect: null,
   settings: null,
   emulation: null,
@@ -55,6 +70,27 @@ const ctrls = {
   proTools: null,
   sync: null,
 };
+
+const bootErrors = [];
+function runBootStep(stepName, fn) {
+  try {
+    return fn();
+  } catch (err) {
+    logError(`boot.${stepName}`, err);
+    const msg = err?.message || String(err || "未知初始化异常");
+    bootErrors.push(`${stepName}: ${msg}`);
+    return null;
+  }
+}
+
+function surfaceBootErrorsIfAny() {
+  if (!bootErrors.length) return;
+  const tip = el("wallet-tip");
+  if (tip) {
+    tip.hidden = false;
+    tip.textContent = `初始化部分异常（已安全降级）：${bootErrors[0]}`;
+  }
+}
 
 function showToast(msg, error = false) {
   if (error && msg) console.warn("[NFCVault:notice]", msg);
@@ -345,10 +381,9 @@ function chooseDockTab(name) {
   emitHaptic(false);
   if (name !== appState.currentTab) selectTab(name);
 }
-const walletLayouts = setupLayouts(() => {
+const walletLayouts = runBootStep("setupLayouts", () => setupLayouts(() => {
   emitHaptic(false);
-});
-const motion = createMotion(dock, names, () => appState.currentTab, chooseDockTab, walletLayouts);
+})) || NOOP_LAYOUTS;
 const secondaryPanels = [...document.querySelectorAll(".secondary-grid > .tab-panel")];
 
 function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
@@ -381,10 +416,10 @@ function selectTab(name, armHardware = true, forceArmWrite = false) {
   if (!names.includes(name)) return;
   const old = appState.currentTab;
   if (old === "settings" && appState.detail !== null) ctrls.settings?.openDetail?.(null, { skipReturn: true });
-  const finish = motion.begin(old, name, tabPanels, landscapeMedia.matches);
+  const finish = ctrls.motion.begin(old, name, tabPanels, landscapeMedia.matches);
   appState.currentTab = name;
   rootEl.dataset.page = name;
-  motion.move(names.indexOf(name));
+  ctrls.motion.move(names.indexOf(name));
   if (!landscapeMedia.matches) {
     el("settings-sheet").setAttribute("aria-hidden", String(name !== "settings"));
   }
@@ -431,7 +466,7 @@ el("add-card")?.addEventListener("click", () => {
   window.scrollTo(0, 0);
 });
 function syncLayout() {
-  motion.reset();
+  ctrls.motion.reset();
   if (appState.settingsSheetOpen) ctrls.settings?.setSettingsSheetOpen?.(false);
   if (landscapeMedia.matches && appState.currentTab === "settings") selectTab("cards");
   if (!landscapeMedia.matches) {
@@ -463,16 +498,19 @@ function handleLabTagWritten(res) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Domain Controller Assembly (Unidirectional ctx Injection)
+// 3. Domain Controller Assembly (Fail-Safe Unidirectional ctx Injection)
+//    Note: ctrls.settings (setupAppearance) MUST run before createMotion so
+//    dynamic #motion-mode exists in #appearance-groups.
 // ---------------------------------------------------------------------------
-ctrls.customSelect = createCustomSelectController({
+try {
+ctrls.customSelect = runBootStep("createCustomSelect", () => createCustomSelectController({
   el,
   appState,
   emitHaptic,
   syncBackInterceptor,
-});
+}));
 
-ctrls.settings = createSettingsController({
+ctrls.settings = runBootStep("createSettings", () => createSettingsController({
   el,
   rootEl,
   appState,
@@ -501,26 +539,28 @@ ctrls.settings = createSettingsController({
   stopLabTools,
   getLabCtrl: () => ctrls.lab,
   getProToolsCtrl: () => ctrls.proTools,
-});
+}));
 
-ctrls.shareQr = createShareQrController({
+ctrls.motion = runBootStep("createMotion", () => createMotion(dock, names, () => appState.currentTab, chooseDockTab, walletLayouts)) || NOOP_MOTION;
+
+ctrls.shareQr = runBootStep("createShareQr", () => createShareQrController({
   el,
   appState,
   showToast,
-  sheet: (title, cancel) => ctrls.settings.sheet(title, cancel),
-  node: (tag, text, cls) => ctrls.settings.node(tag, text, cls),
-  action: (text, cb, cls) => ctrls.settings.action(text, cb, cls),
-  vaultBody: ctrls.settings.vaultBody,
-  closePanel: () => ctrls.settings.closePanel(),
-  openDetail: (btn, opts) => ctrls.settings.openDetail(btn, opts),
-  saveCandidate: (card, opts) => ctrls.settings.saveCandidate(card, opts),
-});
+  sheet: (title, cancel) => ctrls.settings?.sheet?.(title, cancel),
+  node: (tag, text, cls) => ctrls.settings?.node?.(tag, text, cls),
+  action: (text, cb, cls) => ctrls.settings?.action?.(text, cb, cls),
+  vaultBody: ctrls.settings?.vaultBody || el("vault-body"),
+  closePanel: () => ctrls.settings?.closePanel?.(),
+  openDetail: (btn, opts) => ctrls.settings?.openDetail?.(btn, opts),
+  saveCandidate: (card, opts) => ctrls.settings?.saveCandidate?.(card, opts),
+}));
 
-ctrls.emulation = createEmulationController({
+ctrls.emulation = runBootStep("createEmulation", () => createEmulationController({
   el,
   rootEl,
   appState,
-  motion,
+  motion: ctrls.motion,
   showToast,
   emitHaptic,
   syncBackInterceptor,
@@ -528,9 +568,9 @@ ctrls.emulation = createEmulationController({
   getDisplayCards: () => ctrls.wallet?.getDisplayCards?.() || appState.cards,
   setRootStatus: (msg, err) => ctrls.settings?.setRootStatus?.(msg, err),
   openEditSheet: (cardId) => ctrls.cardEditor?.openEditSheet?.(cardId),
-});
+}));
 
-ctrls.wallet = createWalletController({
+ctrls.wallet = runBootStep("createWallet", () => createWalletController({
   el,
   rootEl,
   appState,
@@ -547,9 +587,9 @@ ctrls.wallet = createWalletController({
   stopAllEmulationAndCloseFocus: (rect) => ctrls.emulation?.stopAllEmulationAndCloseFocus?.(rect),
   openCardMenu: (id, x, y) => ctrls.cardEditor?.openCardMenu?.(id, x, y),
   closeCardMenu: () => ctrls.cardEditor?.closeCardMenu?.(),
-});
+}));
 
-ctrls.write = createWriteController({
+ctrls.write = runBootStep("createWrite", () => createWriteController({
   el,
   appState,
   landscapeMedia,
@@ -565,9 +605,9 @@ ctrls.write = createWriteController({
   stopLabTools,
   stopProTools,
   getProToolsCtrl: () => ctrls.proTools,
-});
+}));
 
-ctrls.read = createReadController({
+ctrls.read = runBootStep("createRead", () => createReadController({
   el,
   appState,
   landscapeMedia,
@@ -576,8 +616,8 @@ ctrls.read = createReadController({
   emitHaptic,
   confirmTask,
   commitCards,
-  node: (tag, text, cls) => ctrls.settings.node(tag, text, cls),
-  dateLabel: (t) => ctrls.settings.dateLabel(t),
+  node: (tag, text, cls) => ctrls.settings?.node?.(tag, text, cls),
+  dateLabel: (t) => ctrls.settings?.dateLabel?.(t) || "",
   selectTab,
   selectSplitTab,
   syncSticker: (id, snap) => ctrls.write?.syncSticker?.(id, snap),
@@ -589,9 +629,9 @@ ctrls.read = createReadController({
   stopProTools,
   getLabCtrl: () => ctrls.lab,
   getProToolsCtrl: () => ctrls.proTools,
-});
+}));
 
-ctrls.cardEditor = createCardEditorController({
+ctrls.cardEditor = runBootStep("createCardEditor", () => createCardEditorController({
   el,
   appState,
   landscapeMedia,
@@ -615,7 +655,7 @@ ctrls.cardEditor = createCardEditorController({
   selectSplitTab,
   showShareQr: (card, back) => ctrls.shareQr?.showShareQr?.(card, back),
   getProToolsCtrl: () => ctrls.proTools,
-});
+}));
 
 // ---------------------------------------------------------------------------
 // 4. Native Bridge Event Bus (window.__vaultEvents)
@@ -891,28 +931,8 @@ window.__vaultEvents.onShortcutAction = (info) => {
 };
 
 // ---------------------------------------------------------------------------
-// 5. Fail-Safe Boot Helper + Workshop, Pro Tools & Cloud Sync Controllers
+// 5. Workshop, Pro Tools & Cloud Sync Controllers
 // ---------------------------------------------------------------------------
-const bootErrors = [];
-function runBootStep(stepName, fn) {
-  try {
-    return fn();
-  } catch (err) {
-    logError(`boot.${stepName}`, err);
-    const msg = err?.message || String(err || "未知初始化异常");
-    bootErrors.push(`${stepName}: ${msg}`);
-    return null;
-  }
-}
-
-function surfaceBootErrorsIfAny() {
-  if (!bootErrors.length) return;
-  const tip = el("wallet-tip");
-  if (tip) {
-    tip.hidden = false;
-    tip.textContent = `初始化部分异常（已安全降级）：${bootErrors[0]}`;
-  }
-}
 
 // Load persisted settings & cards before mounting ProTools so sticker assets / UID rules see live cards
 runBootStep("loadSettings", () => ctrls.settings?.loadSettings?.());
@@ -996,12 +1016,12 @@ ctrls.proTools = runBootStep("createProTools", () => createProToolsController({
 ctrls.sync = runBootStep("initSync", () => initSyncAndSecurity({
   el,
   showToast,
-  sheet: (title, cancel) => ctrls.settings.sheet(title, cancel),
-  row: (k, v) => ctrls.settings.row(k, v),
-  node: (tag, text, cls) => ctrls.settings.node(tag, text, cls),
-  action: (text, cb, cls) => ctrls.settings.action(text, cb, cls),
-  vaultBody: ctrls.settings.vaultBody,
-  closePanel: () => ctrls.settings.closePanel(),
+  sheet: (title, cancel) => ctrls.settings?.sheet?.(title, cancel),
+  row: (k, v) => ctrls.settings?.row?.(k, v),
+  node: (tag, text, cls) => ctrls.settings?.node?.(tag, text, cls),
+  action: (text, cb, cls) => ctrls.settings?.action?.(text, cb, cls),
+  vaultBody: ctrls.settings?.vaultBody || el("vault-body"),
+  closePanel: () => ctrls.settings?.closePanel?.(),
   reloadCards: loadCards,
   renderWallet: () => ctrls.wallet?.renderWallet?.(),
   renderWriteSources: () => ctrls.write?.renderWriteSources?.(),
@@ -1032,7 +1052,6 @@ ctrls.sync = runBootStep("initSync", () => initSyncAndSecurity({
 // ---------------------------------------------------------------------------
 // 6. Cold-Start Boot Sequence (fail-safe: NEVER strands html.is-booting or hides dock)
 // ---------------------------------------------------------------------------
-try {
   runBootStep("renderWallet", () => ctrls.wallet?.renderWallet?.());
   runBootStep("setCreateSwatch", () => ctrls.read?.setCreateSwatch?.(pickNextCardTheme(appState.cards)));
   runBootStep("renderCreateBgPreview", () => ctrls.cardEditor?.renderCreateBgPreview?.());

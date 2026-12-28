@@ -177,25 +177,31 @@ export function parseMatrixTransform(transformStr) {
 
 export function createMotion(dock, names, current, select, walletLayouts = null) {
   const root = document.documentElement;
-  const indicator = dock.querySelector("#indicator");
-  const track = indicator.parentElement;
+  const indicator = dock?.querySelector("#indicator") || null;
+  const track = indicator?.parentElement || null;
   const mode = document.getElementById("motion-mode");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const offsets = new Map();
   let travel, flight, drag, cleanup, suppressClickUntil = 0;
-  const buttons = [...mode.querySelectorAll("button")];
+  const buttons = mode ? [...mode.querySelectorAll("button")] : [];
+  let modeVal = "slide";
   try {
-    mode.value = localStorage.getItem("vault-motion") || "slide";
+    modeVal = localStorage.getItem("vault-motion") || "slide";
   } catch (err) {
     console.warn("[motion] Failed to read vault-motion preference:", err);
-    mode.value = "slide";
+    modeVal = "slide";
   }
-  if (!buttons.some(b => b.dataset.motionValue === mode.value)) mode.value = "slide";
-  const enabled = () => !reduced.matches && mode.value !== "off" && !!indicator.animate;
+  if (buttons.length > 0) {
+    if (!buttons.some(b => b.dataset.motionValue === modeVal)) modeVal = "slide";
+  } else if (!["slide", "fade", "off"].includes(modeVal)) {
+    modeVal = "slide";
+  }
+  if (mode) mode.value = modeVal;
+  const enabled = () => !reduced.matches && modeVal !== "off" && !!indicator?.animate;
 
   function apply() {
-    buttons.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.motionValue === mode.value)));
-    root.dataset.motion = enabled() ? mode.value : "off";
+    buttons.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.motionValue === modeVal)));
+    root.dataset.motion = enabled() ? modeVal : "off";
     if (!enabled()) {
       reset();
       clearFlight();
@@ -203,9 +209,10 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
   }
   for (const button of buttons) {
     button.onclick = () => {
-      mode.value = button.dataset.motionValue;
+      modeVal = button.dataset.motionValue;
+      if (mode) mode.value = modeVal;
       try {
-        localStorage.setItem("vault-motion", mode.value);
+        localStorage.setItem("vault-motion", modeVal);
       } catch (err) {
         console.warn("[motion] Failed to save vault-motion preference:", err);
       }
@@ -218,6 +225,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
   // Sample a unit-mass damped spring. Start at the current presentation
   // position so another tap can redirect an in-flight indicator.
   function move(index, released = false) {
+    if (!indicator || !track) return;
     const start = indicator.getBoundingClientRect().left - track.getBoundingClientRect().left;
     travel?.cancel();
     indicator.style.transform = "translateX(" + index * 100 + "%)";
@@ -299,7 +307,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
       window.scrollTo(0, offsets.get(to) || 0);
       if (!prev.classList.contains("departing")) return;
       const sign = names.indexOf(to) > names.indexOf(from) ? 1 : -1;
-      const slide = mode.value === "slide";
+      const slide = modeVal === "slide";
       const timing = slide
         ? { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
         : { duration: 210, easing: "ease-in-out" };

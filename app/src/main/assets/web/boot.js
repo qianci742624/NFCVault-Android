@@ -1,5 +1,50 @@
 (function () {
   var root = document.documentElement;
+  var firstBootError = "";
+
+  function revealBootError(msg) {
+    if (!firstBootError && msg) firstBootError = String(msg);
+    root.classList.remove("is-booting");
+    try {
+      if (window.NFCVault && typeof window.NFCVault.onAppReady === "function") {
+        window.NFCVault.onAppReady();
+      }
+    } catch (e) { console.warn("[NFCVault:boot.ready]", e); }
+
+    var paint = function () {
+      var tip = document.getElementById("wallet-tip");
+      if (tip && firstBootError) {
+        tip.hidden = false;
+        tip.textContent = "启动异常（已降级恢复界面）：" + firstBootError;
+      }
+    };
+    if (document.getElementById("wallet-tip")) {
+      paint();
+    } else if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", paint, { once: true });
+    }
+  }
+
+  window.addEventListener("error", function (ev) {
+    var detail = (ev && ev.message) || (ev && ev.error && ev.error.message) || "脚本加载或运行失败";
+    if (ev && ev.filename) {
+      var file = String(ev.filename).split("/").pop();
+      detail = file + (ev.lineno ? ":" + ev.lineno : "") + " " + detail;
+    }
+    console.error("[NFCVault:globalError]", detail, ev && ev.error);
+    if (root.classList.contains("is-booting")) {
+      revealBootError(detail);
+    }
+  });
+
+  window.addEventListener("unhandledrejection", function (ev) {
+    var reason = ev && ev.reason;
+    var detail = (reason && reason.message) ? reason.message : String(reason || "未处理的异步异常");
+    console.error("[NFCVault:unhandledRejection]", detail, reason);
+    if (root.classList.contains("is-booting")) {
+      revealBootError(detail);
+    }
+  });
   var colors = ["#4d608c", "#ec4946", "#087ff1", "#c530dd", "#f92a60", "#fc8e27", "#ffcc12", "#31bf5c", "#8d8e93"];
   var isHex = function (v) { return /^#[0-9a-f]{6}$/i.test(v || ""); };
   var mix = function (a, b, t) {
