@@ -71,7 +71,6 @@ class WalletWidgetProvider : AppWidgetProvider() {
             views.setViewVisibility(R.id.widget_stop_btn, View.GONE)
         }
 
-        val topCards = pickTopCards(store)
         val slotIds = intArrayOf(R.id.widget_slot_0, R.id.widget_slot_1, R.id.widget_slot_2, R.id.widget_slot_3)
         val nameIds = intArrayOf(R.id.widget_slot_0_name, R.id.widget_slot_1_name, R.id.widget_slot_2_name, R.id.widget_slot_3_name)
         val subIds = intArrayOf(R.id.widget_slot_0_sub, R.id.widget_slot_1_sub, R.id.widget_slot_2_sub, R.id.widget_slot_3_sub)
