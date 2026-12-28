@@ -3,7 +3,7 @@
  * 规则：
  * - HISTORY_LOG_KEY 仅存脱敏摘要（卡号尾号、时间、类型、芯片/协议、字节数），列表默认脱敏展示；
  * - HISTORY_SNAPSHOTS_KEY 仅在应用私有本地存储持久化普通 NFC 标签（非银行卡/交通卡）的回填快照，重启后仍可一键回填；
- * - 银行卡 / 交通卡信息（transitInfo）绝不写入本地持久化快照。
+ * - 银行卡 / 交通卡信息（transitInfo）不进入读取历史列表，也绝不写入本地持久化快照。
  */
 
 import { logError } from "./storage.mjs";
@@ -69,7 +69,7 @@ export function sanitizeLoadedHistory(rawList) {
   let migrated = false;
   const list = [];
   for (const item of rawList.slice(0, HISTORY_MAX_ITEMS)) {
-    if (!item || typeof item !== "object") {
+    if (!item || typeof item !== "object" || item.transitInfo?.ok || /银行卡|交通卡/.test(String(item.tech || ""))) {
       migrated = true;
       continue;
     }
@@ -189,16 +189,13 @@ export function createHistoryStore(storage = globalThis.localStorage) {
 
   function record(info) {
     if (!enabled || !info) return null;
+    // Bank / transit cards must never appear in read history or persist to storage
+    if (info?.transitInfo?.ok) return null;
     const id = `h_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const entry = buildPersistedHistoryEntry(info, id, Date.now());
     entries = [entry, ...entries].slice(0, HISTORY_MAX_ITEMS);
 
-    const isSensitiveFinancial = Boolean(info?.transitInfo?.ok);
     const snap = buildRefillSnapshot(info);
-    if (isSensitiveFinancial) {
-      // Bank / transit cards stay strictly in-memory and never touch localStorage
-      Object.defineProperty(snap, "_memoryOnly", { value: true, enumerable: false });
-    }
     sessionSnapshots.set(id, snap);
 
     const activeIds = new Set(entries.map((e) => e.id));

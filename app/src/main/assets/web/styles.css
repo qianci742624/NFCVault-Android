@@ -1777,41 +1777,6 @@ section.tab-panel.is-active {
   gap: 6px;
 }
 
-/* Floating Toast Notification */
-.app-toast {
-  position: fixed;
-  left: 50%;
-  top: auto;
-  bottom: calc(var(--safe-bottom) + 96px);
-  z-index: 90;
-  max-width: min(360px, calc(100vw - 32px));
-  padding: 9px 16px;
-  border-radius: var(--r-pill);
-  background: var(--cta-bg);
-  color: var(--cta-fg);
-  font-size: 0.78125rem;
-  font-weight: 600;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transform: translate3d(-50%, 10px, 0) scale(0.96);
-  transition: opacity 0.22s ease, transform 0.26s var(--ease-spring), visibility 0.22s linear;
-  text-align: center;
-  overflow-wrap: anywhere;
-}
-
-.app-toast.is-visible {
-  opacity: 1;
-  visibility: visible;
-  transform: translate3d(-50%, 0, 0) scale(1);
-}
-
-.app-toast[data-error="true"] {
-  background: var(--warn);
-  color: #ffffff;
-}
-
 /* Motion and navigation */
 body { background-image:none; }
 .topbar { background:var(--bg); border:0; backdrop-filter:none; -webkit-backdrop-filter:none; }
@@ -2359,8 +2324,6 @@ body { background-image:none; }
 .webdav-card .field { margin: 0; }
 .webdav-actions { display: flex; gap: 10px; margin-top: 4px; }
 .webdav-actions button { flex: 1; }
-
-#app-toast { pointer-events: none; width: max-content; max-width: min(calc(100vw - 32px), 340px); white-space: normal; word-break: break-word; overflow-wrap: anywhere; line-height: 1.4; border-radius: 18px; }
 
 /* ==========================================================================
    Custom Card-Face Visual Editor & Per-Card Background Controls

@@ -723,15 +723,7 @@ window.__vaultApplyInsets = (top, right, bottom, left) => {
 };
 
 function showToast(msg, error = false) {
-  if (!msg) return;
-  const node = el("app-toast");
-  node.textContent = msg;
-  node.dataset.error = String(Boolean(error));
-  node.classList.add("is-visible");
-  clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => {
-    node.classList.remove("is-visible");
-  }, 2400);
+  if (error && msg) console.warn("[NFCVault:notice]", msg);
 }
 
 function loadSettings() {
@@ -3332,7 +3324,7 @@ function syncUidFieldVisibility() {
   const grp = el("group-uid");
   if (!grp) return;
   const isUnfilledTransit = Boolean(scannedData?.transitInfo?.ok) && !transitFormFilled;
-  grp.hidden = isUnfilledTransit || !(currentKind === "uid" || Boolean(scannedData));
+  grp.hidden = !(currentKind === "uid" || (Boolean(scannedData) && !isUnfilledTransit));
 }
 
 function utf8ByteLength(str) {
@@ -3478,7 +3470,7 @@ function clearInlineVcardInputs() {
   }
 }
 
-function clearCreateForm(showFeedback = false, deleteStagedBg = true) {
+function resetCreateFormInputs(deleteStagedBg = true) {
   el("card-name").value = "";
   el("input-url").value = "";
   el("input-text").value = "";
@@ -3494,6 +3486,10 @@ function clearCreateForm(showFeedback = false, deleteStagedBg = true) {
   createBgFile = "";
   createBgStyle = { ...DEFAULT_BG_STYLE };
   renderCreateBgPreview();
+}
+
+function clearCreateForm(showFeedback = false, deleteStagedBg = true) {
+  resetCreateFormInputs(deleteStagedBg);
   scannedData = null;
   transitFormFilled = false;
   scannedWriteDismissed = false;
@@ -5244,6 +5240,7 @@ function findExistingCardForScan(info) {
 
 function applyScannedInfoToForm(info, fromHistory = false) {
   if (!info) return;
+  resetCreateFormInputs(true);
   scannedData = info;
   scannedWriteDismissed = false;
   scanPreviewCompact = false;
@@ -5411,7 +5408,7 @@ function applyScannedInfoToForm(info, fromHistory = false) {
 }
 
 function recordRead(info) {
-  if (!info || (!info.uid && !info.hasNdef)) return;
+  if (!info || info.transitInfo?.ok || (!info.uid && !info.hasNdef)) return;
   historyStore.record(info);
   paintCount();
 }

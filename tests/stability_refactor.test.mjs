@@ -142,13 +142,13 @@ test("4. Read history keeps masked summaries in log, persists normal tag refill 
   assert.equal(persistedLog.includes("04:AA:BB:CC"), false);
   assert.equal(persistedLog.includes("SuperSecretWifiPass123!"), false);
 
+  assert.equal(bankEntry, null, "Bank/transit card must not be recorded in read history");
   const hsAfterRestart = createHistoryStore(storage);
-  assert.equal(hsAfterRestart.entries.length, 2);
+  assert.equal(hsAfterRestart.entries.length, 1);
   const restored = hsAfterRestart.getSessionSnapshot(entry.id);
   assert.ok(restored, "Normal tag snapshot should survive restart for refill");
   assert.equal(restored.uid, "04:AA:BB:CC:DD:EE:FF");
   assert.equal(restored.ndefBase64, "0xNORMAL_NDEF_BASE64");
-  assert.equal(hsAfterRestart.getSessionSnapshot(bankEntry.id), null, "Bank/transit card must never persist refill snapshot");
   const rawSnaps = storage.getItem(HISTORY_SNAPSHOTS_KEY) || "";
   assert.equal(rawSnaps.includes("6222000011112222"), false);
 });
@@ -323,7 +323,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 332 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 333 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -546,7 +546,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 332"), true);
+  assert.equal(gradle.includes("versionCode = 333"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -1001,8 +1001,7 @@ test("36. v3.1.0 (323): restore lab clearTemplateForm/updateMusicPreview (fix do
   assert.equal(appSrc.includes("else if (delId === hwState.activeRootCardId || desiredEmulation.cardId === delId"), true);
 
   const lcss = fs.readFileSync(path.resolve("app/src/main/assets/web/layouts.css"), "utf8");
-  assert.equal(lcss.includes("bottom: calc(var(--safe-bottom) + 96px);"), true, "Toast must anchor cleanly above floating dock");
-  assert.equal(lcss.includes("top: calc(var(--safe-top) + 12px);"), false, "Top toast rule must be removed");
+  assert.equal(lcss.includes("#app-toast"), false, "Floating toast capsule CSS must be completely removed");
 
   const stylesCss = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(stylesCss.includes("#stop-focus"), false);
@@ -1178,11 +1177,7 @@ test("41. v3.1.0 (328): Option A haptics (no delayed native Root completion buzz
   assert.equal(appSrc.slice(oraStart, oraEnd).includes("showToast(rawMsg, false)"), false, "onRootAction success must rely on inline status/animations without floating toast");
 
   const lcss = fs.readFileSync(path.resolve("app/src/main/assets/web/layouts.css"), "utf8");
-  const baseIdx = lcss.indexOf("#app-toast.app-toast {");
-  const fixedIdx = lcss.indexOf('[data-dock="fixed"] #app-toast.app-toast {');
-  const detailIdx = lcss.indexOf(":is(.in-detail, .is-focus-open) #app-toast.app-toast {");
-  assert.ok(baseIdx > 0 && fixedIdx > baseIdx && detailIdx > baseIdx, "Override toast rules must come after base #app-toast.app-toast rule");
-  assert.equal(lcss.includes("bottom: calc(var(--safe-bottom) + 56px);"), true);
+  assert.equal(lcss.includes("#app-toast"), false, "Floating toast capsule must be completely removed");
 });
 
 
@@ -1376,6 +1371,8 @@ test("45. v3.1.0 (332) Batch 2 P1 Bugs + Audit Hardening + Stop-HCE-On-Lock togg
   assert.equal((fwdBody.match(/\.put\("opId", opId\)/g) || []).length >= 3, true, "finishWebDavRestore must include opId on cancel, commit success & commit error");
   assert.equal(bridgeKt.includes("fun getStopHceOnLock(): Boolean"), true);
   assert.equal(bridgeKt.includes("fun setStopHceOnLock(enabled: Boolean)"), true);
+  assert.equal(/return@execute\b/.test(bridgeKt), false, "VaultWebBridge must use return@executeSafe inside executeSafe lambdas");
+  assert.equal(bridgeKt.includes("return@executeSafe"), true);
 
   // 8. RootUidEngine OTA fingerprint backup metadata
   const rootKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/RootUidEngine.kt"), "utf8");
@@ -1406,4 +1403,48 @@ test("45. v3.1.0 (332) Batch 2 P1 Bugs + Audit Hardening + Stop-HCE-On-Lock togg
   assert.equal(ciYml.includes("node --test tests/stability_refactor.test.mjs"), true);
   const readme = fs.readFileSync(path.resolve("README.md"), "utf8");
   assert.equal(readme.includes("当前版本：**v3.1.0**"), true);
+});
+
+
+test("46. v3.1.0 (333): clear form on new scan, keep UID input visible in uid kind on bank/transit scan, exclude bank/transit cards from read history, completely remove #app-toast capsule", () => {
+  // 1. Behavioral test: bank & transit cards must NEVER enter read history
+  const storage = makeMemoryStorage();
+  const hs = createHistoryStore(storage);
+  assert.equal(
+    hs.record({ uid: "9F:CC:49:FF", kind: "uid", techs: "IsoDep", transitInfo: { ok: true, cardKind: "bank" } }),
+    null
+  );
+  assert.equal(
+    hs.record({ uid: "11:22:33:44", kind: "uid", techs: "IsoDep", transitInfo: { ok: true, cardKind: "transit" } }),
+    null
+  );
+  assert.equal(hs.entries.length, 0);
+
+  // 2. Form reset on new scan + UID box visibility fix + recordRead bank/transit filter
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("function resetCreateFormInputs(deleteStagedBg = true)"), true);
+  assert.equal(
+    appSrc.includes("function applyScannedInfoToForm(info, fromHistory = false) {\n  if (!info) return;\n  resetCreateFormInputs(true);"),
+    true,
+    "Scanning a new card must clear previous form inputs"
+  );
+  assert.equal(
+    appSrc.includes('grp.hidden = !(currentKind === "uid" || (Boolean(scannedData) && !isUnfilledTransit));'),
+    true,
+    "Pure UID kind must keep UID input visible even when an unfilled bank/transit card is scanned"
+  );
+  assert.equal(
+    appSrc.includes("if (!info || info.transitInfo?.ok || (!info.uid && !info.hasNdef)) return;"),
+    true,
+    "recordRead must skip bank/transit cards"
+  );
+
+  // 3. Complete removal of #app-toast floating capsule across HTML, CSS & JS
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  const stylesCss = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  const layoutsCss = fs.readFileSync(path.resolve("app/src/main/assets/web/layouts.css"), "utf8");
+  assert.equal(html.includes("app-toast"), false, "#app-toast DOM element must be removed");
+  assert.equal(stylesCss.includes("app-toast"), false, "styles.css must have zero .app-toast rules");
+  assert.equal(layoutsCss.includes("app-toast"), false, "layouts.css must have zero #app-toast rules");
+  assert.equal(appSrc.includes("app-toast"), false, "app.mjs must have zero #app-toast DOM references");
 });
