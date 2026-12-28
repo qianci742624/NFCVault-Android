@@ -446,32 +446,96 @@ export function buildStickerAssetMetaHtml({ cardName = "", tagUid = "", timeText
   );
 }
 
-export function buildPaymentLinkUri(provider, rawHandle, rawAmount = "") {
+export const PAYMENT_PROVIDER_CONFIG = {
+  paypal:    { label: "PayPal",           handleLabel: "PayPal.Me 用户名",       handlePh: "如：yourname",           amountLabel: "金额（可选）",               fields: ["amount", "currency"] },
+  venmo:     { label: "Venmo",            handleLabel: "Venmo 用户名",           handlePh: "如：username",           amountLabel: "金额（可选）",               fields: ["amount", "note"] },
+  cashapp:   { label: "Cash App",         handleLabel: "$Cashtag",               handlePh: "如：$cashtag",           amountLabel: "金额（可选）",               fields: ["amount"] },
+  revolut:   { label: "Revolut",          handleLabel: "Revtag 用户名",          handlePh: "如：username",           amountLabel: "金额（可选）",               fields: ["amount", "currency", "note"] },
+  monzo:     { label: "Monzo",            handleLabel: "Monzo.me 用户名",        handlePh: "如：username",           amountLabel: "金额（可选）",               fields: ["amount", "note"] },
+  wise:      { label: "Wise",             handleLabel: "WiseTag 用户名",         handlePh: "如：username",           amountLabel: "",                           fields: [] },
+  kofi:      { label: "Ko-fi",            handleLabel: "Ko-fi 用户名",           handlePh: "如：username",           amountLabel: "",                           fields: [] },
+  bmc:       { label: "Buy Me a Coffee",  handleLabel: "用户名",                 handlePh: "如：username",           amountLabel: "",                           fields: [] },
+  patreon:   { label: "Patreon",          handleLabel: "Patreon 用户名",         handlePh: "如：username",           amountLabel: "",                           fields: [] },
+  github:    { label: "GitHub Sponsors",  handleLabel: "GitHub 用户名",          handlePh: "如：octocat",            amountLabel: "",                           fields: [] },
+  bitcoin:   { label: "Bitcoin",          handleLabel: "Bitcoin 地址",           handlePh: "bc1q... 或 1.../3...",   amountLabel: "金额 (BTC，可选)",           fields: ["amount", "note"] },
+  ethereum:  { label: "Ethereum",         handleLabel: "Ethereum 地址 (0x...)",  handlePh: "0x 开头的 42 位地址",    amountLabel: "金额 (ETH，可选，转 wei)",   fields: ["amount"] },
+  lightning: { label: "Lightning",        handleLabel: "闪电地址或 BOLT-11 发票", handlePh: "alice@domain.com / lnbc1...", amountLabel: "",                     fields: [] },
+  custom:    { label: "自定义收款链接",    handleLabel: "收款链接",               handlePh: "https://...",            amountLabel: "",                           fields: [] },
+};
+
+export function ethToWeiString(ethAmount) {
+  const s = String(ethAmount ?? "").trim();
+  if (!s) return "";
+  if (!/^\d+(?:\.\d+)?$/.test(s)) return null;
+  const [intPart, fracPart = ""] = s.split(".");
+  if (fracPart.length > 18) return null;
+  const wei = BigInt(intPart) * 1000000000000000000n + BigInt(fracPart.padEnd(18, "0"));
+  if (wei <= 0n) return "";
+  return wei.toString();
+}
+
+export function buildPaymentLinkUri(provider, rawHandle, amountOrOpts = "") {
   const p = String(provider || "paypal").trim().toLowerCase();
   const handle = String(rawHandle || "").trim();
-  const amount = String(rawAmount || "").trim().replace(/[^0-9.]/g, "");
-  if (!handle) return { ok: false, uri: "", error: "请输入收款账号、地址或链接" };
+  const opts = typeof amountOrOpts === "object" && amountOrOpts !== null
+    ? amountOrOpts
+    : { amount: amountOrOpts, currency: "", note: "" };
+  const rawAmt = String(opts.amount ?? "").trim();
+  const amount = rawAmt ? rawAmt.replace(/[^0-9.]/g, "") : "";
+  if (rawAmt && !/^\d+(?:\.\d+)?$/.test(amount)) {
+    return { ok: false, uri: "", error: "金额格式无效（请输入数字，如 25.50）" };
+  }
+  const currency = String(opts.currency ?? "").trim().replace(/[^a-zA-Z]/g, "").toUpperCase();
+  if (currency && currency.length !== 3) {
+    return { ok: false, uri: "", error: "货币代码需为 3 位字母（如 EUR / USD / GBP）" };
+  }
+  const note = String(opts.note ?? "").trim();
+  if (!handle) return { ok: false, uri: "", error: "请输入收款人、钱包地址或链接" };
+
   const cleanUser = handle.replace(/^[@$]+/, "").replace(/^https?:\/\/[^/]+\//i, "").replace(/^\/+/, "");
   const encUser = encodeURIComponent(cleanUser);
   let uri = "";
-  if (p === "paypal") uri = `https://paypal.me/${encUser}${amount ? "/" + encodeURIComponent(amount) : ""}`;
-  else if (p === "wise") uri = `https://wise.com/pay/me/${encUser}`;
-  else if (p === "revolut") uri = `https://revolut.me/${encUser}`;
-  else if (p === "monzo") uri = `https://monzo.me/${encUser}${amount ? "/" + encodeURIComponent(amount) : ""}`;
-  else if (p === "venmo") uri = `https://venmo.com/u/${encUser}${amount ? "?txn=pay&amount=" + encodeURIComponent(amount) : ""}`;
-  else if (p === "cashapp") uri = `https://cash.app/$${encUser}${amount ? "/" + encodeURIComponent(amount) : ""}`;
-  else if (p === "kofi") uri = `https://ko-fi.com/${encUser}`;
-  else if (p === "bmc") uri = `https://buymeacoffee.com/${encUser}`;
-  else if (p === "patreon") uri = `https://patreon.com/${encUser}`;
-  else if (p === "github") uri = `https://github.com/sponsors/${encUser}`;
-  else if (p === "bitcoin") {
+  if (p === "paypal") {
+    uri = `https://paypal.me/${encUser}${amount ? "/" + encodeURIComponent(amount) + (currency ? currency : "") : ""}`;
+  } else if (p === "venmo") {
+    const qs = [];
+    if (amount || note) qs.push("txn=pay");
+    if (amount) qs.push(`amount=${encodeURIComponent(amount)}`);
+    if (note) qs.push(`note=${encodeURIComponent(note)}`);
+    uri = `https://venmo.com/${encUser}${qs.length ? "?" + qs.join("&") : ""}`;
+  } else if (p === "cashapp") {
+    uri = `https://cash.app/$${encUser}${amount ? "/" + encodeURIComponent(amount) : ""}`;
+  } else if (p === "revolut") {
+    const qs = [];
+    if (amount) qs.push(`amount=${encodeURIComponent(amount)}`);
+    if (currency) qs.push(`currency=${encodeURIComponent(currency)}`);
+    if (note) qs.push(`note=${encodeURIComponent(note)}`);
+    uri = `https://revolut.me/${encUser}${qs.length ? "?" + qs.join("&") : ""}`;
+  } else if (p === "monzo") {
+    uri = `https://monzo.me/${encUser}${amount ? "/" + encodeURIComponent(amount) : ""}${note ? "?d=" + encodeURIComponent(note) : ""}`;
+  } else if (p === "wise") {
+    uri = `https://wise.com/pay/me/${encUser}`;
+  } else if (p === "kofi") {
+    uri = `https://ko-fi.com/${encUser}`;
+  } else if (p === "bmc") {
+    uri = `https://buymeacoffee.com/${encUser}`;
+  } else if (p === "patreon") {
+    uri = `https://patreon.com/${encUser}`;
+  } else if (p === "github") {
+    uri = `https://github.com/sponsors/${encUser}`;
+  } else if (p === "bitcoin") {
     const addr = handle.replace(/^bitcoin:/i, "").trim();
     if (!/^[a-zA-Z0-9]{14,90}$/.test(addr)) return { ok: false, uri: "", error: "Bitcoin 地址格式无效" };
-    uri = `bitcoin:${addr}${amount ? "?amount=" + encodeURIComponent(amount) : ""}`;
+    const qs = [];
+    if (amount) qs.push(`amount=${encodeURIComponent(amount)}`);
+    if (note) qs.push(`message=${encodeURIComponent(note)}`);
+    uri = `bitcoin:${addr}${qs.length ? "?" + qs.join("&") : ""}`;
   } else if (p === "ethereum") {
     const addr = handle.replace(/^ethereum:/i, "").trim();
     if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) return { ok: false, uri: "", error: "Ethereum 地址需为 0x 开头的 42 位地址" };
-    uri = `ethereum:${addr}`;
+    const wei = ethToWeiString(amount);
+    if (wei === null) return { ok: false, uri: "", error: "ETH 金额最多支持 18 位小数" };
+    uri = `ethereum:${addr}${wei ? "?value=" + wei : ""}`;
   } else if (p === "lightning") {
     const ln = handle.replace(/^lightning:/i, "").trim();
     if (!/^[a-zA-Z0-9@._-]{6,512}$/.test(ln)) return { ok: false, uri: "", error: "Lightning 地址或发票格式无效" };
@@ -569,7 +633,7 @@ export function buildFilamentTagPayload({
   const brandName = String(brand || "").trim();
   const cleanHex = String(color || "").trim().replace(/^#/, "").toUpperCase();
   if (cleanHex && !/^[0-9A-F]{6}$/.test(cleanHex)) {
-    return { ok: false, json: "", summary: "", error: "颜色需为 6 位十六进制（如 FF8800）" };
+    return { ok: false, text: "", summary: "", error: "颜色需为 6 位十六进制（如 FF8800）" };
   }
   const toNum = (v) => {
     const s = String(v ?? "").trim();
@@ -577,20 +641,31 @@ export function buildFilamentTagPayload({
     const num = Number(s);
     return Number.isFinite(num) ? num : null;
   };
-  const payload = { standard: "OpenPrintTag", material: mat };
-  if (matName) payload.name = matName;
-  if (brandName) payload.brand = brandName;
-  if (cleanHex) payload.color = `#${cleanHex}`;
-  const nMin = toNum(nozzleMin); if (nMin !== null) payload.nozzle_min_c = nMin;
-  const nMax = toNum(nozzleMax); if (nMax !== null) payload.nozzle_max_c = nMax;
-  const bMin = toNum(bedMin); if (bMin !== null) payload.bed_min_c = bMin;
-  const bMax = toNum(bedMax); if (bMax !== null) payload.bed_max_c = bMax;
-  const dia = toNum(diameter); if (dia !== null) payload.diameter_mm = dia;
-  const den = toNum(density); if (den !== null) payload.density_g_cm3 = den;
-  const wt = toNum(weight); if (wt !== null) payload.weight_g = wt;
+  const nMin = toNum(nozzleMin);
+  const nMax = toNum(nozzleMax);
+  const bMin = toNum(bedMin);
+  const bMax = toNum(bedMax);
+  const dia = toNum(diameter);
+  const den = toNum(density);
+  const wt = toNum(weight);
+
+  const head = [brandName, matName || mat].filter(Boolean).join(" ");
+  const parts = [`3D 耗材 · ${head}`];
+  if (matName && !matName.toUpperCase().includes(mat)) parts.push(`类型 ${mat}`);
+  if (cleanHex) parts.push(`颜色 #${cleanHex}`);
+  if (nMin !== null || nMax !== null) parts.push(`喷嘴 ${nMin ?? "?"}-${nMax ?? "?"}°C`);
+  if (bMin !== null || bMax !== null) parts.push(`热床 ${bMin ?? "?"}-${bMax ?? "?"}°C`);
+  const spec = [
+    dia !== null ? `${dia}mm` : "",
+    den !== null ? `${den}g/cm³` : "",
+    wt !== null ? `${wt}g` : "",
+  ].filter(Boolean).join(" · ");
+  if (spec) parts.push(spec);
+
+  const text = parts.join(" | ");
   const tempPart = nMin !== null || nMax !== null ? `${nMin ?? "?"}-${nMax ?? "?"}°C` : "";
   const summary = [brandName, matName || mat, cleanHex ? `#${cleanHex}` : "", tempPart].filter(Boolean).join(" · ");
-  return { ok: true, mimeType: "application/vnd.openprinttag+json", json: JSON.stringify(payload), summary, error: "" };
+  return { ok: true, text, summary, error: "" };
 }
 
 export function parseCsvBatchLines(csvText, maxItems = SERIAL_MAX_ITEMS) {
@@ -900,13 +975,16 @@ export function createProToolsController(ctx) {
       return;
     }
     if (toolKey === "pay-link") {
-      if (el("tpl-pay-handle")) el("tpl-pay-handle").value = "";
-      if (el("tpl-pay-amount")) el("tpl-pay-amount").value = "";
+      for (const id of ["tpl-pay-handle", "tpl-pay-amount", "tpl-pay-currency", "tpl-pay-note"]) {
+        if (el(id)) el(id).value = "";
+      }
+      updatePayLinkPreview();
       return;
     }
     if (toolKey === "quick-link") {
       if (el("tpl-ql-query")) el("tpl-ql-query").value = "";
       if (el("tpl-ql-handle")) el("tpl-ql-handle").value = "";
+      updateQuickLinkPreview();
       return;
     }
     if (toolKey === "ice-card") {
@@ -919,6 +997,7 @@ export function createProToolsController(ctx) {
       for (const id of ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max", "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight"]) {
         if (el(id)) el(id).value = "";
       }
+      updatePrintTagPreview();
       return;
     }
     if (toolKey === "uid-auto") {
@@ -2999,6 +3078,108 @@ export function createProToolsController(ctx) {
   renderAutoSteps();
 
 
+  function syncPayLinkFields() {
+    const provider = el("tpl-pay-provider")?.value || "paypal";
+    const cfg = PAYMENT_PROVIDER_CONFIG[provider] || PAYMENT_PROVIDER_CONFIG.paypal;
+    const fields = new Set(cfg.fields || []);
+    const hasAmount = fields.has("amount");
+    const hasCurrency = fields.has("currency");
+    const hasNote = fields.has("note");
+    if (el("tpl-pay-handle-label")) el("tpl-pay-handle-label").textContent = cfg.handleLabel;
+    if (el("tpl-pay-handle")) el("tpl-pay-handle").placeholder = cfg.handlePh;
+    if (el("tpl-pay-amount-label") && cfg.amountLabel) el("tpl-pay-amount-label").textContent = cfg.amountLabel;
+    if (el("tpl-pay-amount-row")) el("tpl-pay-amount-row").hidden = !hasAmount && !hasCurrency;
+    if (el("tpl-pay-amount-wrap")) el("tpl-pay-amount-wrap").hidden = !hasAmount;
+    if (el("tpl-pay-currency-wrap")) el("tpl-pay-currency-wrap").hidden = !hasCurrency;
+    if (el("tpl-pay-note-wrap")) el("tpl-pay-note-wrap").hidden = !hasNote;
+    updatePayLinkPreview();
+  }
+
+  function updatePayLinkPreview() {
+    const box = el("tpl-pay-preview");
+    if (!box) return;
+    const provider = el("tpl-pay-provider")?.value || "paypal";
+    const handle = (el("tpl-pay-handle")?.value || "").trim();
+    if (!handle) {
+      box.hidden = true;
+      box.textContent = "";
+      box.classList.remove("is-error");
+      return;
+    }
+    const built = buildPaymentLinkUri(provider, handle, {
+      amount: el("tpl-pay-amount")?.value || "",
+      currency: el("tpl-pay-currency")?.value || "",
+      note: el("tpl-pay-note")?.value || "",
+    });
+    box.hidden = false;
+    box.textContent = built.ok ? `将写入：${built.uri}` : built.error;
+    box.classList.toggle("is-error", !built.ok);
+  }
+
+  function updateQuickLinkPreview() {
+    const box = el("tpl-ql-preview");
+    if (!box) return;
+    const provider = qlModeKey === "social" ? (el("tpl-ql-platform")?.value || "youtube") : (el("tpl-ql-engine")?.value || "google");
+    const val = (qlModeKey === "social" ? (el("tpl-ql-handle")?.value || "") : (el("tpl-ql-query")?.value || "")).trim();
+    if (!val) {
+      box.hidden = true;
+      box.textContent = "";
+      box.classList.remove("is-error");
+      return;
+    }
+    const built = buildQuickLinkUri(qlModeKey, provider, val);
+    box.hidden = false;
+    box.textContent = built.ok ? `将写入：${built.uri}` : built.error;
+    box.classList.toggle("is-error", !built.ok);
+  }
+
+  function updatePrintTagPreview() {
+    const box = el("tpl-3d-preview");
+    if (!box) return;
+    const any = ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max", "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight"].some((id) => Boolean((el(id)?.value || "").trim()));
+    if (!any) {
+      box.hidden = true;
+      box.textContent = "";
+      box.classList.remove("is-error");
+      return;
+    }
+    const built = buildFilamentTagPayload({
+      material: el("tpl-3d-material")?.value || "PLA",
+      name: el("tpl-3d-name")?.value || "",
+      brand: el("tpl-3d-brand")?.value || "",
+      color: el("tpl-3d-color")?.value || "",
+      nozzleMin: el("tpl-3d-nozzle-min")?.value || "",
+      nozzleMax: el("tpl-3d-nozzle-max")?.value || "",
+      bedMin: el("tpl-3d-bed-min")?.value || "",
+      bedMax: el("tpl-3d-bed-max")?.value || "",
+      diameter: el("tpl-3d-dia")?.value || "",
+      density: el("tpl-3d-density")?.value || "",
+      weight: el("tpl-3d-weight")?.value || "",
+    });
+    box.hidden = false;
+    box.textContent = built.ok ? `将写入文本：${built.text}` : built.error;
+    box.classList.toggle("is-error", !built.ok);
+  }
+
+  el("tpl-pay-provider")?.addEventListener("change", () => {
+    syncPayLinkFields();
+    onInlineFormMutated?.();
+  });
+  for (const id of ["tpl-pay-handle", "tpl-pay-amount", "tpl-pay-currency", "tpl-pay-note"]) {
+    el(id)?.addEventListener("input", updatePayLinkPreview);
+  }
+  for (const id of ["tpl-ql-engine", "tpl-ql-platform"]) {
+    el(id)?.addEventListener("change", updateQuickLinkPreview);
+  }
+  for (const id of ["tpl-ql-query", "tpl-ql-handle"]) {
+    el(id)?.addEventListener("input", updateQuickLinkPreview);
+  }
+  el("tpl-3d-material")?.addEventListener("change", updatePrintTagPreview);
+  for (const id of ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max", "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight"]) {
+    el(id)?.addEventListener("input", updatePrintTagPreview);
+  }
+  syncPayLinkFields();
+
   el("tpl-ql-seg")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-ql-mode]");
     if (!btn) return;
@@ -3010,6 +3191,7 @@ export function createProToolsController(ctx) {
     }
     if (el("tpl-ql-search-wrap")) el("tpl-ql-search-wrap").hidden = qlModeKey !== "search";
     if (el("tpl-ql-social-wrap")) el("tpl-ql-social-wrap").hidden = qlModeKey !== "social";
+    updateQuickLinkPreview();
     onInlineFormMutated?.();
     emitHaptic?.(false);
   });
@@ -3017,8 +3199,11 @@ export function createProToolsController(ctx) {
   function buildPayLinkCard(overrideName = "") {
     const provider = el("tpl-pay-provider")?.value || "paypal";
     const handle = (el("tpl-pay-handle")?.value || "").trim();
-    const amount = (el("tpl-pay-amount")?.value || "").trim();
-    const built = buildPaymentLinkUri(provider, handle, amount);
+    const built = buildPaymentLinkUri(provider, handle, {
+      amount: el("tpl-pay-amount")?.value || "",
+      currency: el("tpl-pay-currency")?.value || "",
+      note: el("tpl-pay-note")?.value || "",
+    });
     if (!built.ok) {
       const fs = el("form-status");
       if (fs) { fs.textContent = built.error; fs.dataset.error = "true"; }
@@ -3026,8 +3211,8 @@ export function createProToolsController(ctx) {
     }
     const b64 = bridge?.encodeNdef?.("url", built.uri, "") || "";
     if (!b64) return null;
-    const providerLabel = el("tpl-pay-provider")?.selectedOptions?.[0]?.textContent?.split(" ")[0] || "收款";
-    const name = String(overrideName || el("card-name")?.value || "").trim() || `${providerLabel} 收款`;
+    const cfg = PAYMENT_PROVIDER_CONFIG[provider] || PAYMENT_PROVIDER_CONFIG.paypal;
+    const name = String(overrideName || el("card-name")?.value || "").trim() || `${cfg.label} 收款`;
     return makeCardShell({ name, kind: "url", summary: built.uri, payloadText: built.uri, ndefBase64: b64, theme: "sand" });
   }
 
@@ -3093,8 +3278,7 @@ export function createProToolsController(ctx) {
       if (fs) { fs.textContent = built.error; fs.dataset.error = "true"; }
       return null;
     }
-    const records = [{ type: "mime", value1: built.mimeType, value2: built.json, value3: "", value4: "" }];
-    const b64 = bridge?.encodeMultiNdef?.(JSON.stringify(records), "") || "";
+    const b64 = bridge?.encodeNdef?.("text", built.text, "") || "";
     if (!b64) return null;
     const defName = (el("tpl-3d-name")?.value || "").trim() || `${el("tpl-3d-material")?.value || "PLA"} 耗材`;
     const name = String(overrideName || el("card-name")?.value || "").trim() || defName;
@@ -3102,9 +3286,8 @@ export function createProToolsController(ctx) {
       name,
       kind: "text",
       summary: built.summary,
-      payloadText: built.json,
+      payloadText: built.text,
       ndefBase64: b64,
-      multiRecords: records,
       theme: "obsidian",
     });
   }

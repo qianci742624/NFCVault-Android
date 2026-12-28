@@ -1,5 +1,10 @@
 package com.nfcvault.app
 
+import android.webkit.WebViewDatabase
+import android.view.autofill.AutofillValue
+import android.view.autofill.AutofillManager
+import android.view.ViewStructure
+import android.util.SparseArray
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ExecutorService
@@ -500,6 +505,9 @@ class MainActivity : AppCompatActivity() {
         }
         applySystemBars(savedDark)
         window.decorView.setBackgroundColor(initialBg)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
 
         nfcController = NfcSessionController(
             activity = this,
@@ -678,6 +686,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildWebViewInstance(bgColor: Int): WebView {
         return object : WebView(this) {
+            override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int) {
+                // Suppress Android Autofill virtual nodes so unrelated accounts/nicknames never pop over NFC forms
+            }
+
+            override fun onProvideAutofillStructure(structure: ViewStructure, flags: Int) {
+                // Suppress Android Autofill structure inside WebView
+            }
+
+            override fun autofill(values: SparseArray<AutofillValue>) {
+                // Ignore external Android Autofill injections
+            }
+
             override fun performHapticFeedback(feedbackConstant: Int): Boolean {
                 if (!hapticEnabled) return false
                 if (feedbackConstant == HapticFeedbackConstants.LONG_PRESS &&
@@ -705,6 +725,7 @@ class MainActivity : AppCompatActivity() {
             isHapticFeedbackEnabled = hapticEnabled
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                setAutofillHints(null)
             }
             setBackgroundColor(bgColor)
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -751,6 +772,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isPickingExternal = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try { getSystemService(AutofillManager::class.java)?.cancel() } catch (_: Exception) {}
+        }
         if (::webView.isInitialized) {
             webView.onResume()
             webView.resumeTimers()
@@ -1387,6 +1411,11 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             saveFormData = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
+        try {
+            @Suppress("DEPRECATION")
+            WebViewDatabase.getInstance(applicationContext).clearFormData()
+        } catch (_: Exception) {
         }
 
         val bridge = VaultWebBridge(

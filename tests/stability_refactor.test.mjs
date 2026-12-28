@@ -35,6 +35,8 @@ import {
 import {
   buildSerialQueueSpec,
   buildStickerAssetMetaHtml,
+  PAYMENT_PROVIDER_CONFIG,
+  ethToWeiString,
   buildPaymentLinkUri,
   buildQuickLinkUri,
   buildIceRecords,
@@ -329,7 +331,7 @@ test("12. Synchronized 20-step morph keeps visual R-corner monotonic (20px -> 18
 
 
 // ===========================================================================
-// Beta8 Stability Regression Tests (Items 1-7 + versionCode 335 + hasNdef)
+// Beta8 Stability Regression Tests (Items 1-7 + versionCode 336 + hasNdef)
 // ===========================================================================
 
 test("13. Corrupt, blank, non-array, or invalid-element stored cards JSON enters read-only protection instead of empty vault", () => {
@@ -552,7 +554,7 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
 
   // Version alignment check: versionName 3.1.0, versionCode 318
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 335"), true);
+  assert.equal(gradle.includes("versionCode = 336"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -683,7 +685,7 @@ test("25. v3.1.0 (312) UI polish: scene collapse toggle (展开/隐藏), clean s
   assert.equal(html.includes('id="scene-tpl-collapse"'), true);
   assert.equal(html.includes('>展开 ▾<'), true);
   assert.equal(html.includes('展开全部'), false);
-  assert.equal((html.match(/（可选/g) || []).length <= 2, true, "（可选） labels only on new template fields");
+  assert.equal((html.match(/（可选/g) || []).length <= 4, true, "（可选） labels only on new template fields");
 
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes("#wallet-search:focus"), true);
@@ -1511,15 +1513,12 @@ test("48. v3.1.0 (335): Payment links, Search/Social quick links, ICE emergency 
   assert.equal(ice.records[1].type, "tel");
   assert.equal(ice.records[1].value1, "13800138000");
 
-  // 4. Behavioral tests: 3D Printing OpenPrintTag payload
+  // 4. Behavioral tests: 3D Printing Filament readable text payload
   const fil = buildFilamentTagPayload({ material: "pla", name: "PLA Matte", brand: "Bambu", color: "#ff8800", nozzleMin: "190", nozzleMax: "230", bedMin: "55", bedMax: "65", diameter: "1.75", density: "1.24", weight: "1000" });
   assert.equal(fil.ok, true);
-  assert.equal(fil.mimeType, "application/vnd.openprinttag+json");
-  const parsedFil = JSON.parse(fil.json);
-  assert.equal(parsedFil.standard, "OpenPrintTag");
-  assert.equal(parsedFil.material, "PLA");
-  assert.equal(parsedFil.color, "#FF8800");
-  assert.equal(parsedFil.nozzle_min_c, 190);
+  assert.equal(fil.text.includes("Bambu PLA Matte"), true);
+  assert.equal(fil.text.includes("#FF8800"), true);
+  assert.equal(fil.text.includes("190-230°C"), true);
   assert.equal(buildFilamentTagPayload({ color: "ZZZ" }).ok, false);
 
   // 5. Behavioral tests: CSV batch list parsing & serialization
@@ -1559,4 +1558,47 @@ test("48. v3.1.0 (335): Payment links, Search/Social quick links, ICE emergency 
   for (const id of ["group-scene-pay-link", "group-scene-quick-link", "group-scene-ice-card", "group-scene-print-tag", "lab-wipe-btn", "lab-format-btn", "serial-import-csv", "serial-export-csv", "ntag-export-bin", "ntag-import-bin", "ntag-write-bin-btn"]) {
     assert.equal(html.includes(`id="${id}"`), true, `Missing DOM ID #${id}`);
   }
+});
+
+
+test("49. v3.1.0 (336): real payment URI protocols (PayPal currency, Venmo/Bitcoin/Monzo note, Revolut params, EIP-681 BigInt ETH->wei), custom bottom-sheet select picker, and Android WebView Autofill suppression", () => {
+  // 1. Behavioral tests: exact real-world payment protocols
+  assert.equal(buildPaymentLinkUri("paypal", "alice", { amount: "25.50", currency: "eur" }).uri, "https://paypal.me/alice/25.50EUR");
+  assert.equal(buildPaymentLinkUri("paypal", "alice", { amount: "25.50", currency: "US" }).ok, false, "Currency must be 3-letter ISO code");
+  assert.equal(buildPaymentLinkUri("venmo", "bob", { amount: "12.50", note: "Lunch" }).uri, "https://venmo.com/bob?txn=pay&amount=12.50&note=Lunch");
+  assert.equal(buildPaymentLinkUri("revolut", "carol", { amount: "10", currency: "GBP", note: "Tea" }).uri, "https://revolut.me/carol?amount=10&currency=GBP&note=Tea");
+  assert.equal(buildPaymentLinkUri("monzo", "dave", { amount: "8.50", note: "Coffee" }).uri, "https://monzo.me/dave/8.50?d=Coffee");
+  assert.equal(buildPaymentLinkUri("bitcoin", "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh", { amount: "0.005", note: "Order 1" }).uri, "bitcoin:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh?amount=0.005&message=Order%201");
+  assert.equal(ethToWeiString("0.05"), "50000000000000000");
+  assert.equal(ethToWeiString("1.25"), "1250000000000000000");
+  assert.equal(buildPaymentLinkUri("ethereum", "0x742d35Cc6634C0532925a3b844Bc454e4438f44e", { amount: "0.05" }).uri, "ethereum:0x742d35Cc6634C0532925a3b844Bc454e4438f44e?value=50000000000000000");
+  assert.deepEqual(PAYMENT_PROVIDER_CONFIG.wise.fields, []);
+  assert.deepEqual(PAYMENT_PROVIDER_CONFIG.paypal.fields, ["amount", "currency"]);
+  assert.deepEqual(PAYMENT_PROVIDER_CONFIG.venmo.fields, ["amount", "note"]);
+  assert.deepEqual(PAYMENT_PROVIDER_CONFIG.ethereum.fields, ["amount"]);
+
+  // 2. Custom bottom-sheet select picker replaces ugly native Android WebView select dialog
+  const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
+  assert.equal(html.includes('id="select-sheet"'), true);
+  assert.equal(html.includes('id="tpl-pay-preview"'), true);
+  assert.equal(html.includes('id="tpl-pay-currency"'), true);
+  assert.equal(html.includes('id="tpl-pay-note"'), true);
+  assert.equal(html.includes("OpenPrintTag"), false, "Must not falsely claim binary OpenPrintTag when writing text");
+
+  const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
+  assert.equal(css.includes("select.is-custom-select"), true);
+  assert.equal(css.includes(".custom-select-btn"), true);
+  assert.equal(css.includes("dialog.select-sheet-dialog"), true);
+
+  const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
+  assert.equal(appSrc.includes("function enhanceSelectElement(sel)"), true);
+  assert.equal(appSrc.includes("if (selectSheetOpen) { closeSelectSheet(); return; }"), true);
+
+  // 3. Android WebView Autofill suppression (eliminates unrelated nickname/account popups on inputs)
+  const mainKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/MainActivity.kt"), "utf8");
+  assert.equal(mainKt.includes("override fun onProvideAutofillVirtualStructure(structure: ViewStructure, flags: Int)"), true);
+  assert.equal(mainKt.includes("override fun onProvideAutofillStructure(structure: ViewStructure, flags: Int)"), true);
+  assert.equal(mainKt.includes("override fun autofill(values: SparseArray<AutofillValue>)"), true);
+  assert.equal(mainKt.includes("WebViewDatabase.getInstance(applicationContext).clearFormData()"), true);
+  assert.equal(mainKt.includes("getSystemService(AutofillManager::class.java)?.cancel()"), true);
 });

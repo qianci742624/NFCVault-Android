@@ -75,7 +75,7 @@
           <div class="wallet-filter-inner">
             <div class="wallet-search-wrap">
               <svg class="wallet-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-              <input id="wallet-search" type="search" placeholder="搜索卡名、链接或卡号…" autocomplete="off">
+              <input id="wallet-search" type="search" placeholder="搜索卡名、链接或卡号…" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
               <button id="wallet-search-clear" type="button" class="wallet-search-clear" aria-label="清除搜索" hidden>×</button>
             </div>
             <div class="wallet-filter-chips" id="wallet-filter-chips" role="tablist" aria-label="卡片筛选">
@@ -296,7 +296,7 @@
                   <button type="button" class="scene-tile" data-inline-scene="print-tag">
                     <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8M9 11h6l-1.5 3h-3L9 11Z"/><path d="M5 18h14M7 21h10"/></svg></span>
                     <strong>3D 打印耗材</strong>
-                    <small>OpenPrintTag 线材</small>
+                    <small>线材温度与规格</small>
                   </button>
                 </div>
               </div>
@@ -305,33 +305,33 @@
             <form id="card-form" class="clean-form" autocomplete="off">
               <div class="field-group">
                 <label for="card-name">名称</label>
-                <input id="card-name" placeholder="如：个人主页 / 门禁卡 / 客厅 Wi-Fi" maxlength="32" autocomplete="off" autocorrect="off" spellcheck="false">
+                <input id="card-name" placeholder="如：个人主页 / 门禁卡 / 客厅 Wi-Fi" maxlength="32" autocomplete="off" autocorrect="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none">
               </div>
 
               <!-- Base 1: URL -->
               <div id="group-url" class="field-group">
                 <label for="input-url">链接 / 深链</label>
-                <input id="input-url" placeholder="https://example.com" spellcheck="false" autocomplete="off" autocapitalize="none">
+                <input id="input-url" placeholder="https://example.com" spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none">
               </div>
 
               <!-- Base 2: Text -->
               <div id="group-text" class="field-group" hidden>
                 <label for="input-text">文本</label>
-                <input id="input-text" placeholder="触发后展示的文本" maxlength="240" autocomplete="off">
+                <input id="input-text" placeholder="触发后展示的文本" maxlength="240" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
               </div>
 
               <!-- Base 3: Wi-Fi -->
               <div id="group-wifi" class="field-group" hidden>
                 <label for="input-ssid">Wi-Fi 名称</label>
-                <input id="input-ssid" placeholder="SSID" autocomplete="off">
+                <input id="input-ssid" placeholder="SSID" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
                 <label for="input-pass" class="sub-label">密码（无密码留空）</label>
-                <input id="input-pass" placeholder="密码" autocomplete="off">
+                <input id="input-pass" placeholder="密码" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
               </div>
 
               <!-- Inline Scene 1: Music / Social -->
               <div id="group-scene-music-tpl" class="inline-scene-pane" hidden>
                 <div class="lab-fields">
-                  <label class="field"><span>分享链接或整段分享口令</span><input id="lab-tpl-url" type="text" placeholder="直接粘贴整段分享文案或链接" spellcheck="false" autocomplete="off"></label>
+                  <label class="field"><span>分享链接或整段分享口令</span><input id="lab-tpl-url" type="text" placeholder="直接粘贴整段分享文案或链接" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                 </div>
                 <p class="micro-note">支持网易云、QQ 音乐、Spotify、Apple Music、B 站链接，留空名称自动提取歌名。</p>
                 <label class="switch-row compact-switch">
@@ -357,8 +357,8 @@
                   <button type="button" class="uri-chip" data-app-preset="wechat_scan">微信扫一扫</button>
                 </div>
                 <div class="lab-fields">
-                  <label class="field"><span>直达深链 URI</span><input id="tpl-app-uri" type="text" placeholder="alipays:// 或 https://" spellcheck="false" autocomplete="off"></label>
-                  <label class="field"><span>应用包名 AAR</span><input id="tpl-app-pkg" type="text" placeholder="如：com.tencent.mm" spellcheck="false" autocomplete="off"></label>
+                  <label class="field"><span>直达深链 URI</span><input id="tpl-app-uri" type="text" placeholder="alipays:// 或 https://" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                  <label class="field"><span>应用包名 AAR</span><input id="tpl-app-pkg" type="text" placeholder="如：com.tencent.mm" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                 </div>
               </div>
 
@@ -371,8 +371,8 @@
                   <button type="button" class="seg-choice" data-nav-app="apple" aria-pressed="false">Apple</button>
                 </div>
                 <div class="lab-fields">
-                  <label class="field"><span>目的地名称或地址</span><input id="tpl-nav-dest" type="text" placeholder="如：天安门 / 某某小区南门" autocomplete="off"></label>
-                  <label class="field"><span>经纬度坐标</span><input id="tpl-nav-coords" type="text" placeholder="纬度,经度，如 39.9042,116.4074" spellcheck="false" autocomplete="off"></label>
+                  <label class="field"><span>目的地名称或地址</span><input id="tpl-nav-dest" type="text" placeholder="如：天安门 / 某某小区南门" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                  <label class="field"><span>经纬度坐标</span><input id="tpl-nav-coords" type="text" placeholder="纬度,经度，如 39.9042,116.4074" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                 </div>
               </div>
 
@@ -383,9 +383,9 @@
                   <button type="button" class="seg-choice" data-move-mode="sms" aria-pressed="false">预设短信</button>
                 </div>
                 <div class="lab-fields">
-                  <label class="field"><span>联系电话</span><input id="tpl-move-phone" type="tel" placeholder="如：13800138000" autocomplete="off"></label>
+                  <label class="field"><span>联系电话</span><input id="tpl-move-phone" type="tel" placeholder="如：13800138000" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                   <div id="tpl-move-sms-wrap" hidden>
-                    <label class="field"><span>预设短信内容</span><input id="tpl-move-body" type="text" placeholder="如：您好，请联系我一下" autocomplete="off"></label>
+                    <label class="field"><span>预设短信内容</span><input id="tpl-move-body" type="text" placeholder="如：您好，请联系我一下" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                   </div>
                 </div>
               </div>
@@ -393,18 +393,18 @@
               <!-- Inline Scene 5: Bluetooth OOB -->
               <div id="group-scene-bt-oob" class="inline-scene-pane" hidden>
                 <div class="lab-fields">
-                  <label class="field"><span>蓝牙 MAC 地址</span><input id="tpl-bt-mac" type="text" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off"></label>
-                  <label class="field"><span>蓝牙设备名称</span><input id="tpl-bt-devname" type="text" placeholder="如：Marshall Acton III" autocomplete="off"></label>
+                  <label class="field"><span>蓝牙 MAC 地址</span><input id="tpl-bt-mac" type="text" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                  <label class="field"><span>蓝牙设备名称</span><input id="tpl-bt-devname" type="text" placeholder="如：Marshall Acton III" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                 </div>
               </div>
 
               <!-- Inline Scene 6: Electronic vCard -->
               <div id="group-scene-vcard" class="inline-scene-pane" hidden>
                 <div class="lab-fields">
-                  <label class="field"><span>姓名 / 昵称</span><input id="rc-vc-name" type="text" placeholder="如：张三" autocomplete="off"></label>
-                  <label class="field"><span>手机号</span><input id="rc-vc-phone" type="tel" placeholder="如：13800138000" autocomplete="off"></label>
-                  <label class="field"><span>邮箱</span><input id="rc-vc-email" type="email" placeholder="name@example.com" autocomplete="off"></label>
-                  <label class="field"><span>个人主页 / 链接</span><input id="rc-vc-url" type="url" placeholder="https://" autocomplete="off"></label>
+                  <label class="field"><span>姓名 / 昵称</span><input id="rc-vc-name" type="text" placeholder="如：张三" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                  <label class="field"><span>手机号</span><input id="rc-vc-phone" type="tel" placeholder="如：13800138000" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                  <label class="field"><span>邮箱</span><input id="rc-vc-email" type="email" placeholder="name@example.com" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                  <label class="field"><span>个人主页 / 链接</span><input id="rc-vc-url" type="url" placeholder="https://" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                 </div>
               </div>
 
@@ -416,10 +416,10 @@
                 </div>
                 <div class="lab-fields">
                   <div id="tpl-home-sc-wrap">
-                    <label class="field"><span>快捷指令名称（iOS Shortcuts）</span><input id="tpl-home-sc-name" type="text" placeholder="如：睡前模式" autocomplete="off"></label>
+                    <label class="field"><span>快捷指令名称（iOS Shortcuts）</span><input id="tpl-home-sc-name" type="text" placeholder="如：睡前模式" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                   </div>
                   <div id="tpl-home-wh-wrap" hidden>
-                    <label class="field"><span>Webhook 或自动化触发链接</span><input id="tpl-home-wh-url" type="url" placeholder="https://ha.local/api/webhook/bedtime" spellcheck="false" autocomplete="off"></label>
+                    <label class="field"><span>Webhook 或自动化触发链接</span><input id="tpl-home-wh-url" type="url" placeholder="https://ha.local/api/webhook/bedtime" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                   </div>
                 </div>
               </div>
@@ -442,26 +442,31 @@
               <div id="group-scene-pay-link" class="inline-scene-pane" hidden>
                 <div class="lab-fields">
                   <label class="field">
-                    <span>收款平台 / 协议</span>
+                    <span>收款服务商</span>
                     <select id="tpl-pay-provider">
                       <option value="paypal">PayPal (paypal.me)</option>
-                      <option value="wise">Wise (wise.com/pay)</option>
-                      <option value="revolut">Revolut (revolut.me)</option>
-                      <option value="monzo">Monzo (monzo.me)</option>
                       <option value="venmo">Venmo</option>
                       <option value="cashapp">Cash App ($cashtag)</option>
+                      <option value="revolut">Revolut (revolut.me)</option>
+                      <option value="monzo">Monzo (monzo.me)</option>
+                      <option value="wise">Wise (wise.com/pay)</option>
                       <option value="kofi">Ko-fi</option>
                       <option value="bmc">Buy Me a Coffee</option>
                       <option value="patreon">Patreon</option>
                       <option value="github">GitHub Sponsors</option>
-                      <option value="bitcoin">Bitcoin (BTC)</option>
-                      <option value="ethereum">Ethereum (ETH)</option>
+                      <option value="bitcoin">Bitcoin (BIP-21)</option>
+                      <option value="ethereum">Ethereum (EIP-681)</option>
                       <option value="lightning">Lightning (闪电网络)</option>
                       <option value="custom">自定义收款链接</option>
                     </select>
                   </label>
-                  <label class="field"><span>收款账号 / 钱包地址 / 链接</span><input id="tpl-pay-handle" type="text" placeholder="如：yourname 或 bc1q..." spellcheck="false" autocomplete="off" autocapitalize="none"></label>
-                  <label class="field"><span>预设金额（可选）</span><input id="tpl-pay-amount" type="text" inputmode="decimal" placeholder="留空由付款方输入" spellcheck="false" autocomplete="off"></label>
+                  <label class="field"><span id="tpl-pay-handle-label">收款人（用户名）</span><input id="tpl-pay-handle" type="text" placeholder="如：yourname" spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none"></label>
+                  <div class="tpl-grid-2" id="tpl-pay-amount-row">
+                    <label class="field" id="tpl-pay-amount-wrap"><span id="tpl-pay-amount-label">金额（可选）</span><input id="tpl-pay-amount" type="text" inputmode="decimal" placeholder="如：25.50" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                    <label class="field" id="tpl-pay-currency-wrap"><span>货币（可选）</span><input id="tpl-pay-currency" type="text" maxlength="5" placeholder="如：EUR / USD" spellcheck="false" autocomplete="off" autocapitalize="characters" data-lpignore="true" aria-autocomplete="none"></label>
+                  </div>
+                  <label class="field" id="tpl-pay-note-wrap" hidden><span>备注（可选）</span><input id="tpl-pay-note" type="text" maxlength="80" placeholder="如：咖啡 / 聚餐 AA" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                  <p id="tpl-pay-preview" class="uri-live-preview" hidden></p>
                 </div>
               </div>
 
@@ -488,7 +493,7 @@
                       <option value="wolfram">WolframAlpha</option>
                     </select>
                   </label>
-                  <label class="field"><span>搜索关键词</span><input id="tpl-ql-query" type="text" placeholder="如：NFCVault 或产品型号" autocomplete="off"></label>
+                  <label class="field"><span>搜索关键词</span><input id="tpl-ql-query" type="text" placeholder="如：NFCVault 或产品型号" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                 </div>
                 <div id="tpl-ql-social-wrap" class="lab-fields" hidden>
                   <label class="field">
@@ -506,21 +511,22 @@
                       <option value="linkedin">LinkedIn</option>
                     </select>
                   </label>
-                  <label class="field"><span>用户名 / 频道 / 视频 ID</span><input id="tpl-ql-handle" type="text" placeholder="如：@username 或 BV1xx..." spellcheck="false" autocomplete="off" autocapitalize="none"></label>
+                  <label class="field"><span>用户名 / 频道 / 视频 ID</span><input id="tpl-ql-handle" type="text" placeholder="如：@username 或 BV1xx..." spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none"></label>
                 </div>
+                <p id="tpl-ql-preview" class="uri-live-preview" hidden></p>
               </div>
 
               <!-- Inline Scene 11: Emergency Info (ICE) -->
               <div id="group-scene-ice-card" class="inline-scene-pane" hidden>
                 <div class="lab-fields">
-                  <label class="field"><span>姓名 / 称呼</span><input id="tpl-ice-name" type="text" placeholder="如：张明" autocomplete="off"></label>
-                  <label class="field"><span>血型 / 过敏史 / 医疗备注</span><input id="tpl-ice-medical" type="text" placeholder="如：O型 · 青霉素过敏" autocomplete="off"></label>
-                  <label class="field"><span>紧急联系电话（同时写入一键拨号）</span><input id="tpl-ice-phone" type="tel" placeholder="如：13800138000" autocomplete="off"></label>
-                  <label class="field"><span>其他说明（可选）</span><input id="tpl-ice-note" type="text" placeholder="如：紧急联系人（家属）" autocomplete="off"></label>
+                  <label class="field"><span>姓名 / 称呼</span><input id="tpl-ice-name" type="text" placeholder="如：张明" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                  <label class="field"><span>血型 / 过敏史 / 医疗备注</span><input id="tpl-ice-medical" type="text" placeholder="如：O型 · 青霉素过敏" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                  <label class="field"><span>紧急联系电话（同时写入一键拨号）</span><input id="tpl-ice-phone" type="tel" placeholder="如：13800138000" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                  <label class="field"><span>其他说明（可选）</span><input id="tpl-ice-note" type="text" placeholder="如：紧急联系人（家属）" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                 </div>
               </div>
 
-              <!-- Inline Scene 12: 3D Printing Filament Tag (OpenPrintTag) -->
+              <!-- Inline Scene 12: 3D Printing Filament Specs Tag -->
               <div id="group-scene-print-tag" class="inline-scene-pane" hidden>
                 <div class="lab-fields">
                   <div class="tpl-grid-2">
@@ -538,32 +544,33 @@
                         <option value="HIPS">HIPS</option>
                       </select>
                     </label>
-                    <label class="field"><span>颜色 (Hex)</span><input id="tpl-3d-color" type="text" maxlength="7" placeholder="#FF8800" spellcheck="false" autocomplete="off"></label>
+                    <label class="field"><span>颜色 (Hex)</span><input id="tpl-3d-color" type="text" maxlength="7" placeholder="#FF8800" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                   </div>
                   <div class="tpl-grid-2">
-                    <label class="field"><span>材料名称</span><input id="tpl-3d-name" type="text" placeholder="如：PLA Matte Black" autocomplete="off"></label>
-                    <label class="field"><span>品牌</span><input id="tpl-3d-brand" type="text" placeholder="如：Bambu / eSUN" autocomplete="off"></label>
+                    <label class="field"><span>材料名称</span><input id="tpl-3d-name" type="text" placeholder="如：PLA Matte Black" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                    <label class="field"><span>品牌</span><input id="tpl-3d-brand" type="text" placeholder="如：Bambu / eSUN" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                   </div>
                   <div class="tpl-grid-2">
-                    <label class="field"><span>喷嘴最低 (°C)</span><input id="tpl-3d-nozzle-min" type="number" min="100" max="450" placeholder="190"></label>
-                    <label class="field"><span>喷嘴最高 (°C)</span><input id="tpl-3d-nozzle-max" type="number" min="100" max="450" placeholder="230"></label>
+                    <label class="field"><span>喷嘴最低 (°C)</span><input id="tpl-3d-nozzle-min" type="number" min="100" max="450" placeholder="190" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                    <label class="field"><span>喷嘴最高 (°C)</span><input id="tpl-3d-nozzle-max" type="number" min="100" max="450" placeholder="230" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                   </div>
                   <div class="tpl-grid-2">
-                    <label class="field"><span>热床最低 (°C)</span><input id="tpl-3d-bed-min" type="number" min="0" max="160" placeholder="55"></label>
-                    <label class="field"><span>热床最高 (°C)</span><input id="tpl-3d-bed-max" type="number" min="0" max="160" placeholder="65"></label>
+                    <label class="field"><span>热床最低 (°C)</span><input id="tpl-3d-bed-min" type="number" min="0" max="160" placeholder="55" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                    <label class="field"><span>热床最高 (°C)</span><input id="tpl-3d-bed-max" type="number" min="0" max="160" placeholder="65" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                   </div>
                   <div class="serial-num-row">
-                    <label class="field"><span>线径 (mm)</span><input id="tpl-3d-dia" type="text" inputmode="decimal" placeholder="1.75"></label>
-                    <label class="field"><span>密度 (g/cm³)</span><input id="tpl-3d-density" type="text" inputmode="decimal" placeholder="1.24"></label>
-                    <label class="field"><span>重量 (g)</span><input id="tpl-3d-weight" type="number" min="1" max="10000" placeholder="1000"></label>
+                    <label class="field"><span>线径 (mm)</span><input id="tpl-3d-dia" type="text" inputmode="decimal" placeholder="1.75" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                    <label class="field"><span>密度 (g/cm³)</span><input id="tpl-3d-density" type="text" inputmode="decimal" placeholder="1.24" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+                    <label class="field"><span>重量 (g)</span><input id="tpl-3d-weight" type="number" min="1" max="10000" placeholder="1000" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                   </div>
+                  <p id="tpl-3d-preview" class="uri-live-preview" hidden></p>
                 </div>
               </div>
 
               <!-- Smart UID Field: shown only in Pure UID mode or when a tag was scanned -->
               <div id="group-uid" class="field-group" hidden>
                 <label for="input-uid">卡号 UID</label>
-                <input id="input-uid" placeholder="如 04:A1:B2:C3" spellcheck="false" autocomplete="off" autocapitalize="characters">
+                <input id="input-uid" placeholder="如 04:A1:B2:C3" spellcheck="false" autocomplete="off" autocapitalize="characters" data-lpignore="true" aria-autocomplete="none">
               </div>
 
               <!-- Live NDEF Byte Capacity Estimator -->
@@ -739,44 +746,44 @@
     <form id="edit-form" class="clean-form" autocomplete="off">
       <div class="field-group">
         <label for="edit-name">名称</label>
-        <input id="edit-name" maxlength="32" autocomplete="off" autocorrect="off" spellcheck="false" required>
+        <input id="edit-name" maxlength="32" autocomplete="off" autocorrect="off" spellcheck="false" required data-lpignore="true" aria-autocomplete="none">
       </div>
 
       <div id="edit-group-url" class="field-group" hidden>
         <label for="edit-url">链接 / 深链</label>
-        <input id="edit-url" placeholder="https:// 或应用深链（纯启动 App 可留空）" spellcheck="false" autocomplete="off" autocapitalize="none">
+        <input id="edit-url" placeholder="https:// 或应用深链（纯启动 App 可留空）" spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none">
         <label for="edit-aar" class="sub-label">应用包名 AAR</label>
-        <input id="edit-aar" placeholder="如：com.eg.android.AlipayGphone" spellcheck="false" autocomplete="off" autocapitalize="none">
+        <input id="edit-aar" placeholder="如：com.eg.android.AlipayGphone" spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none">
       </div>
 
       <div id="edit-group-text" class="field-group" hidden>
         <label for="edit-text">文本</label>
-        <input id="edit-text" maxlength="240" autocomplete="off">
+        <input id="edit-text" maxlength="240" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
       </div>
 
       <div id="edit-group-wifi" class="field-group" hidden>
         <label for="edit-ssid">Wi-Fi 名称</label>
-        <input id="edit-ssid" autocomplete="off">
+        <input id="edit-ssid" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
         <label for="edit-pass" class="sub-label">密码（留空则开放）</label>
-        <input id="edit-pass" autocomplete="off">
+        <input id="edit-pass" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
       </div>
 
       <div id="edit-group-bt" class="field-group" hidden>
         <label for="edit-bt-mac">蓝牙 MAC 地址</label>
-        <input id="edit-bt-mac" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off" autocapitalize="characters">
+        <input id="edit-bt-mac" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off" autocapitalize="characters" data-lpignore="true" aria-autocomplete="none">
         <label for="edit-bt-name" class="sub-label">蓝牙设备名称</label>
-        <input id="edit-bt-name" placeholder="如：Marshall Acton III" autocomplete="off">
+        <input id="edit-bt-name" placeholder="如：Marshall Acton III" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
       </div>
 
       <div id="edit-group-vcard" class="field-group" hidden>
         <label for="edit-vc-name">姓名 / 昵称</label>
-        <input id="edit-vc-name" placeholder="如：张三" autocomplete="off">
+        <input id="edit-vc-name" placeholder="如：张三" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
         <label for="edit-vc-phone" class="sub-label">手机号</label>
-        <input id="edit-vc-phone" type="tel" placeholder="如：13800138000" autocomplete="off">
+        <input id="edit-vc-phone" type="tel" placeholder="如：13800138000" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
         <label for="edit-vc-email" class="sub-label">邮箱</label>
-        <input id="edit-vc-email" type="email" placeholder="name@example.com" autocomplete="off">
+        <input id="edit-vc-email" type="email" placeholder="name@example.com" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
         <label for="edit-vc-url" class="sub-label">个人主页 / 链接</label>
-        <input id="edit-vc-url" type="url" placeholder="https://" spellcheck="false" autocomplete="off">
+        <input id="edit-vc-url" type="url" placeholder="https://" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
       </div>
 
       <div id="edit-group-multi" class="field-group" hidden>
@@ -792,12 +799,12 @@
 
       <div class="field-group">
         <label for="edit-uid">卡号 UID</label>
-        <input id="edit-uid" placeholder="留空或输入 8/14 位十六进制" spellcheck="false" autocomplete="off" autocapitalize="characters">
+        <input id="edit-uid" placeholder="留空或输入 8/14 位十六进制" spellcheck="false" autocomplete="off" autocapitalize="characters" data-lpignore="true" aria-autocomplete="none">
       </div>
 
       <div class="field-group">
         <label for="edit-group">分组标签</label>
-        <input id="edit-group" maxlength="12" placeholder="如：门禁、音乐、车载（留空不分组）" autocomplete="off">
+        <input id="edit-group" maxlength="12" placeholder="如：门禁、音乐、车载（留空不分组）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
         <div id="edit-group-chips" class="edit-group-chips" hidden></div>
       </div>
 
@@ -845,7 +852,7 @@
           <button type="button" class="uri-chip edit-pattern-btn" data-pattern="glyph" aria-pressed="false">文字</button>
         </div>
         <div id="edit-pattern-text-wrap" class="edit-pattern-text-wrap" hidden>
-          <input id="edit-pattern-text" type="text" maxlength="4" placeholder="自定义 1～2 字（留空自动取卡名首字）" autocomplete="off">
+          <input id="edit-pattern-text" type="text" maxlength="4" placeholder="自定义 1～2 字（留空自动取卡名首字）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
         </div>
       </div>
 
@@ -1031,19 +1038,19 @@
 
         <label class="field">
           <span>服务器地址（HTTPS）</span>
-          <input id="webdav-url" type="url" placeholder="https://dav.jianguoyun.com/dav/NFCVault/">
+          <input id="webdav-url" type="url" placeholder="https://dav.jianguoyun.com/dav/NFCVault/" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
         </label>
         <label class="field">
           <span>账号</span>
-          <input id="webdav-user" type="text" placeholder="WebDAV 账号">
+          <input id="webdav-user" type="text" placeholder="WebDAV 账号" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
         </label>
         <label class="field">
           <span>应用密码</span>
-          <input id="webdav-pass" type="password" placeholder="WebDAV 应用密码">
+          <input id="webdav-pass" type="password" placeholder="WebDAV 应用密码" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
         </label>
         <label class="field">
           <span>本地加密口令</span>
-          <input id="webdav-key" type="password" placeholder="本地 AES-GCM 加密口令（服务器仅存密文）">
+          <input id="webdav-key" type="password" placeholder="本地 AES-GCM 加密口令（服务器仅存密文）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
         </label>
         <label class="switch-row setting-switch">
           <div>
@@ -1444,14 +1451,14 @@
             <button type="button" class="seg-choice" data-lab-hce="wifi" aria-pressed="false">访客 Wi-Fi</button>
           </div>
           <div id="lab-vcard-fields" class="lab-fields">
-            <label class="field"><span>姓名 / 昵称</span><input id="lab-vc-name" type="text" placeholder="如：张三"></label>
-            <label class="field"><span>手机号</span><input id="lab-vc-phone" type="tel" placeholder="如：13800138000"></label>
-            <label class="field"><span>邮箱</span><input id="lab-vc-email" type="email" placeholder="name@example.com"></label>
-            <label class="field"><span>个人主页 / 链接</span><input id="lab-vc-url" type="url" placeholder="https://"></label>
+            <label class="field"><span>姓名 / 昵称</span><input id="lab-vc-name" type="text" placeholder="如：张三" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+            <label class="field"><span>手机号</span><input id="lab-vc-phone" type="tel" placeholder="如：13800138000" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+            <label class="field"><span>邮箱</span><input id="lab-vc-email" type="email" placeholder="name@example.com" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+            <label class="field"><span>个人主页 / 链接</span><input id="lab-vc-url" type="url" placeholder="https://" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
           </div>
           <div id="lab-wifi-fields" class="lab-fields" hidden>
-            <label class="field"><span>Wi-Fi 名称 (SSID)</span><input id="lab-wf-ssid" type="text" placeholder="如：Home_5G"></label>
-            <label class="field"><span>Wi-Fi 密码</span><input id="lab-wf-pass" type="text" placeholder="开放网络可留空"></label>
+            <label class="field"><span>Wi-Fi 名称 (SSID)</span><input id="lab-wf-ssid" type="text" placeholder="如：Home_5G" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+            <label class="field"><span>Wi-Fi 密码</span><input id="lab-wf-pass" type="text" placeholder="开放网络可留空" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
           </div>
           <div class="lab-btn-row">
             <button type="button" class="btn-primary" id="lab-hce-start">开启 HCE 模拟</button>
@@ -1472,9 +1479,9 @@
             <button type="button" class="mini-action" id="multi-rec-add">+ 记录</button>
           </div>
           <div class="lab-fields">
-            <input id="multi-card-name" type="text" maxlength="32" placeholder="卡片名称（如：书桌蓝牙音箱 + 歌单）">
+            <input id="multi-card-name" type="text" maxlength="32" placeholder="卡片名称（如：书桌蓝牙音箱 + 歌单）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
             <div id="multi-rec-list" class="multi-rec-list"></div>
-            <label class="field"><span>应用包名 AAR</span><input id="multi-aar-pkg" type="text" placeholder="如：com.eg.android.AlipayGphone" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>应用包名 AAR</span><input id="multi-aar-pkg" type="text" placeholder="如：com.eg.android.AlipayGphone" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
           </div>
           <div class="lab-btn-row">
             <button type="button" class="btn-primary" id="multi-write-btn">创建并写入贴纸</button>
@@ -1488,8 +1495,8 @@
         <div class="lab-card-plain">
           <p class="micro-note">为 NTAG213/215/216 设置 32-bit 密码保护，可随时解除。</p>
           <div class="lab-fields">
-            <label class="field"><span>新密码（8 位十六进制）</span><input id="ntag-pwd-new" type="text" maxlength="11" placeholder="如：1234ABCD" spellcheck="false" autocomplete="off"></label>
-            <label class="field"><span>当前密码（验证 / 改密 / 解除时填写）</span><input id="ntag-pwd-cur" type="text" maxlength="11" placeholder="无密码保护可留空" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>新密码（8 位十六进制）</span><input id="ntag-pwd-new" type="text" maxlength="11" placeholder="如：1234ABCD" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+            <label class="field"><span>当前密码（验证 / 改密 / 解除时填写）</span><input id="ntag-pwd-cur" type="text" maxlength="11" placeholder="无密码保护可留空" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
           </div>
           <label class="switch-row compact-switch">
             <div>
@@ -1565,7 +1572,7 @@
                   <input id="m1-use-defaults" type="checkbox" checked>
                 </label>
                 <div class="inline-field-btn">
-                  <input id="m1-dict-add-input" type="text" maxlength="17" placeholder="新增 12 位密钥（如 A0A1A2A3A4A5）" spellcheck="false" autocomplete="off">
+                  <input id="m1-dict-add-input" type="text" maxlength="17" placeholder="新增 12 位密钥（如 A0A1A2A3A4A5）" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
                   <button type="button" class="btn-soft compact-action" id="m1-dict-add-btn">添加</button>
                 </div>
                 <div id="m1-dict-list" class="m1-dict-chips"></div>
@@ -1577,7 +1584,7 @@
               </div>
             </details>
             <div class="inline-field-btn">
-              <input id="m1-cuid-input" type="text" placeholder="CUID 新卡号（4字节如 A1:B2:C3:D4）" spellcheck="false">
+              <input id="m1-cuid-input" type="text" placeholder="CUID 新卡号（4字节如 A1:B2:C3:D4）" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
               <button type="button" class="btn-soft compact-action" id="m1-cuid-btn">写入 CUID 0块</button>
             </div>
           </div>
@@ -1612,8 +1619,8 @@
             <button type="button" class="mini-action accent-action" id="uid-auto-listen-btn">开启 UID 自动化监听</button>
           </div>
           <div class="lab-fields">
-            <input id="uid-auto-uid" type="text" placeholder="实体卡 UID（开启监听后贴未绑定卡会自动填入）" spellcheck="false">
-            <input id="uid-auto-label" type="text" placeholder="规则名称（如：床头废门禁卡）">
+            <input id="uid-auto-uid" type="text" placeholder="实体卡 UID（开启监听后贴未绑定卡会自动填入）" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+            <input id="uid-auto-label" type="text" placeholder="规则名称（如：床头废门禁卡）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
             <select id="uid-auto-type">
               <option value="card">执行卡包卡片「本机触发」</option>
               <option value="url">打开链接 / 应用深链</option>
@@ -1623,7 +1630,7 @@
               <select id="uid-auto-card"></select>
             </div>
             <div id="uid-auto-value-wrap" hidden>
-              <input id="uid-auto-value" type="text" placeholder="输入 https:// / 深链 或要复制的文本">
+              <input id="uid-auto-value" type="text" placeholder="输入 https:// / 深链 或要复制的文本" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
             </div>
             <button type="button" class="btn-soft compact-action" id="uid-auto-add-btn">保存 UID 绑定规则</button>
           </div>
@@ -1678,11 +1685,11 @@
             <button type="button" class="seg-choice" data-serial-kind="text" aria-pressed="false">纯文本</button>
           </div>
           <div id="serial-pattern-wrap" class="lab-fields">
-            <label class="field"><span>内容模板（用 {n} 代表自增编号）</span><input id="serial-template" type="text" placeholder="如：https://example.com/tag/{n}" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>内容模板（用 {n} 代表自增编号）</span><input id="serial-template" type="text" placeholder="如：https://example.com/tag/{n}" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
             <div class="serial-num-row">
-              <label class="field"><span>起始号</span><input id="serial-start" type="number" min="0" max="999999" value="1"></label>
-              <label class="field"><span>补零位</span><input id="serial-pad" type="number" min="1" max="8" value="3"></label>
-              <label class="field"><span>总张数</span><input id="serial-count" type="number" min="1" max="200" value="10"></label>
+              <label class="field"><span>起始号</span><input id="serial-start" type="number" min="0" max="999999" value="1" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+              <label class="field"><span>补零位</span><input id="serial-pad" type="number" min="1" max="8" value="3" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
+              <label class="field"><span>总张数</span><input id="serial-count" type="number" min="1" max="200" value="10" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
             </div>
           </div>
           <div id="serial-list-wrap" class="lab-fields" hidden>
@@ -1805,10 +1812,10 @@
               <button type="button" class="uri-chip" data-rf-preset="cpu">CPU 卡</button>
             </div>
             <div class="rf-inputs-grid">
-              <input id="root-rf-uid" type="text" placeholder="UID (如 04:A1:B2:C3)" spellcheck="false" autocomplete="off">
-              <input id="root-rf-atqa" type="text" placeholder="ATQA (如 0004)" maxlength="6" spellcheck="false">
-              <input id="root-rf-sak" type="text" placeholder="SAK (如 08)" maxlength="4" spellcheck="false">
-              <input id="root-rf-ats" type="text" placeholder="ATS 历史字节（Hex）" spellcheck="false">
+              <input id="root-rf-uid" type="text" placeholder="UID (如 04:A1:B2:C3)" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+              <input id="root-rf-atqa" type="text" placeholder="ATQA (如 0004)" maxlength="6" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+              <input id="root-rf-sak" type="text" placeholder="SAK (如 08)" maxlength="4" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+              <input id="root-rf-ats" type="text" placeholder="ATS 历史字节（Hex）" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
             </div>
             <button id="root-rf-apply-btn" type="button" class="btn-soft compact-action">应用自定义全量 RF</button>
             </div>
@@ -1839,9 +1846,9 @@
               <input id="hce-custom-apdu-toggle" type="checkbox">
             </label>
             <div class="lab-fields">
-              <input id="hce-rule-label" type="text" placeholder="规则备注（如：测试门禁握手）">
-              <input id="hce-rule-match" type="text" placeholder="匹配 RX 前缀 Hex（如 00A4040007F0010203040506）" spellcheck="false">
-              <input id="hce-rule-resp" type="text" placeholder="返回 TX 报文 Hex（须含SW，如 4F4B9000）" spellcheck="false">
+              <input id="hce-rule-label" type="text" placeholder="规则备注（如：测试门禁握手）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+              <input id="hce-rule-match" type="text" placeholder="匹配 RX 前缀 Hex（如 00A4040007F0010203040506）" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+              <input id="hce-rule-resp" type="text" placeholder="返回 TX 报文 Hex（须含SW，如 4F4B9000）" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
               <button type="button" class="btn-soft compact-action" id="hce-rule-add">添加应答规则</button>
             </div>
             <div id="hce-rule-list" class="asset-list"></div>
@@ -1865,10 +1872,10 @@
               <button type="button" class="mini-action accent-action" id="ntag-dump-btn">读取全部页</button>
             </div>
             <div class="lab-fields">
-              <input id="ntag-page-pwd" type="text" maxlength="11" placeholder="若贴纸已设密码，在此填 8 位十六进制密码" spellcheck="false">
+              <input id="ntag-page-pwd" type="text" maxlength="11" placeholder="若贴纸已设密码，在此填 8 位十六进制密码" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
               <div class="inline-field-btn">
-                <input id="ntag-write-page-num" type="number" min="4" max="225" placeholder="页号(≥4)" class="narrow-input">
-                <input id="ntag-write-page-hex" type="text" maxlength="11" placeholder="4 字节 Hex（如 00 00 00 00）" spellcheck="false">
+                <input id="ntag-write-page-num" type="number" min="4" max="225" placeholder="页号(≥4)" class="narrow-input" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+                <input id="ntag-write-page-hex" type="text" maxlength="11" placeholder="4 字节 Hex（如 00 00 00 00）" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
                 <button type="button" class="btn-soft compact-action" id="ntag-write-page-btn">写入该页</button>
               </div>
               <div class="lab-btn-row-3">
@@ -1914,6 +1921,16 @@
       </div>
     </div>
   </aside>
+
+  <!-- Unified Custom Select Bottom Sheet (replaces Android WebView black native select dialog) -->
+  <dialog id="select-sheet" class="modal-sheet-dialog select-sheet-dialog" aria-labelledby="select-sheet-title">
+    <div class="sheet-handle modal-sheet-handle" aria-hidden="true"></div>
+    <header class="select-sheet-head">
+      <h3 id="select-sheet-title">选择</h3>
+      <button type="button" id="select-sheet-close" class="select-sheet-close" aria-label="关闭">×</button>
+    </header>
+    <div id="select-sheet-list" class="select-sheet-list" role="listbox"></div>
+  </dialog>
 
   <!-- Floating navigation -->
   <nav class="floating-dock" aria-label="主导航">
