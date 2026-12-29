@@ -599,9 +599,9 @@ test("19. Mis-overwrite tag guard aborts when live sticker UID/capacity/read-onl
   assert.equal(ndefKt.includes("val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()"), true, "NdefCodec.kt must keep hasNdef definition intact");
   assert.equal(ndefKt.includes("fun validateTargetTagSnapshot("), true);
 
-  // Version alignment check: versionName 3.1.0, versionCode = 352
+  // Version alignment check: versionName 3.1.0, versionCode = 353
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 352"), true);
+  assert.equal(gradle.includes("versionCode = 353"), true);
   assert.equal(gradle.includes('versionName = "3.1.0"'), true);
 });
 
@@ -2195,9 +2195,9 @@ test("58. v3.1.0 (347) Round-2 Audit Hardening: Widget/QuickTile AppLock gate (s
   const appSrc = fs.readFileSync(path.resolve("app/src/main/assets/web/app.mjs"), "utf8");
   assert.equal(appSrc.includes("resolveShortcutActionOutcome(info, card.name)"), true);
 
-  // 4. versionCode = 352, README ./gradlew + ZXing SHA-256 + threat model docs
+  // 4. versionCode = 353, README ./gradlew + ZXing SHA-256 + threat model docs
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 352"), true);
+  assert.equal(gradle.includes("versionCode = 353"), true);
   const readme = fs.readFileSync(path.resolve("README.md"), "utf8");
   assert.equal(readme.includes("./gradlew testDebugUnitTest assembleDebug assembleRelease --no-daemon"), true);
   assert.equal(readme.includes("8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82"), true);
@@ -2249,7 +2249,7 @@ test("59. v3.1.0 (348) Round-3 Audit Hardening: WebDAV same-origin HTTPS redirec
   const bridgeKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"), "utf8");
   assert.equal(bridgeKt.includes("WalletWidgetProvider.requestUpdate(activity.applicationContext)"), true);
 
-  // 5. SecurityHardeningTest covers F-01..F-05 + versionCode = 352
+  // 5. SecurityHardeningTest covers F-01..F-05 + versionCode = 353
   const secTestKt = fs.readFileSync(path.resolve("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt"), "utf8");
   for (const fn of [
     "webDavBlocksCrossOriginRedirectAndNeverLeaksAuthorization",
@@ -2261,7 +2261,7 @@ test("59. v3.1.0 (348) Round-3 Audit Hardening: WebDAV same-origin HTTPS redirec
     assert.equal(secTestKt.includes(`fun ${fn}()`), true, `Missing JVM unit test ${fn}`);
   }
   const gradle = fs.readFileSync(path.resolve("app/build.gradle.kts"), "utf8");
-  assert.equal(gradle.includes("versionCode = 352"), true);
+  assert.equal(gradle.includes("versionCode = 353"), true);
 });
 
 
@@ -2654,3 +2654,62 @@ test("64. v3.1.0 (352) follow-up closure: reader unavailable idle sync, onPause/
   assert.equal(secTestKt.includes("ServerSocket()"), true);
 });
 
+
+
+test("65. v3.1.0 (353) Fullscreen UX Polish: zero stack-close white/black flash & Scheme A interactive 1:1 carousel swipe", async () => {
+  const webDir = path.resolve("app/src/main/assets/web");
+
+  // 1. Stack-mode closing backdrop drops immediately (no 160ms white/black wash over returning stack card)
+  const lcss = fs.readFileSync(path.join(webDir, "layouts.css"), "utf8");
+  const stackCloseRule = extractBraceBlock(lcss, 'html[data-layout="stack"] .focus-stage.is-closing::before');
+  assert.equal(stackCloseRule.includes("opacity: 0;"), true);
+  assert.equal(stackCloseRule.includes("transition: none;"), true, "Stack closing backdrop must drop immediately without slow fade");
+  assert.equal(lcss.includes('html:not([data-layout="stack"]) .focus-stage.is-closing::before'), true, "List/grid closing fade must remain intact");
+
+  // 2. Motion stack closing siblings ramp rapidly from 0.28 -> 0.95 to avoid blank background window
+  const motSrc = fs.readFileSync(path.join(webDir, "motion.mjs"), "utf8");
+  assert.equal(motSrc.includes("const sOp = live ? live.opacity : 0.28;"), true);
+  assert.equal(motSrc.includes("opacity: Math.max(sOp, 0.95), offset: 0.14"), true);
+
+  // 3. DOM & CSS live-carousel structure
+  const html = fs.readFileSync(path.join(webDir, "index.html"), "utf8");
+  assert.equal(html.includes('id="focus-card-track"'), true);
+  assert.equal(html.includes('id="focus-card-neighbor"'), true);
+  const scss = fs.readFileSync(path.join(webDir, "styles.css"), "utf8");
+  assert.equal(scss.includes(".focus-card-track {"), true);
+  assert.equal(scss.includes(".focus-stage .focus-card-neighbor {"), true);
+
+  // 4. Behavioral unit tests for Scheme A interactive carousel physics & flick threshold
+  const emuMod = await import("../app/src/main/assets/web/emulation_controller.mjs");
+  const midLeft = emuMod.computeFocusCarouselFrame({ dx: -180, slotStep: 360, hasNeighbor: true, dragDelta: 1 });
+  assert.equal(midLeft.fcX, -180);
+  assert.equal(midLeft.nbX, 180, "Neighbor card must track active card at exact 1x slotStep offset");
+  assert.equal(midLeft.progress, 0.5);
+  assert.ok(midLeft.fcScale < 1 && midLeft.fcScale > 0.95);
+  assert.ok(midLeft.nbScale > 0.94 && midLeft.nbScale < 1);
+  assert.ok(midLeft.nbOp > 0.72 && midLeft.nbOp < 1);
+
+  const edge = emuMod.computeFocusCarouselFrame({ dx: 200, slotStep: 360, hasNeighbor: false, dragDelta: -1 });
+  assert.equal(edge.delta, 0);
+  assert.ok(edge.fcX > 0 && edge.fcX <= 64, "Edge drag must apply rubber-band damping capped at 64px");
+
+  // Flick velocity & displacement commit rules
+  assert.equal(emuMod.shouldCommitFocusSwipe({ dx: -100, vx: -0.05, slotStep: 360, hasNeighbor: true }), true, "Displacement > 24% commits switch");
+  assert.equal(emuMod.shouldCommitFocusSwipe({ dx: -28, vx: -0.6, slotStep: 360, hasNeighbor: true }), true, "Fast flick commits switch even on short travel");
+  assert.equal(emuMod.shouldCommitFocusSwipe({ dx: -28, vx: 0.6, slotStep: 360, hasNeighbor: true }), false, "Opposite-sign flick must not commit");
+  assert.equal(emuMod.shouldCommitFocusSwipe({ dx: -28, vx: -0.1, slotStep: 360, hasNeighbor: true }), false, "Slow short drag must snap back");
+  assert.equal(emuMod.shouldCommitFocusSwipe({ dx: -200, vx: -1.0, slotStep: 360, hasNeighbor: false }), false, "Edge swipe with no neighbor never commits");
+
+  // 5. Anti-premature-reskin lock order & parallel neighbor slide in switchFocusCard
+  const emuSrc = fs.readFileSync(path.join(webDir, "emulation_controller.mjs"), "utf8");
+  const sfcBody = extractBraceBlock(emuSrc, "function switchFocusCard(");
+  assertBefore(
+    sfcBody,
+    "focusSwitchVisualLock = true;",
+    "appState.focusCardId = nextCard.id;",
+    "Visual lock must engage BEFORE committing focusCardId so reconcileEmulation cannot re-skin departing card"
+  );
+  assert.equal(sfcBody.includes("inAnim = nb.animate("), true, "Neighbor card must animate in parallel with departing card");
+  const renderBody = extractBraceBlock(emuSrc, "function renderFocusStage(");
+  assert.equal(renderBody.includes("if (!focusSwitchVisualLock)"), true, "renderFocusStage must skip #focus-card repaint while locked mid-switch");
+});

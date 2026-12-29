@@ -14,6 +14,58 @@ import {
   resolveCardGlyph,
 } from "./app_state.mjs";
 
+
+/**
+ * Pure helper: computes live 1:1 carousel drag transforms for the active focus card
+ * and its adjacent neighbor card (or rubber-band damping at list edges).
+ */
+export function computeFocusCarouselFrame({ dx = 0, slotStep = 360, hasNeighbor = false, dragDelta = 0 } = {}) {
+  const step = Math.max(120, Number(slotStep) || 360);
+  const rawDx = Number(dx) || 0;
+  if (!hasNeighbor || !dragDelta) {
+    const moveX = Math.sign(rawDx) * Math.min(64, Math.abs(rawDx) * 0.26);
+    return {
+      delta: 0,
+      slotStep: step,
+      fcX: moveX,
+      fcScale: 1,
+      fcOp: 1,
+      nbX: 0,
+      nbScale: 0.94,
+      nbOp: 0,
+      progress: 0,
+    };
+  }
+  const dirDelta = dragDelta > 0 ? 1 : -1;
+  const clampedDx = Math.max(-step, Math.min(step, rawDx));
+  const progress = Math.min(1, Math.abs(clampedDx) / step);
+  return {
+    delta: dirDelta,
+    slotStep: step,
+    fcX: clampedDx,
+    fcScale: 1 - progress * 0.045,
+    fcOp: 1 - progress * 0.14,
+    nbX: clampedDx + dirDelta * step,
+    nbScale: 0.94 + progress * 0.06,
+    nbOp: 0.72 + progress * 0.28,
+    progress,
+  };
+}
+
+/**
+ * Pure helper: determines whether a horizontal swipe release should commit to the neighbor card
+ * based on displacement ratio OR directional flick velocity (px/ms).
+ */
+export function shouldCommitFocusSwipe({ dx = 0, vx = 0, slotStep = 360, hasNeighbor = false } = {}) {
+  if (!hasNeighbor) return false;
+  const step = Math.max(120, Number(slotStep) || 360);
+  const absDx = Math.abs(Number(dx) || 0);
+  const v = Number(vx) || 0;
+  if (absDx > Math.max(52, step * 0.24)) return true;
+  if (Math.abs(v) > 0.36 && absDx > 18 && Math.sign(v) === Math.sign(dx)) return true;
+  return false;
+}
+
 export function createEmulationController(ctx) {
   const {
     el,
@@ -32,8 +84,12 @@ export function createEmulationController(ctx) {
   let focusSessionToken = 0;
   let focusOpenRenderTimer = null;
   let focusSwitchAnim = null;
+  let focusNeighborAnim = null;
+  let focusSpringAnim = null;
   let focusSwitchToken = 0;
   let focusSpringTimer = null;
+  let focusSwitchVisualLock = false;
+  let renderedNeighborId = "";
 
   let focusOpenedAt = 0;
   // Decoupled target-state convergence: UI interactions NEVER block on Root HAL restarts.
@@ -332,11 +388,32 @@ export function createEmulationController(ctx) {
     }
   }
 
+  function resetNeighborCard() {
+    const nb = el("focus-card-neighbor");
+    if (nb) {
+      nb.hidden = true;
+      nb.style.transition = "";
+      nb.style.transform = "";
+      nb.style.opacity = "";
+      nb.style.willChange = "";
+    }
+    renderedNeighborId = "";
+  }
+
   function cancelFocusAnimations() {
     focusSwitchToken += 1;
+    focusSwitchVisualLock = false;
     if (focusSwitchAnim) {
       try { focusSwitchAnim.cancel(); } catch (err) { logError("app", err); }
       focusSwitchAnim = null;
+    }
+    if (focusNeighborAnim) {
+      try { focusNeighborAnim.cancel(); } catch (err) { logError("app", err); }
+      focusNeighborAnim = null;
+    }
+    if (focusSpringAnim) {
+      try { focusSpringAnim.cancel(); } catch (err) { logError("app", err); }
+      focusSpringAnim = null;
     }
     if (focusOpenRenderTimer) {
       clearTimeout(focusOpenRenderTimer);
@@ -350,6 +427,22 @@ export function createEmulationController(ctx) {
     if (fc) {
       fc.classList.remove("is-pressing");
       fc.style.transition = "";
+      fc.style.transform = "";
+      fc.style.opacity = "";
+      fc.style.willChange = "";
+    }
+    resetNeighborCard();
+  }
+
+  function settleInFlightFocusSwitch() {
+    if (!focusSwitchVisualLock && !focusSwitchAnim && !focusNeighborAnim && !focusSpringAnim) return;
+    cancelFocusAnimations();
+    if (appState.focusCardId) {
+      renderFocusStage();
+      syncWalletBadges();
+      const flying = [...document.querySelectorAll(".wallet-card")].find(c => c.dataset.cardId === appState.focusCardId);
+      document.querySelectorAll(".wallet-card.is-flight-source").forEach(c => c.classList.remove("is-flight-source"));
+      flying?.classList.add("is-flight-source");
     }
   }
 
@@ -453,40 +546,40 @@ export function createEmulationController(ctx) {
     });
   }
 
-  function renderFocusStage() {
-    const card = appState.cards.find((c) => c.id === appState.focusCardId);
-    if (!card) return;
-
-    const focusCardEl = el("focus-card");
+  function paintFocusCardSurface(cardEl, card) {
+    if (!cardEl || !card) return;
     const cardTheme = card.theme || "copper";
-    applyCardThemeVisual(focusCardEl, cardTheme);
+    applyCardThemeVisual(cardEl, cardTheme);
     const cardPat = normalizeCardPattern(card.pattern);
-    focusCardEl.dataset.cardPattern = cardPat;
-    const focusGlyph = el("focus-card-glyph");
-    if (focusGlyph) {
+    cardEl.dataset.cardPattern = cardPat;
+
+    const glyphEl = cardEl.querySelector(".card-pattern-glyph");
+    if (glyphEl) {
       if (cardPat === "glyph" && !card.bgImage) {
-        focusGlyph.src = getGlyphBitmapUrl(resolveCardGlyph(card), cardTheme, false);
-        focusGlyph.hidden = false;
+        glyphEl.src = getGlyphBitmapUrl(resolveCardGlyph(card), cardTheme, false);
+        glyphEl.hidden = false;
       } else {
-        focusGlyph.removeAttribute("src");
-        focusGlyph.hidden = true;
+        glyphEl.removeAttribute("src");
+        glyphEl.hidden = true;
       }
     }
-    el("focus-stage").dataset.activeTheme = cardTheme;
 
     const hasCustomBg = Boolean(card.bgImage);
-    focusCardEl.classList.toggle("has-custom-bg", hasCustomBg);
-    const bgImg = el("focus-card-bg");
-    if (hasCustomBg) {
-      bgImg.src = bgUrlFor(card.bgImage);
-      bgImg.hidden = false;
-    } else {
-      bgImg.removeAttribute("src");
-      bgImg.hidden = true;
+    cardEl.classList.toggle("has-custom-bg", hasCustomBg);
+    const bgImg = cardEl.querySelector(".card-bg-img");
+    if (bgImg) {
+      if (hasCustomBg) {
+        bgImg.src = bgUrlFor(card.bgImage);
+        bgImg.hidden = false;
+      } else {
+        bgImg.removeAttribute("src");
+        bgImg.hidden = true;
+      }
     }
-    applyCardBgStyle(focusCardEl, bgImg, focusCardEl.querySelector(".card-bg-scrim"), card.bgStyle, hasCustomBg);
+    applyCardBgStyle(cardEl, bgImg, cardEl.querySelector(".card-bg-scrim"), card.bgStyle, hasCustomBg);
 
-    el("focus-card-name").textContent = card.name;
+    const nameEl = cardEl.querySelector(".focus-card-name");
+    if (nameEl) nameEl.textContent = card.name;
     const fullContent = card.payloadText || card.summary || "";
     const isPureUidDup = card.kind === "uid" && card.uid;
     const sumText = isPureUidDup ? "" : fullContent;
@@ -494,14 +587,33 @@ export function createEmulationController(ctx) {
     const sizeBytes = base64ByteLength(card.ndefBase64);
     const extraText = sizeBytes > 0 ? `${sizeBytes} B` : (card.sak ? `SAK ${card.sak}` : "");
     const hasBottom = Boolean(sumText || uidText || extraText);
-    el("focus-card-bottom").hidden = !hasBottom;
+    const bottomEl = cardEl.querySelector(".focus-card-bottom");
+    if (bottomEl) bottomEl.hidden = !hasBottom;
     if (hasBottom) {
-      const sumEl = el("focus-card-summary");
-      sumEl.textContent = sumText;
-      sumEl.hidden = !sumText;
-      el("focus-card-uid").textContent = uidText;
-      el("focus-card-extra").textContent = extraText;
-      el("focus-card-meta-row").hidden = !uidText && !extraText;
+      const sumEl = cardEl.querySelector(".focus-card-summary");
+      if (sumEl) {
+        sumEl.textContent = sumText;
+        sumEl.hidden = !sumText;
+      }
+      const uidEl = cardEl.querySelector(".focus-card-uid");
+      if (uidEl) uidEl.textContent = uidText;
+      const extraEl = cardEl.querySelector(".focus-card-extra");
+      if (extraEl) extraEl.textContent = extraText;
+      const metaRowEl = cardEl.querySelector(".focus-card-meta-row");
+      if (metaRowEl) metaRowEl.hidden = !uidText && !extraText;
+    }
+    cardEl.querySelector(".card-wave-badge")?.classList.remove("is-active");
+  }
+
+  function renderFocusStage() {
+    const card = appState.cards.find((c) => c.id === appState.focusCardId);
+    if (!card) return;
+
+    const cardTheme = card.theme || "copper";
+    el("focus-stage").dataset.activeTheme = cardTheme;
+    // Never overwrite the departing card's face while a horizontal switch animation is in flight
+    if (!focusSwitchVisualLock) {
+      paintFocusCardSurface(el("focus-card"), card);
     }
     el("focus-caption").textContent = card.name;
     const focusList = getFocusCardList();
@@ -574,7 +686,8 @@ export function createEmulationController(ctx) {
     return appState.cards;
   }
 
-  function switchFocusCard(delta) {
+  function switchFocusCard(delta, dragSnap = null) {
+    if (focusSwitchVisualLock) settleInFlightFocusSwitch();
     const focusList = getFocusCardList();
     if (focusList.length < 2 || !appState.focusCardId) return false;
     const curIdx = focusList.findIndex(c => c.id === appState.focusCardId);
@@ -586,19 +699,30 @@ export function createEmulationController(ctx) {
 
     emitHaptic(false);
     const fc = el("focus-card");
+    const nb = el("focus-card-neighbor");
     const dir = delta > 0 ? -1 : 1;
+    const slotStep = dragSnap?.slotStep || Math.round((fc.getBoundingClientRect().width || 340) + 20);
 
     // Switching to another card inside fullscreen clears prior inline ownership
     if (appState.inlineCardId && appState.inlineCardId !== nextCard.id) {
       appState.inlineCardId = "";
     }
 
-    // Cancel any in-flight swipe/spring animation before starting a new card switch
-    const startTransform = fc.style.transform || "translate3d(0,0,0)";
+    // Cancel any residual timers/spring before launching synchronized parallel slide
     if (focusSwitchAnim) { try { focusSwitchAnim.cancel(); } catch (err) { logError("app", err); } focusSwitchAnim = null; }
+    if (focusNeighborAnim) { try { focusNeighborAnim.cancel(); } catch (err) { logError("app", err); } focusNeighborAnim = null; }
+    if (focusSpringAnim) { try { focusSpringAnim.cancel(); } catch (err) { logError("app", err); } focusSpringAnim = null; }
     if (focusSpringTimer) { clearTimeout(focusSpringTimer); focusSpringTimer = null; }
     if (focusOpenRenderTimer) { clearTimeout(focusOpenRenderTimer); focusOpenRenderTimer = null; }
     const token = ++focusSwitchToken;
+
+    // Prepare arriving neighbor card surface and lock #focus-card face BEFORE emulation state updates
+    if (nb && (renderedNeighborId !== nextCard.id || nb.hidden)) {
+      paintFocusCardSurface(nb, nextCard);
+      renderedNeighborId = nextCard.id;
+      nb.hidden = false;
+    }
+    focusSwitchVisualLock = true;
 
     const prevCardId = appState.focusCardId;
     // Update target card immediately so rapid successive swipes step cleanly through cards
@@ -636,30 +760,60 @@ export function createEmulationController(ctx) {
       reconcileEmulation(prevCardId);
     }
 
+    const fcStartX = dragSnap ? dragSnap.fcX : 0;
+    const fcStartScale = dragSnap ? dragSnap.fcScale : 1;
+    const fcStartOp = dragSnap ? dragSnap.fcOp : 1;
+    const nbStartX = dragSnap ? dragSnap.nbX : (-dir * slotStep);
+    const nbStartScale = dragSnap ? dragSnap.nbScale : 0.94;
+    const nbStartOp = dragSnap ? dragSnap.nbOp : 0.72;
+    const remainRatio = dragSnap ? Math.max(0.28, 1 - dragSnap.progress) : 1;
+    const reducedMotion = rootEl?.dataset?.motion === "off";
+    const dur = reducedMotion ? 1 : Math.round(Math.max(160, Math.min(260, 250 * remainRatio)));
+    const slideEase = "cubic-bezier(0.22, 1, 0.36, 1)";
+
+    fc.style.transition = "";
+    fc.style.willChange = "transform, opacity";
     const outAnim = fc.animate(
-      [{ transform: startTransform, opacity: 1 },
-       { transform: `translate3d(${dir * 72}px,0,0)`, opacity: 0 }],
-      { duration: 100, easing: "cubic-bezier(0.4, 0, 1, 1)" }
+      [
+        { transform: `translate3d(${fcStartX.toFixed(1)}px,0,0) scale(${fcStartScale.toFixed(4)})`, opacity: fcStartOp },
+        { transform: `translate3d(${dir * slotStep}px,0,0) scale(0.94)`, opacity: 0.28 },
+      ],
+      { duration: dur, easing: slideEase, fill: "forwards" }
     );
     focusSwitchAnim = outAnim;
+
+    let inAnim = null;
+    if (nb) {
+      nb.style.transition = "";
+      nb.style.willChange = "transform, opacity";
+      inAnim = nb.animate(
+        [
+          { transform: `translate3d(${nbStartX.toFixed(1)}px,0,0) scale(${nbStartScale.toFixed(4)})`, opacity: nbStartOp },
+          { transform: "translate3d(0,0,0) scale(1)", opacity: 1 },
+        ],
+        { duration: dur, easing: slideEase, fill: "forwards" }
+      );
+      focusNeighborAnim = inAnim;
+    }
+
     outAnim.onfinish = () => {
       if (token !== focusSwitchToken || !appState.focusCardId) return;
+      // Atomic same-frame handoff: paint settled new card onto #focus-card and hide neighbor simultaneously
+      focusSwitchVisualLock = false;
+      focusSwitchAnim = null;
+      focusNeighborAnim = null;
+      try { outAnim.cancel(); } catch (err) { logError("app", err); }
+      if (inAnim) { try { inAnim.cancel(); } catch (err) { logError("app", err); } }
       fc.style.transition = "";
       fc.style.transform = "";
+      fc.style.opacity = "";
+      fc.style.willChange = "";
       renderFocusStage();
+      resetNeighborCard();
       syncWalletBadges();
       const flying = [...document.querySelectorAll(".wallet-card")].find(c => c.dataset.cardId === appState.focusCardId);
       document.querySelectorAll(".wallet-card.is-flight-source").forEach(c => c.classList.remove("is-flight-source"));
       flying?.classList.add("is-flight-source");
-      const inAnim = fc.animate(
-        [{ transform: `translate3d(${-dir * 72}px,0,0)`, opacity: 0 },
-         { transform: "translate3d(0,0,0)", opacity: 1 }],
-        { duration: 190, easing: "cubic-bezier(0.2, 0, 0, 1)" }
-      );
-      focusSwitchAnim = inAnim;
-      inAnim.onfinish = inAnim.oncancel = () => {
-        if (focusSwitchAnim === inAnim) focusSwitchAnim = null;
-      };
     };
     return true;
   }
@@ -667,18 +821,26 @@ export function createEmulationController(ctx) {
   (() => {
     const stage = el("focus-stage");
     const fc = el("focus-card");
+    const nb = el("focus-card-neighbor");
     let pid = null, sx = 0, sy = 0, mode = null, dx = 0, dy = 0, startedOnCard = false;
+    let dragSlotStep = 360;
+    let lastDragSnap = null;
+    let samples = [];
 
     stage.addEventListener("pointerdown", (e) => {
       if (!appState.focusCardId) return;
       if (e.button && e.button !== 0) return;
       if (e.target.closest(".focus-topbar, button")) return;
+      // Cleanly settle any in-flight card switch or spring-back before starting a new gesture
+      settleInFlightFocusSwitch();
       if (focusSpringTimer) { clearTimeout(focusSpringTimer); focusSpringTimer = null; }
       fc.style.transition = "";
       pid = e.pointerId;
       sx = e.clientX;
       sy = e.clientY;
       dx = 0; dy = 0; mode = null;
+      lastDragSnap = null;
+      samples = [{ x: sx, t: e.timeStamp || performance.now() }];
       startedOnCard = Boolean(e.target.closest("#focus-card"));
       if (startedOnCard) fc.classList.add("is-pressing");
     });
@@ -687,62 +849,157 @@ export function createEmulationController(ctx) {
       if (e.pointerId !== pid) return;
       dx = e.clientX - sx;
       dy = e.clientY - sy;
+      const nowT = e.timeStamp || performance.now();
+      samples.push({ x: e.clientX, t: nowT });
+      while (samples.length > 4 && nowT - samples[0].t > 100) samples.shift();
+
       if (!mode) {
         if (Math.hypot(dx, dy) < 10) return;
         fc.classList.remove("is-pressing");
         stage.setPointerCapture?.(e.pointerId);
         mode = Math.abs(dx) >= Math.abs(dy) ? "x" : "y";
         fc.style.transition = "none";
+        if (mode === "x") {
+          dragSlotStep = Math.round((fc.getBoundingClientRect().width || 340) + 20);
+          fc.style.willChange = "transform, opacity";
+        }
       }
+
       if (mode === "x") {
         const focusList = getFocusCardList();
         const curIdx = focusList.findIndex(c => c.id === appState.focusCardId);
-        const atEdge = (dx > 0 && curIdx <= 0) || (dx < 0 && curIdx >= focusList.length - 1);
-        const moveX = atEdge ? dx * 0.26 : dx * 0.86;
-        fc.style.transform = `translate3d(${moveX}px,0,0)`;
+        const dragDelta = dx < 0 ? 1 : (dx > 0 ? -1 : 0);
+        const neighborCard = dragDelta ? focusList[curIdx + dragDelta] : null;
+        const hasNeighbor = Boolean(neighborCard);
+        const frame = computeFocusCarouselFrame({
+          dx,
+          slotStep: dragSlotStep,
+          hasNeighbor,
+          dragDelta,
+        });
+        lastDragSnap = frame;
+
+        fc.style.transform = `translate3d(${frame.fcX.toFixed(1)}px,0,0) scale(${frame.fcScale.toFixed(4)})`;
+        fc.style.opacity = frame.fcOp.toFixed(3);
+
+        if (nb) {
+          if (hasNeighbor) {
+            if (renderedNeighborId !== neighborCard.id || nb.hidden) {
+              paintFocusCardSurface(nb, neighborCard);
+              renderedNeighborId = neighborCard.id;
+              nb.hidden = false;
+              nb.style.willChange = "transform, opacity";
+            }
+            nb.style.transform = `translate3d(${frame.nbX.toFixed(1)}px,0,0) scale(${frame.nbScale.toFixed(4)})`;
+            nb.style.opacity = frame.nbOp.toFixed(3);
+          } else if (!nb.hidden) {
+            resetNeighborCard();
+          }
+        }
       } else if (mode === "y") {
         const moveY = dy > 0 ? dy * 0.72 : dy * 0.22;
         fc.style.transform = `translate3d(0,${moveY}px,0)`;
       }
     });
 
-    const finish = (cancelled) => {
+    const finish = (cancelled, eventTime = performance.now()) => {
       fc.classList.remove("is-pressing");
       const curMode = mode;
       const curDx = dx, curDy = dy;
       const wasCard = startedOnCard;
-      pid = null; mode = null; startedOnCard = false;
+      const snap = lastDragSnap;
+      const trace = samples;
+      pid = null; mode = null; startedOnCard = false; lastDragSnap = null; samples = [];
+
       if (!curMode && !cancelled) {
         if (wasCard || Date.now() - focusOpenedAt > 260) {
           fc.style.transition = "";
           fc.style.transform = "";
+          fc.style.opacity = "";
+          resetNeighborCard();
           stopAllEmulationAndCloseFocus();
         }
         return;
       }
-      if (!cancelled && curMode === "x" && Math.abs(curDx) > 48) {
-        const switched = switchFocusCard(curDx < 0 ? 1 : -1);
-        if (switched) { fc.style.transition = ""; return; }
+
+      if (!cancelled && curMode === "x") {
+        let vx = 0;
+        if (trace.length >= 2) {
+          const newest = trace[trace.length - 1];
+          const oldest = trace[0];
+          const dt = newest.t - oldest.t;
+          if (eventTime - newest.t <= 90 && dt > 0) {
+            vx = (newest.x - oldest.x) / dt;
+          }
+        }
+        const hasNeighbor = Boolean(snap && snap.delta !== 0);
+        if (shouldCommitFocusSwipe({ dx: curDx, vx, slotStep: dragSlotStep, hasNeighbor })) {
+          const switched = switchFocusCard(snap.delta, snap);
+          if (switched) return;
+        }
       }
+
       if (!cancelled && curMode === "y" && curDy > 72) {
         const releaseRect = fc.getBoundingClientRect();
         fc.style.transition = "";
         fc.style.transform = "";
+        fc.style.opacity = "";
+        resetNeighborCard();
         stopAllEmulationAndCloseFocus(releaseRect);
         return;
       }
-      fc.style.transition = "transform 220ms cubic-bezier(0.2, 0, 0, 1)";
-      fc.style.transform = "translate3d(0,0,0)";
-      if (focusSpringTimer) clearTimeout(focusSpringTimer);
-      focusSpringTimer = setTimeout(() => {
-        focusSpringTimer = null;
+
+      // Smooth synchronized spring-back for both #focus-card and (if revealed) #focus-card-neighbor
+      const reducedMotion = rootEl?.dataset?.motion === "off";
+      const springDur = reducedMotion ? 1 : 220;
+      const springEase = "cubic-bezier(0.22, 1, 0.36, 1)";
+      const fcStartTransform = curMode === "x" && snap
+        ? `translate3d(${snap.fcX.toFixed(1)}px,0,0) scale(${snap.fcScale.toFixed(4)})`
+        : (fc.style.transform || "translate3d(0,0,0)");
+      const fcStartOp = curMode === "x" && snap ? snap.fcOp : 1;
+
+      fc.style.transition = "";
+      fc.style.transform = "";
+      fc.style.opacity = "";
+      const backAnim = fc.animate(
+        [
+          { transform: fcStartTransform, opacity: fcStartOp },
+          { transform: "translate3d(0,0,0) scale(1)", opacity: 1 },
+        ],
+        { duration: springDur, easing: springEase, fill: "none" }
+      );
+      focusSpringAnim = backAnim;
+
+      let nbBackAnim = null;
+      if (nb && !nb.hidden && curMode === "x" && snap && snap.delta !== 0) {
+        nbBackAnim = nb.animate(
+          [
+            { transform: `translate3d(${snap.nbX.toFixed(1)}px,0,0) scale(${snap.nbScale.toFixed(4)})`, opacity: snap.nbOp },
+            { transform: `translate3d(${snap.delta * snap.slotStep}px,0,0) scale(0.94)`, opacity: 0.72 },
+          ],
+          { duration: springDur, easing: springEase, fill: "forwards" }
+        );
+        focusNeighborAnim = nbBackAnim;
+      } else {
+        resetNeighborCard();
+      }
+
+      backAnim.onfinish = backAnim.oncancel = () => {
+        if (focusSpringAnim === backAnim) focusSpringAnim = null;
+        if (nbBackAnim && focusNeighborAnim === nbBackAnim) {
+          focusNeighborAnim = null;
+          try { nbBackAnim.cancel(); } catch (err) { logError("app", err); }
+        }
         fc.style.transition = "";
         fc.style.transform = "";
-      }, 230);
+        fc.style.opacity = "";
+        fc.style.willChange = "";
+        if (!focusSwitchVisualLock) resetNeighborCard();
+      };
     };
 
-    stage.addEventListener("pointerup", (e) => { if (e.pointerId === pid) finish(false); });
-    stage.addEventListener("pointercancel", (e) => { if (e.pointerId === pid) finish(true); });
+    stage.addEventListener("pointerup", (e) => { if (e.pointerId === pid) finish(false, e.timeStamp || performance.now()); });
+    stage.addEventListener("pointercancel", (e) => { if (e.pointerId === pid) finish(true, e.timeStamp || performance.now()); });
   })();
 
   function toggleFocusBeacon() {

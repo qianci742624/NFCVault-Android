@@ -253,7 +253,7 @@ html.simulating:not([data-motion="off"]):not([data-layout="stack"]) .pane-primar
 
 html[data-layout="stack"] .focus-stage.is-closing::before {
   opacity: 0;
-  transition: opacity 160ms ease-out;
+  transition: none;
 }
 
 html:not([data-layout="stack"]) .focus-stage.is-closing::before {
@@ -280,21 +280,25 @@ html:not([data-layout="stack"]) .focus-stage.is-closing::before {
   padding-inline: max(16px, var(--safe-left)) max(16px, var(--safe-right));
 }
 
-[data-layout="stack"] #focus-card-wave {
+[data-layout="stack"] #focus-card-wave,
+[data-layout="stack"] .focus-card-neighbor .card-wave-badge {
   height: 40px;
   width: 40px;
   margin: -2px -7px -2px 0;
 }
 
-#focus-card.same-tone:not(.has-custom-bg) {
+#focus-card.same-tone:not(.has-custom-bg),
+.focus-card-neighbor.same-tone:not(.has-custom-bg) {
   background: color-mix(in srgb, var(--card-color, #32618c) 91%, #000);
 }
 
-html.large-type[data-layout="stack"] #focus-card {
+html.large-type[data-layout="stack"] #focus-card,
+html.large-type[data-layout="stack"] .focus-card-neighbor {
   padding: 14px;
 }
 
-html.large-type[data-layout="stack"] #focus-card-name {
+html.large-type[data-layout="stack"] #focus-card-name,
+html.large-type[data-layout="stack"] .focus-card-neighbor .focus-card-name {
   font-size: 1rem;
 }
 
@@ -313,7 +317,7 @@ html.large-type[data-layout="stack"] #focus-card-name {
   animation: none !important;
 }
 
-#focus-card { box-shadow: none; }
+#focus-card, .focus-card-neighbor { box-shadow: none; }
 
 /* Read history list alignment & compact action row */
 .history-actions {

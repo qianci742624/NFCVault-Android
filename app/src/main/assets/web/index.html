@@ -700,25 +700,50 @@
         <span class="beacon-dots" aria-hidden="true"><i></i><i></i><i></i></span>
       </button>
 
-      <div id="focus-card" class="focus-card" role="button" tabindex="0" data-card-theme="copper">
-        <img id="focus-card-bg" class="card-bg-img" alt="" draggable="false" hidden>
-        <img id="focus-card-glyph" class="card-pattern-glyph" alt="" draggable="false" aria-hidden="true" hidden>
-        <div class="card-bg-scrim" aria-hidden="true"></div>
-        <div class="focus-card-top">
-          <span id="focus-card-name" class="focus-card-name">—</span>
-          <span id="focus-card-wave" class="card-wave-badge" aria-hidden="true">
-            <svg class="nfc-wave-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-              <path d="M7.5 9.5a5.5 5.5 0 0 1 0 5"></path>
-              <path d="M11.5 7a9.5 9.5 0 0 1 0 10"></path>
-              <path d="M15.5 4.5a13.5 13.5 0 0 1 0 15"></path>
-            </svg>
-          </span>
+      <div id="focus-card-track" class="focus-card-track">
+        <div id="focus-card-neighbor" class="focus-card focus-card-neighbor" aria-hidden="true" hidden data-card-theme="copper">
+          <img class="card-bg-img" alt="" draggable="false" hidden>
+          <img class="card-pattern-glyph" alt="" draggable="false" aria-hidden="true" hidden>
+          <div class="card-bg-scrim" aria-hidden="true"></div>
+          <div class="focus-card-top">
+            <span class="focus-card-name">—</span>
+            <span class="card-wave-badge" aria-hidden="true">
+              <svg class="nfc-wave-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+                <path d="M7.5 9.5a5.5 5.5 0 0 1 0 5"></path>
+                <path d="M11.5 7a9.5 9.5 0 0 1 0 10"></path>
+                <path d="M15.5 4.5a13.5 13.5 0 0 1 0 15"></path>
+              </svg>
+            </span>
+          </div>
+          <div class="focus-card-bottom">
+            <div class="focus-card-summary"></div>
+            <div class="focus-card-meta-row">
+              <span class="focus-card-uid"></span>
+              <span class="focus-card-extra"></span>
+            </div>
+          </div>
         </div>
-        <div id="focus-card-bottom" class="focus-card-bottom">
-          <div id="focus-card-summary" class="focus-card-summary"></div>
-          <div id="focus-card-meta-row" class="focus-card-meta-row">
-            <span id="focus-card-uid" class="focus-card-uid"></span>
-            <span id="focus-card-extra" class="focus-card-extra"></span>
+
+        <div id="focus-card" class="focus-card" role="button" tabindex="0" data-card-theme="copper">
+          <img id="focus-card-bg" class="card-bg-img" alt="" draggable="false" hidden>
+          <img id="focus-card-glyph" class="card-pattern-glyph" alt="" draggable="false" aria-hidden="true" hidden>
+          <div class="card-bg-scrim" aria-hidden="true"></div>
+          <div class="focus-card-top">
+            <span id="focus-card-name" class="focus-card-name">—</span>
+            <span id="focus-card-wave" class="card-wave-badge" aria-hidden="true">
+              <svg class="nfc-wave-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+                <path d="M7.5 9.5a5.5 5.5 0 0 1 0 5"></path>
+                <path d="M11.5 7a9.5 9.5 0 0 1 0 10"></path>
+                <path d="M15.5 4.5a13.5 13.5 0 0 1 0 15"></path>
+              </svg>
+            </span>
+          </div>
+          <div id="focus-card-bottom" class="focus-card-bottom">
+            <div id="focus-card-summary" class="focus-card-summary"></div>
+            <div id="focus-card-meta-row" class="focus-card-meta-row">
+              <span id="focus-card-uid" class="focus-card-uid"></span>
+              <span id="focus-card-extra" class="focus-card-extra"></span>
+            </div>
           </div>
         </div>
       </div>

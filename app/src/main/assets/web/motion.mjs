@@ -831,11 +831,11 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
         const live = liveSiblingStates.get(c);
         const sY = live ? Math.round(live.ty) : ody;
         const sScale = live ? live.scale : 0.96;
-        const sOp = live ? live.opacity : 0;
+        const sOp = live ? live.opacity : 0.28;
         const sa = c.animate(
           [
             { transform: `translate3d(0,${sY}px,0) scale(${sScale})`, opacity: sOp, offset: 0 },
-            { transform: `translate3d(0,${Math.round(sY * 0.82)}px,0) scale(${Math.min(1, sScale + 0.01)})`, opacity: Math.max(sOp, 0.85), offset: 0.18 },
+            { transform: `translate3d(0,${Math.round(sY * 0.84)}px,0) scale(${Math.min(1, sScale + 0.015)})`, opacity: Math.max(sOp, 0.95), offset: 0.14 },
             { transform: "translate3d(0,0,0) scale(1)", opacity: 1, offset: 1 },
           ],
           { duration: dur, easing: ease, fill: "none" }

@@ -1509,10 +1509,12 @@ section.tab-panel.is-active {
   color: #6ee7b7;
 }
 
-.focus-card #focus-card-wave {
+.focus-card #focus-card-wave,
+.focus-card-neighbor .card-wave-badge {
   background: transparent;
 }
-.focus-card #focus-card-wave .nfc-wave-icon {
+.focus-card #focus-card-wave .nfc-wave-icon,
+.focus-card-neighbor .card-wave-badge .nfc-wave-icon {
   opacity: 0.65;
   animation: none;
 }
@@ -1847,12 +1849,23 @@ section.tab-panel.is-active {
   transform: none;
   transition: none;
 }
+.focus-card-track {
+  position: relative;
+  width: 100%;
+  overflow: visible;
+}
 .focus-stage .focus-card {
   position: relative;
   z-index: 2;
   border: 0;
   outline: 0;
   box-shadow: none;
+}
+.focus-stage .focus-card-neighbor {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
 }
 .focus-stage .focus-beacon {
   position: relative;
@@ -3576,12 +3589,14 @@ html[data-layout="list"] #wallet-stack .wallet-card.is-pure-image .layout-kind {
 /* Silky 120fps CSS-driven Global Privacy Fade (Zero DOM rebuild on toggle!) */
 #wallet-stack .layout-kind,
 #wallet-stack .wallet-card-bottom,
-#focus-card .focus-card-bottom {
+#focus-card .focus-card-bottom,
+.focus-card-neighbor .focus-card-bottom {
   transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 html.is-privacy-hidden #wallet-stack .wallet-card .layout-kind,
 html.is-privacy-hidden #wallet-stack .wallet-card-bottom,
-html.is-privacy-hidden #focus-card .focus-card-bottom {
+html.is-privacy-hidden #focus-card .focus-card-bottom,
+html.is-privacy-hidden .focus-card-neighbor .focus-card-bottom {
   opacity: 0;
   pointer-events: none;
   transform: translate3d(0, 3px, 0);
@@ -3592,7 +3607,8 @@ html.is-privacy-hidden #wallet-stack .wallet-card .layout-kind {
   overflow: hidden;
 }
 html.is-privacy-hidden #wallet-stack .wallet-card-bottom,
-html.is-privacy-hidden #focus-card .focus-card-bottom {
+html.is-privacy-hidden #focus-card .focus-card-bottom,
+html.is-privacy-hidden .focus-card-neighbor .focus-card-bottom {
   visibility: hidden;
 }
 
