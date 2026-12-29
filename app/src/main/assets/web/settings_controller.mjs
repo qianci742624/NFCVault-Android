@@ -468,14 +468,14 @@ export function createSettingsController(ctx) {
       row("使用统计", `已触发 ${Number(c.useCount) || 0} 次${c.lastUsedAt ? ` · 最近 ${new Date(c.lastUsedAt).toLocaleString("zh-CN", { hour12: false })}` : ""}`),
       ...(c.kind !== "uid" && c.summary ? [row("内容", isGlobalInfoHidden() ? "已隐藏" : c.summary)] : []),
       row("技术类型", c.techs || "未记录"),
-      row("SAK / ATQA", `${c.sak || "—"} · ${c.atqa || "—"}`),
+      ...(c.atqa || c.sak || c.ats ? [] : [row("SAK / ATQA", "— · —")]),
       row("NDEF 内容", c.ndefBase64 ? `${base64ByteLength(c.ndefBase64)} B · 可写入` : "无")
     );
     if (c.maxSize) facts.append(row("标签容量", `${c.maxSize} B · ${c.writable ? "可写" : "只读"}`));
     facts.append(row("保存时间", dateLabel(c.createdAt)));
     if (c.updatedAt) facts.append(row("最后修改", dateLabel(c.updatedAt)));
     vaultBody.append(facts);
-    vaultBody.append(action("二维码分享", () => showShareQr(c, () => showFacts(c, back)), "btn-primary"));
+    if (c.kind !== "auto") vaultBody.append(action("二维码分享", () => showShareQr(c, () => showFacts(c, back)), "btn-primary"));
     if (back) vaultBody.append(action("返回重复检测",back));
   }
   el("focus-info").onclick=()=>showFacts(appState.cards.find(c=>c.id===appState.focusCardId));
@@ -608,8 +608,16 @@ export function createSettingsController(ctx) {
     if (!info.cancel) showToast(status.textContent,!!info.error);
   }
   function askPassword(exporting) {
-    if (exporting && !appState.cards.length) return showToast("卡包为空，暂无可备份的卡片");
-    if (hwState.writeMode || appState.transition) return showToast("请先结束当前操作");
+    if (exporting && !appState.cards.length) {
+      const st = el("archive-status");
+      if (st) st.textContent = "卡包为空，暂无可备份的卡片";
+      return showToast("卡包为空，暂无可备份的卡片");
+    }
+    if (hwState.writeMode || appState.transition) {
+      const st = el("archive-status");
+      if (st) st.textContent = "请先结束当前读写操作后再试";
+      return showToast("请先结束当前操作");
+    }
     sheet(exporting?"加密备份":"从文件恢复");
     const form=node("form");
     const pass=node("input"),repeat=node("input"),err=node("p","","micro-note");
@@ -657,7 +665,6 @@ export function createSettingsController(ctx) {
   const DISCLAIMER_VERSION = "v1";
   const DISCLAIMER_KEY = "nfcvault-disclaimer-version";
   const GITHUB_REPO_URL = "https://github.com/qianci742624/NFCVault-Android";
-  const PRIVACY_DOC_URL = `${GITHUB_REPO_URL}/blob/main/PRIVACY.md`;
 
   function switchLegalTab(tab = "disclaimer") {
     const isPrivacy = tab === "privacy";

@@ -83,7 +83,7 @@ class HceKeepAliveService : Service() {
         }
 
         val store = VaultStore(applicationContext)
-        if (!store.isBackgroundEmulationEnabled() || store.getActiveHceCardId().isEmpty()) {
+        if (!store.shouldKeepHceAlive()) {
             stopSelfSafely()
             return START_NOT_STICKY
         }
@@ -149,10 +149,10 @@ class HceKeepAliveService : Service() {
         }
         val openPending = PendingIntent.getActivity(this, 101, openIntent, piFlags)
 
-        val stopIntent = Intent(this, HceKeepAliveService::class.java).apply {
-            action = ACTION_STOP
+        val stopIntent = Intent(this, WalletWidgetProvider.StopHceReceiver::class.java).apply {
+            action = WalletWidgetProvider.ACTION_STOP_HCE
         }
-        val stopPending = PendingIntent.getService(this, 102, stopIntent, piFlags)
+        val stopPending = PendingIntent.getBroadcast(this, 102, stopIntent, piFlags)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_nfc)
@@ -190,7 +190,7 @@ class HceKeepAliveService : Service() {
 
         fun sync(context: Context, store: VaultStore) {
             val appCtx = context.applicationContext
-            if (store.isBackgroundEmulationEnabled() && store.getActiveHceCardId().isNotEmpty()) {
+            if (store.shouldKeepHceAlive()) {
                 val intent = Intent(appCtx, HceKeepAliveService::class.java).apply {
                     action = ACTION_SYNC
                 }
@@ -227,7 +227,7 @@ class HceKeepAliveService : Service() {
         fun refreshIfRunning(context: Context) {
             val appCtx = context.applicationContext
             val store = VaultStore(appCtx)
-            if (store.isBackgroundEmulationEnabled() && store.getActiveHceCardId().isNotEmpty()) {
+            if (store.shouldKeepHceAlive()) {
                 sync(appCtx, store)
             }
         }

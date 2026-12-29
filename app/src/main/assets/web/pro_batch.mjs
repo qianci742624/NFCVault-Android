@@ -203,8 +203,18 @@ export function createProBatchController(ctx) {
   }
 
   function resumeSerialFromCurrentIndex() {
-    if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
-    if (!serialMachine.queue.length || serialMachine.index >= serialMachine.queue.length) return;
+    if (!hwState.nfcEnabled) {
+      setStatus("serial-status", "请先开启系统 NFC", "error");
+      return showToast("请先开启系统 NFC", true);
+    }
+    if (!serialMachine.queue.length) return;
+    if (serialMachine.index >= serialMachine.queue.length) {
+      applySerialTransition({ type: "FINISH" });
+      const view = summarizeSerialQueue(serialMachine);
+      setStatus("serial-status", view.finishedText || "批量写入已结束", view.finishedLevel || "ok");
+      syncSerialUi();
+      return;
+    }
     stopWriteAndScanBeforeTools?.();
     stopLabTools?.(true);
     stopProTools(true);
@@ -276,13 +286,13 @@ export function createProBatchController(ctx) {
       resumeSerialFromCurrentIndex();
       return;
     }
-    if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+    if (!hwState.nfcEnabled) { setStatus("serial-status", "请先开启系统 NFC", "error"); return showToast("请先开启系统 NFC", true); }
     const built = buildSerialQueue();
     if (built.error) {
       setStatus("serial-status", built.error, "error");
       return showToast(built.error, true);
     }
-    if (!built.items.length) return showToast("请先填写自增模板或多行写入清单", true);
+    if (!built.items.length) { setStatus("serial-status", "请先填写自增模板或多行写入清单", "error"); return showToast("请先填写自增模板或多行写入清单", true); }
     stopWriteAndScanBeforeTools?.();
     stopLabTools?.(true);
     stopProTools(true);
@@ -295,7 +305,13 @@ export function createProBatchController(ctx) {
 
   el("serial-confirm-next")?.addEventListener("click", () => {
     const { outcome } = applySerialTransition({ type: "CONFIRM_NEXT" });
-    if (outcome === "confirmed_next") resumeSerialFromCurrentIndex();
+    if (outcome === "finished") {
+      const view = summarizeSerialQueue(serialMachine);
+      setStatus("serial-status", view.finishedText || "批量写入已结束", view.finishedLevel || "ok");
+      syncSerialUi();
+    } else if (outcome === "confirmed_next") {
+      resumeSerialFromCurrentIndex();
+    }
   });
 
   el("serial-retry-item")?.addEventListener("click", () => {

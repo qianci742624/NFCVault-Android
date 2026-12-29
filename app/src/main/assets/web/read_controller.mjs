@@ -281,7 +281,7 @@ export function createReadController(ctx) {
       return parts.reduce((s, p) => s + (p ? utf8ByteLength(p) + 12 : 0), 34);
     }
     if (appState.currentKind === "print-tag") {
-      const any = ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min"].some((id) => Boolean((el(id)?.value || "").trim()));
+      const any = ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max", "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight"].some((id) => Boolean((el(id)?.value || "").trim()));
       return any ? 150 : 0;
     }
     return 0;
@@ -382,7 +382,7 @@ export function createReadController(ctx) {
     "tpl-home-sc-name", "tpl-home-wh-url",
     "tpl-pay-handle", "tpl-pay-amount", "tpl-pay-currency", "tpl-pay-note", "tpl-ql-query", "tpl-ql-handle",
     "tpl-ice-name", "tpl-ice-medical", "tpl-ice-phone", "tpl-ice-note",
-    "tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min"
+    "tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max", "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight"
   ];
   for (const id of READ_FORM_INPUT_IDS) {
     const inp = el(id);
@@ -888,8 +888,26 @@ export function createReadController(ctx) {
     el("input-uid").value = info.uid || "";
     if (info.hasNdef) {
       if (info.kind === "url") { setKind("url", { keepExpandedPreview: true }); el("input-url").value = info.payloadText || ""; }
+      else if (info.kind === "vcard") {
+        setKind("vcard", { keepExpandedPreview: true });
+        const raw = String(info.payloadText || "");
+        const getVc = (re) => (raw.match(re)?.[1] || "").trim();
+        if (el("rc-vc-name")) el("rc-vc-name").value = getVc(/^FN(?:;[^:]*)?:(.+)$/im);
+        if (el("rc-vc-phone")) el("rc-vc-phone").value = getVc(/^TEL(?:;[^:]*)?:(.+)$/im);
+        if (el("rc-vc-email")) el("rc-vc-email").value = getVc(/^EMAIL(?:;[^:]*)?:(.+)$/im);
+        if (el("rc-vc-url")) el("rc-vc-url").value = getVc(/^URL(?:;[^:]*)?:(.+)$/im);
+      }
       else if (info.kind === "text") { setKind("text", { keepExpandedPreview: true }); el("input-text").value = info.payloadText || ""; }
-      else if (info.kind === "wifi") { setKind("wifi", { keepExpandedPreview: true }); el("input-ssid").value = info.payloadText || ""; el("input-pass").value = info.wifiPass || ""; }
+      else if (info.kind === "wifi") {
+        setKind("wifi", { keepExpandedPreview: true });
+        let scannedWifiPass = info.wifiPass || "";
+        if (!scannedWifiPass && info.ndefBase64) {
+          try { scannedWifiPass = bridge?.extractWifiPass?.(info.ndefBase64) || ""; } catch (err) { logError("read.extractWifiPass", err); }
+        }
+        if (scannedWifiPass && appState.scannedData) appState.scannedData.wifiPass = scannedWifiPass;
+        el("input-ssid").value = info.payloadText || "";
+        el("input-pass").value = scannedWifiPass;
+      }
       else { setKind("url", { keepExpandedPreview: true }); }
     } else {
       setKind("uid", { keepExpandedPreview: true });

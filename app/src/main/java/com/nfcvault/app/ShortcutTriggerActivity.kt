@@ -59,13 +59,19 @@ class ShortcutTriggerActivity : AppCompatActivity() {
 
         val store = VaultStore(applicationContext)
         val target = NfcQuickTileService.resolveTargetCard(store)
+        // Re-lock BEFORE emitting notification / widget / tile updates so locked surfaces never flash plaintext.
+        if (unlockedByTrampoline) appLock.relockNow()
         if (target == null) {
             Toast.makeText(applicationContext, "暂无可模拟的 NDEF 卡片", Toast.LENGTH_SHORT).show()
+            if (unlockedByTrampoline) {
+                WalletWidgetProvider.requestUpdate(applicationContext)
+                NfcQuickTileService.requestTileRefresh(applicationContext)
+            }
         } else {
             NfcQuickTileService.activateCardForTile(applicationContext, store, target)
-            Toast.makeText(applicationContext, "已开启模拟「${target.second.ifBlank { "NFC 贴纸" }}」", Toast.LENGTH_SHORT).show()
+            val toastText = if (unlockedByTrampoline) "已开启 HCE 模拟" else "已开启模拟「${target.second.ifBlank { "NFC 贴纸" }}」"
+            Toast.makeText(applicationContext, toastText, Toast.LENGTH_SHORT).show()
         }
-        if (unlockedByTrampoline) appLock.onAppBackgrounded()
         finishCleanly()
     }
 
@@ -88,7 +94,12 @@ class ShortcutTriggerActivity : AppCompatActivity() {
 
         if (target == null) {
             Toast.makeText(applicationContext, "卡片已不存在", Toast.LENGTH_SHORT).show()
-            if (unlockedByTrampoline) appLock.onAppBackgrounded()
+            if (unlockedByTrampoline) {
+            appLock.relockNow()
+            WalletWidgetProvider.requestUpdate(applicationContext)
+            NfcQuickTileService.requestTileRefresh(applicationContext)
+            HceKeepAliveService.refreshIfRunning(applicationContext)
+        }
             finishCleanly()
             return
         }
@@ -96,25 +107,38 @@ class ShortcutTriggerActivity : AppCompatActivity() {
         val kind = target.optString("kind", "")
         val name = target.optString("name", "NFC 卡片").ifBlank { "NFC 卡片" }
 
+        // Re-lock BEFORE any action or notification/widget update so locked surfaces never flash plaintext.
+        if (unlockedByTrampoline) appLock.relockNow()
+        val maskToast = unlockedByTrampoline
+
         if (mode == "hce") {
             val ndef = target.optString("ndefBase64", "")
             if (ndef.isNotEmpty()) {
                 store.setActiveHceCard(cardId, ndef, name)
+                store.setTileKeepAliveActive(true)
                 HceKeepAliveService.sync(applicationContext, store)
                 HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
-                WalletWidgetProvider.requestUpdate(applicationContext)
-                Toast.makeText(applicationContext, "已开启模拟「$name」", Toast.LENGTH_SHORT).show()
+                Toast.makeText(applicationContext, if (maskToast) "已开启 HCE 模拟" else "已开启模拟「$name」", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(applicationContext, "该卡片无 HCE 数据", Toast.LENGTH_SHORT).show()
+                if (maskToast) WalletWidgetProvider.requestUpdate(applicationContext)
             }
-            if (unlockedByTrampoline) appLock.onAppBackgrounded()
             finishCleanly()
             return
         }
 
+        if (maskToast) {
+            WalletWidgetProvider.requestUpdate(applicationContext)
+            NfcQuickTileService.requestTileRefresh(applicationContext)
+            HceKeepAliveService.refreshIfRunning(applicationContext)
+        }
         if (kind == "auto") {
             val launched = AutomationEngine.executeByCardId(applicationContext, store, cardId, shortcutExecutor) { res ->
-                val msg = res.optString("message", "已触发「$name」").ifBlank { "已触发「$name」" }
+                val msg = if (maskToast) {
+                    if (res.optBoolean("ok")) "已触发组合自动化任务" else "组合自动化任务执行受限"
+                } else {
+                    res.optString("message", "已触发「$name」").ifBlank { "已触发「$name」" }
+                }
                 Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
             }
             if (!launched) {
@@ -129,15 +153,21 @@ class ShortcutTriggerActivity : AppCompatActivity() {
                 target.optString("wifiPass", ""),
                 target.optString("uid", "")
             )
-            val msg = if (res.optBoolean("ok")) {
+            val msg = if (maskToast) {
+                if (res.optBoolean("ok")) "已触发卡片动作" else "触发受限"
+            } else if (res.optBoolean("ok")) {
                 "已通过桌面快捷方式触发「$name」"
             } else {
                 res.optString("message", "触发失败").ifBlank { "触发失败" }
             }
             Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
         }
-        if (unlockedByTrampoline) appLock.onAppBackgrounded()
         finishCleanly()
+    }
+
+    override fun onDestroy() {
+        AppLockManager(applicationContext).onHostDestroyed(this)
+        super.onDestroy()
     }
 
     private fun finishCleanly() {
@@ -149,6 +179,6 @@ class ShortcutTriggerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_CARD_ID = "shortcut_card_id"
         const val EXTRA_MODE = "shortcut_mode"
-        private val shortcutExecutor = Executors.newSingleThreadExecutor()
+        private val shortcutExecutor get() = TrampolineExecutors.shared
     }
 }

@@ -444,7 +444,7 @@ function selectTab(name, armHardware = true, forceArmWrite = false) {
   if (!armHardware) return;
   if (appState.currentTab === "read") {
     selectSplitTab("read", false);
-    bridge?.setScanMode(Boolean(appState.userSettings.autoRead));
+    bridge?.setScanMode(Boolean(appState.userSettings.autoRead && !hwState.activeHceId));
   } else if (appState.currentTab === "write") {
     selectSplitTab("write", false);
     bridge?.setScanMode(false);
@@ -679,11 +679,11 @@ window.__vaultEvents = {
     Object.assign(hwState, state);
     if (!hwState.writeMode) {
       writeSessionCtrl.markHardwareIdle(() => {
-        ctrls.write.updateWriteUi();
+        ctrls.write?.updateWriteUi?.();
       }, 6000);
     }
     if (!appState.transition && !appState.emulationIntentDirty) {
-      ctrls.emulation.syncDesiredFromHardware();
+      ctrls.emulation?.syncDesiredFromHardware?.();
     }
     if (!hwState.activeHceId && !hwState.activeRootCardId && !appState.transition && appState.desiredEmulation.mode === "off") {
       appState.inlineCardId = "";
@@ -691,16 +691,16 @@ window.__vaultEvents = {
       appState.inlineCardId = hwState.activeHceId;
     }
     const nfcOn = Boolean(hwState.nfcSupported && hwState.nfcEnabled);
-    ctrls.emulation.settleTransition();
-    ctrls.emulation.paintAdapter();
+    ctrls.emulation?.settleTransition?.();
+    ctrls.emulation?.paintAdapter?.();
     if (!nfcOn && task.open) dismissTask();
     if (hwState.deviceModel) el("dev-model").textContent = hwState.deviceModel;
     el("root-active-uid").textContent = hwState.activeRootUid || "系统默认";
-    ctrls.read.updateScanUi();
-    ctrls.write.updateWriteUi();
+    ctrls.read?.updateScanUi?.();
+    ctrls.write?.updateWriteUi?.();
     if (prevHceId !== hwState.activeHceId || prevRootId !== hwState.activeRootCardId) {
-      ctrls.wallet.syncWalletBadges();
-      if (appState.focusCardId) ctrls.emulation.renderFocusStage();
+      ctrls.wallet?.syncWalletBadges?.();
+      if (appState.focusCardId) ctrls.emulation?.renderFocusStage?.();
     }
   },
 
@@ -715,17 +715,17 @@ window.__vaultEvents = {
       showToast("当前工具等待中，已忽略外部系统标签唤起", false);
       return;
     }
-    if (panel.open || appState.editSheetOpen || appState.focusCardId || ctrls.read.hasReadFormContent()) {
+    if (panel.open || appState.editSheetOpen || appState.focusCardId || ctrls.read?.hasReadFormContent?.()) {
       showToast("当前内容已保留，请结束编辑后再读取", true);
       return;
     }
-    if (appState.settingsSheetOpen) ctrls.settings.setSettingsSheetOpen(false);
+    if (appState.settingsSheetOpen) ctrls.settings?.setSettingsSheetOpen?.(false);
     if (landscapeMedia.matches) selectSplitTab("read", false);
     else selectTab("read", false);
     window.scrollTo(0, 0);
-    if (!info.uid && !info.hasNdef) return ctrls.read.setFormStatus("未能读取，请点击开始读取并重新贴卡", true);
+    if (!info.uid && !info.hasNdef) return ctrls.read?.setFormStatus?.("未能读取，请点击开始读取并重新贴卡", true);
     window.__vaultEvents.onTagScanned(info);
-    ctrls.read.setFormStatus("已从系统打开标签，可预览并保存", false);
+    ctrls.read?.setFormStatus?.("已从系统打开标签，可预览并保存", false);
   },
 
   onTagScanned(info) {
@@ -734,14 +734,14 @@ window.__vaultEvents = {
       if (typeof handleLabTagScanned === "function") handleLabTagScanned(info);
       return;
     }
-    if (scanSid && ctrls.read.getActiveReadScanSessionId() && scanSid !== ctrls.read.getActiveReadScanSessionId()) {
+    if (scanSid && ctrls.read?.getActiveReadScanSessionId?.() && scanSid !== ctrls.read?.getActiveReadScanSessionId?.()) {
       return;
     }
-    ctrls.read.clearActiveReadScanSessionId();
-    ctrls.read.recordRead(info);
+    ctrls.read?.clearActiveReadScanSessionId?.();
+    ctrls.read?.recordRead?.(info);
     if (hwState.scanMode) { try { bridge?.setScanMode?.(false); } catch (err) { logError("app", err); } }
     if (panel.open || task.open) return;
-    ctrls.read.applyScannedInfoToForm(info, false);
+    ctrls.read?.applyScannedInfoToForm?.(info, false);
   },
 
   onTagWritten(res) {
@@ -788,7 +788,7 @@ window.__vaultEvents = {
       if (writtenCard) {
         recordCardUsage(writtenCard.id);
         if (res.uid && ctrls.proTools) {
-          ctrls.proTools.recordStickerWrite(res.uid, writtenCard);
+          ctrls.proTools?.recordStickerWrite?.(res.uid, writtenCard);
         }
       }
       const prefix = writtenLabel ? `「${writtenLabel}」` : "";
@@ -797,7 +797,7 @@ window.__vaultEvents = {
         appState.pendingStickerSync = null;
         writeSessionCtrl.stop();
         el("write-result-msg").textContent = `${prefix}${res.message}${res.uid ? ` · UID ${res.uid}` : ""}（已完成指定同步并停止）`;
-        ctrls.write.updateWriteUi();
+        ctrls.write?.updateWriteUi?.();
       } else {
         appState.writeSessionCount += 1;
         el("write-result-msg").textContent = `${prefix}${res.message}${res.uid ? ` · UID ${res.uid}` : ""}（可移开或继续贴下一张）`;
@@ -805,10 +805,11 @@ window.__vaultEvents = {
         el("write-count-badge").textContent = `已写 ${appState.writeSessionCount} 张`;
       }
     } else {
-      if (res?.aborted || res?.label === "write" || res?.label === "batch") {
-        writeSessionCtrl.stop();
-        ctrls.write.updateWriteUi();
-      }
+      // Unconditionally clear active/settling write session on failure (covers write/batch/format/wipe)
+      writeSessionCtrl.stop();
+      hwState.writeMode = false;
+      hwState.writeLabel = "";
+      ctrls.write?.updateWriteUi?.();
       el("write-result-msg").textContent = res?.message || "写入失败，请重新贴近贴纸";
     }
 
@@ -821,7 +822,7 @@ window.__vaultEvents = {
   onApduStatus(info) {
     if (info?.message) {
       hwState.lastApduStatus = info.message;
-      if (appState.focusCardId) ctrls.emulation.renderFocusStage();
+      if (appState.focusCardId) ctrls.emulation?.renderFocusStage?.();
     }
   },
 
@@ -865,7 +866,7 @@ window.__vaultEvents = {
     el("sync-sak").checked = Boolean(info.syncSak);
     if (el("sync-full-rf")) el("sync-full-rf").checked = Boolean(info.syncFullRf);
     el("root-log").textContent = info.log || "—";
-    if (appState.focusCardId) ctrls.emulation.renderFocusStage();
+    if (appState.focusCardId) ctrls.emulation?.renderFocusStage?.();
 
     const select = el("conf-select");
     select.replaceChildren();
@@ -891,12 +892,12 @@ window.__vaultEvents = {
     if (appState.transition) {
       appState.transition.result = res;
       appState.transition.label = "等待 NFC 恢复…";
-      ctrls.emulation.paintAdapter();
-      ctrls.emulation.settleTransition();
+      ctrls.emulation?.paintAdapter?.();
+      ctrls.emulation?.settleTransition?.();
     } else {
       const rawMsg = res?.message || "操作结束";
       const isErr = !res?.ok;
-      ctrls.settings.setRootStatus(rawMsg, isErr);
+      ctrls.settings?.setRootStatus?.(rawMsg, isErr);
       if (isErr) {
         const logEl = el("root-log");
         if (logEl && !res?.log) logEl.textContent = `[${new Date().toLocaleTimeString()}] ${rawMsg}`;
@@ -912,11 +913,12 @@ window.__vaultEvents = {
   onQrImage(res) {
     if (!res) return;
     if (res.error) {
+      ctrls.shareQr?.setQrImportStatus?.(res.error, true);
       showToast(res.error, true);
       return;
     }
     if (res.code) {
-      ctrls.shareQr.importShareCode(res.code);
+      ctrls.shareQr?.importShareCode?.(res.code);
     }
   },
 };
@@ -960,6 +962,7 @@ ctrls.lab = runBootStep("createLab", () => createLabController({
   closeToolSheet: () => ctrls.proTools?.closeToolSheet?.(),
   shouldRememberTemplateDraft: () => Boolean(appState.userSettings.rememberTemplateDraft),
   onInlineFormMutated: () => ctrls.read?.updateClearButtonState?.(),
+  setFormStatus: (msg, err) => ctrls.read?.setFormStatus?.(msg, err),
   stopProTools: (silent) => ctrls.proTools?.stopProTools?.(silent),
   selectWriteWithCard(cardId) {
     appState.pendingStickerSync = null;
@@ -1009,6 +1012,7 @@ ctrls.proTools = runBootStep("createProTools", () => createProToolsController({
   clearLabInspectResult: () => ctrls.lab?.clearInspectResult?.(),
   shouldRememberTemplateDraft: () => Boolean(appState.userSettings.rememberTemplateDraft),
   onInlineFormMutated: () => ctrls.read?.updateClearButtonState?.(),
+  setFormStatus: (msg, err) => ctrls.read?.setFormStatus?.(msg, err),
   emitHaptic,
   syncBackInterceptor,
   syncPageScrollLock,

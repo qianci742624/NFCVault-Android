@@ -141,13 +141,10 @@ class NfcQuickTileService : TileService() {
             val appCtx = context.applicationContext
             val (cardId, cardName, ndefBase64) = target
             store.setActiveHceCard(cardId, ndefBase64, cardName)
-            if (!store.isBackgroundEmulationEnabled()) {
-                store.setBackgroundEmulationEnabled(true)
-            }
+            // Transient tile keep-alive: keep HCE active without overwriting user's global background preference.
+            store.setTileKeepAliveActive(true)
             HceKeepAliveService.sync(appCtx, store)
             HceKeepAliveService.notifyExternalHceStateChanged(appCtx)
-            WalletWidgetProvider.requestUpdate(appCtx)
-            requestTileRefresh(appCtx)
         }
 
         internal fun requestTileRefresh(context: Context) {

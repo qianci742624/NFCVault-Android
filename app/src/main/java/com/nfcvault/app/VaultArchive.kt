@@ -154,6 +154,13 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
             for (field in listOf("uid", "kind", "techs", "summary", "bgImage", "payloadText", "wifiPass", "sak", "ndefBase64", "theme")) {
                 require(!c.has(field) || c.get(field) is String)
             }
+            if (c.has("bgStyle") && !c.isNull("bgStyle")) {
+                require(c.get("bgStyle") is JSONObject) { "bgStyle 必须为对象" }
+            }
+            if (c.has("multiRecords") && !c.isNull("multiRecords")) {
+                val mr = c.get("multiRecords")
+                require(mr is JSONArray && mr.length() <= 16) { "multiRecords 必须为不超过 16 项的数组" }
+            }
             if (c.has("autoSteps") && !c.isNull("autoSteps")) {
                 require(c.optString("kind", "") == "auto") { "非自动化卡片不允许携带 autoSteps" }
                 val rawSteps = c.get("autoSteps")
@@ -202,7 +209,7 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
                 }
                 result.put(c)
             }
-            synchronized(store) {
+            synchronized(VaultCardStorage.vaultFileLock) {
                 if (store.snapshot() != snap) {
                     throw IllegalStateException("恢复期间本地卡包已发生变动，为避免数据丢失已中止合并，请重新拉取预览")
                 }
@@ -312,7 +319,10 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
                 require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && c.getString("name").isNotBlank())
             },
         ): FilteredBackupResult {
-            require(backup.length() in 1..5000) { "备份中没有有效的卡片数据" }
+            require(backup.length() in 0..5000) { "备份卡片数量超过上限（最多 5000 张）" }
+            if (backup.length() == 0) {
+                return FilteredBackupResult(JSONArray(), 0, JSONArray())
+            }
             val ids = HashSet<String>()
             val matches = HashSet<String>()
             for (i in 0 until existing.length()) {

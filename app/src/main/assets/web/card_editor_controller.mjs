@@ -800,6 +800,9 @@ export function createCardEditorController(ctx) {
     if (el("cmenu-shortcut")) {
       el("cmenu-shortcut").hidden = !card.ndefBase64 && !card.payloadText;
     }
+    if (el("cmenu-share")) {
+      el("cmenu-share").hidden = card.kind === "auto";
+    }
     const trigBtn = el("cmenu-trigger");
     const trigLabel = el("cmenu-trigger-label");
     if (canLocalTrigger) {
@@ -1012,16 +1015,29 @@ export function createCardEditorController(ctx) {
   el("edit-duplicate")?.addEventListener("click", () => {
     const src = appState.cards.find((c) => c.id === appState.editingCardId);
     if (!src) return;
+    const newId = generateCardId();
     const copy = {
       ...src,
-      id: generateCardId(),
+      id: newId,
       name: `${(src.name || "卡片").slice(0, 26)} (副本)`,
       bgStyle: src.bgStyle ? { ...src.bgStyle } : null,
+      multiRecords: Array.isArray(src.multiRecords) ? src.multiRecords.map((r) => ({ ...r })) : src.multiRecords,
+      autoSteps: Array.isArray(src.autoSteps) ? src.autoSteps.map((s) => ({ ...s })) : src.autoSteps,
       useCount: 0,
       lastUsedAt: 0,
       pinned: false,
       createdAt: Date.now(),
     };
+    if (copy.kind === "auto") {
+      const nextUri = `nfcvault://auto/${newId}`;
+      copy.payloadText = nextUri;
+      const reEncoded = bridge?.encodeNdef?.("url", nextUri, "") || "";
+      if (!reEncoded) {
+        setEditStatus("复制组合任务重新编码失败，请重试", true);
+        return;
+      }
+      copy.ndefBase64 = reEncoded;
+    }
     const ok = commitCards((draft) => {
       const idx = draft.findIndex((x) => x.id === src.id);
       if (idx >= 0) draft.splice(idx + 1, 0, copy);

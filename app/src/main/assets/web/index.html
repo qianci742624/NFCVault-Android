@@ -1343,7 +1343,7 @@
         </svg>
       </div>
       <div>
-        <span class="micro-pill" id="legal-badge">使用须知 · v2</span>
+        <span class="micro-pill" id="legal-badge">使用须知 · v1</span>
         <h3 id="disclaimer-title">免责协议与隐私政策</h3>
       </div>
     </div>
@@ -1484,6 +1484,7 @@
             <button type="button" class="btn-primary" id="multi-write-btn">创建并写入贴纸</button>
             <button type="button" class="btn-soft" id="multi-save-btn">存入卡包</button>
           </div>
+          <p class="micro-note lab-status" id="multi-status" hidden></p>
         </div>
       </div>
 
@@ -1810,7 +1811,7 @@
             </div>
             <div class="rf-inputs-grid">
               <input id="root-rf-uid" type="text" placeholder="UID (如 04:A1:B2:C3)" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-              <input id="root-rf-atqa" type="text" placeholder="ATQA (如 0004)" maxlength="6" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+              <input id="root-rf-atqa" type="text" placeholder="ATQA (如 0400)" maxlength="6" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
               <input id="root-rf-sak" type="text" placeholder="SAK (如 08)" maxlength="4" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
               <input id="root-rf-ats" type="text" placeholder="ATS 历史字节（Hex）" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
             </div>
@@ -1848,6 +1849,7 @@
               <input id="hce-rule-resp" type="text" placeholder="返回 TX 报文 Hex（须含SW，如 4F4B9000）" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
               <button type="button" class="btn-soft compact-action" id="hce-rule-add">添加应答规则</button>
             </div>
+            <p class="micro-note lab-status" id="hce-rule-status" hidden></p>
             <div id="hce-rule-list" class="asset-list"></div>
 
             <div class="lab-fields">

@@ -82,7 +82,8 @@ internal object WebViewHostHelper {
                     clean.endsWith(".json", true) -> "application/json"
                     else -> "application/octet-stream"
                 }
-                WebResourceResponse(mime, "UTF-8", stream)
+                val encoding = if (mime == "application/octet-stream") null else "UTF-8"
+                WebResourceResponse(mime, encoding, stream)
             } catch (_: IOException) {
                 null
             }

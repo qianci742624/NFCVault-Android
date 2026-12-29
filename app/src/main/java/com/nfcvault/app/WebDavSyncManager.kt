@@ -168,6 +168,9 @@ class WebDavSyncManager(context: Context) {
                 return resultJson(false, "卡包及背景图总大小超过 16 MiB 上限，无法上传")
             }
             val cipherBlob = encrypt(plainBytes, cfg.passphrase)
+            if (cipherBlob.size > MAX_BACKUP_BYTES) {
+                return resultJson(false, "加密后备份体积超过 16 MiB 上限，无法上传")
+            }
             val endpoint = normalizeBackupUrl(cfg.url)
             val res = executeRequestWithSameOriginRedirects(
                 initialUrlStr = endpoint,
@@ -366,6 +369,7 @@ class WebDavSyncManager(context: Context) {
                 try {
                     if (body != null) {
                         conn.doOutput = true
+                        conn.setFixedLengthStreamingMode(body.size)
                         conn.setRequestProperty("Content-Type", "application/octet-stream")
                         conn.outputStream.use { it.write(body) }
                     }

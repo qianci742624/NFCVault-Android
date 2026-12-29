@@ -290,21 +290,31 @@ export function transitionSerialQueue(prevState, event) {
     }
     stats.verified += 1;
     stats.unverified = Math.max(0, stats.unverified - 1);
+    const nextIndex = prev.index + 1;
+    const isFinished = nextIndex >= prev.queue.length;
     return {
       state: {
         ...prev,
+        active: false,
         phase: "idle",
-        index: prev.index + 1,
+        index: nextIndex,
+        batchId: isFinished ? "" : prev.batchId,
+        attemptSessionId: "",
+        attemptIndex: -1,
+        attemptValue: "",
         stats,
       },
       logEntry: null,
-      outcome: "confirmed_next",
+      outcome: isFinished ? "finished" : "confirmed_next",
     };
   }
 
   if (type === "RETRY") {
     if (prev.active || (prev.phase !== "paused_unverified" && prev.phase !== "paused_error")) {
       return { state: prev, logEntry: null, outcome: "ignored" };
+    }
+    if (prev.phase === "paused_unverified" && stats.unverified > 0) {
+      stats.unverified -= 1;
     }
     return {
       state: {
@@ -420,10 +430,10 @@ export function buildPaymentLinkUri(provider, rawHandle, amountOrOpts = "") {
     ? amountOrOpts
     : { amount: amountOrOpts, currency: "", note: "" };
   const rawAmt = String(opts.amount ?? "").trim();
-  const amount = rawAmt ? rawAmt.replace(/[^0-9.]/g, "") : "";
-  if (rawAmt && !/^\d+(?:\.\d+)?$/.test(amount)) {
-    return { ok: false, uri: "", error: "金额格式无效（请输入数字，如 25.50）" };
+  if (rawAmt && !/^\d+(?:\.\d+)?$/.test(rawAmt)) {
+    return { ok: false, uri: "", error: "金额格式无效（请输入非负数字，如 25.50）" };
   }
+  const amount = rawAmt;
   const currency = String(opts.currency ?? "").trim().replace(/[^a-zA-Z]/g, "").toUpperCase();
   if (currency && currency.length !== 3) {
     return { ok: false, uri: "", error: "货币代码需为 3 位字母（如 EUR / USD / GBP）" };

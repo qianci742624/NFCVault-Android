@@ -386,119 +386,123 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         }
     }
 
-    private fun patchNxpCoreConf(
-        conf: String,
-        uidBytes: ByteArray,
-        sakByte: Byte?,
-        atqaBytes: ByteArray?,
-        atsBytes: ByteArray?,
-        logs: MutableList<String>
-    ): String? {
-        val blockRegex = Regex("""(?m)^(\s*NXP_CORE_CONF\s*=\s*\{)([^}]*)(\})""")
-        val match = blockRegex.find(conf) ?: return null
-
-        val body = match.groupValues[2]
-        val hexTokens = Regex("""[0-9a-fA-F]{2}""").findAll(body).map { it.value.toInt(16) }.toList()
-        if (hexTokens.size < 4 || hexTokens[0] != 0x20 || hexTokens[1] != 0x02) {
-            logs.add("NXP_CORE_CONF 头部非标准 NCI CORE_SET_CONFIG (20 02)")
-            return null
-        }
-
-        val tlvs = mutableListOf<Pair<Int, List<Int>>>()
-        var idx = 4
-        while (idx + 1 < hexTokens.size) {
-            val tag = hexTokens[idx]
-            val len = hexTokens[idx + 1]
-            if (idx + 2 + len > hexTokens.size) {
-                logs.add("TLV 长度越界 (offset=$idx, tag=0x${tag.toString(16)}, len=$len)")
-                return null
-            }
-            val value = hexTokens.subList(idx + 2, idx + 2 + len)
-            tlvs.add(tag to value)
-            idx += 2 + len
-        }
-
-        val uidIntList = uidBytes.map { it.toInt() and 0xFF }
-        val existingUidIdx = tlvs.indexOfFirst { it.first == 0x33 }
-        if (existingUidIdx >= 0) {
-            tlvs[existingUidIdx] = 0x33 to uidIntList
-            logs.add("已替换原有 LA_NFCID1 (0x33) 参数")
-        } else {
-            tlvs.add(0x33 to uidIntList)
-            logs.add("原有配置无 0x33 字段，已安全追加 LA_NFCID1")
-        }
-
-        if (sakByte != null) {
-            val sakVal = listOf(sakByte.toInt() and 0xFF)
-            val existingSakIdx = tlvs.indexOfFirst { it.first == 0x32 }
-            if (existingSakIdx >= 0) {
-                tlvs[existingSakIdx] = 0x32 to sakVal
-            } else {
-                tlvs.add(0x32 to sakVal)
-            }
-            logs.add("已同步写入 LA_SEL_INFO (0x32) SAK=${String.format("%02X", sakVal[0])}")
-        }
-
-        if (atqaBytes != null && atqaBytes.size == 2) {
-            val sddVal = listOf(atqaBytes[0].toInt() and 0x1F)
-            val platVal = listOf(atqaBytes[1].toInt() and 0xFF)
-            val idx30 = tlvs.indexOfFirst { it.first == 0x30 }
-            if (idx30 >= 0) tlvs[idx30] = 0x30 to sddVal else tlvs.add(0x30 to sddVal)
-            val idx31 = tlvs.indexOfFirst { it.first == 0x31 }
-            if (idx31 >= 0) tlvs[idx31] = 0x31 to platVal else tlvs.add(0x31 to platVal)
-            logs.add("已同步写入 ATQA (0x30/0x31) = ${NdefCodec.bytesToHex(atqaBytes, "")}")
-        }
-
-        if (atsBytes != null && atsBytes.isNotEmpty()) {
-            val atsList = atsBytes.map { it.toInt() and 0xFF }
-            val idx5B = tlvs.indexOfFirst { it.first == 0x5B }
-            if (idx5B >= 0) tlvs[idx5B] = 0x5B to atsList else tlvs.add(0x5B to atsList)
-            logs.add("已同步写入 LI_A_HIST_BY (0x5B) ATS = ${NdefCodec.bytesToHex(atsBytes, "")}")
-        }
-
-        val payload = mutableListOf<Int>()
-        payload.add(tlvs.size)
-        for ((tag, value) in tlvs) {
-            payload.add(tag)
-            payload.add(value.size)
-            payload.addAll(value)
-        }
-
-        if (payload.size > 255) {
-            logs.add("NCI CORE_SET_CONFIG 长度超过 255 字节限制")
-            return null
-        }
-
-        val rebuilt = mutableListOf(0x20, 0x02, payload.size)
-        rebuilt.addAll(payload)
-
-        val formatted = buildString {
-            append("\n        ")
-            append(String.format("%02X, %02X, %02X, %02X,\n", rebuilt[0], rebuilt[1], rebuilt[2], rebuilt[3]))
-            for (tIndex in tlvs.indices) {
-                val (tag, value) = tlvs[tIndex]
-                val isLast = tIndex == tlvs.lastIndex
-                append("        ")
-                append(String.format("%02X, %02X", tag, value.size))
-                for (b in value) {
-                    append(String.format(", %02X", b))
-                }
-                if (!isLast) append(",")
-                append("\n")
-            }
-        }
-
-        return conf.replaceRange(match.range, "${match.groupValues[1]}$formatted${match.groupValues[3]}")
-    }
-
-    private fun safeName(path: String): String = path.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-
     private fun failJson(msg: String): JSONObject = JSONObject().apply {
         put("ok", false)
         put("message", msg)
     }
 
     companion object {
+        internal fun patchNxpCoreConf(
+            conf: String,
+            uidBytes: ByteArray,
+            sakByte: Byte?,
+            atqaBytes: ByteArray?,
+            atsBytes: ByteArray?,
+            logs: MutableList<String>
+        ): String? {
+            val blockRegex = Regex("""(?m)^(\s*NXP_CORE_CONF\s*=\s*\{)([^}]*)(\})""")
+            val match = blockRegex.find(conf) ?: return null
+
+            val rawBody = match.groupValues[2]
+            val strippedBody = rawBody
+                .replace(Regex("""/\*[\s\S]*?\*/"""), " ")
+                .replace(Regex("""(?m)(#|//).*$"""), " ")
+            val hexTokens = Regex("""\b(?:0[xX])?([0-9a-fA-F]{2})\b""").findAll(strippedBody).map { it.groupValues[1].toInt(16) }.toList()
+            if (hexTokens.size < 4 || hexTokens[0] != 0x20 || hexTokens[1] != 0x02) {
+                logs.add("NXP_CORE_CONF 头部非标准 NCI CORE_SET_CONFIG (20 02)")
+                return null
+            }
+
+            val tlvs = mutableListOf<Pair<Int, List<Int>>>()
+            var idx = 4
+            while (idx + 1 < hexTokens.size) {
+                val tag = hexTokens[idx]
+                val len = hexTokens[idx + 1]
+                if (idx + 2 + len > hexTokens.size) {
+                    logs.add("TLV 长度越界 (offset=$idx, tag=0x${tag.toString(16)}, len=$len)")
+                    return null
+                }
+                val value = hexTokens.subList(idx + 2, idx + 2 + len)
+                tlvs.add(tag to value)
+                idx += 2 + len
+            }
+
+            val uidIntList = uidBytes.map { it.toInt() and 0xFF }
+            val existingUidIdx = tlvs.indexOfFirst { it.first == 0x33 }
+            if (existingUidIdx >= 0) {
+                tlvs[existingUidIdx] = 0x33 to uidIntList
+                logs.add("已替换原有 LA_NFCID1 (0x33) 参数")
+            } else {
+                tlvs.add(0x33 to uidIntList)
+                logs.add("原有配置无 0x33 字段，已安全追加 LA_NFCID1")
+            }
+
+            if (sakByte != null) {
+                val sakVal = listOf(sakByte.toInt() and 0xFF)
+                val existingSakIdx = tlvs.indexOfFirst { it.first == 0x32 }
+                if (existingSakIdx >= 0) {
+                    tlvs[existingSakIdx] = 0x32 to sakVal
+                } else {
+                    tlvs.add(0x32 to sakVal)
+                }
+                logs.add("已同步写入 LA_SEL_INFO (0x32) SAK=${String.format("%02X", sakVal[0])}")
+            }
+
+            if (atqaBytes != null && atqaBytes.size == 2) {
+                val sddVal = listOf(atqaBytes[0].toInt() and 0x1F)
+                val platVal = listOf(atqaBytes[1].toInt() and 0xFF)
+                val idx30 = tlvs.indexOfFirst { it.first == 0x30 }
+                if (idx30 >= 0) tlvs[idx30] = 0x30 to sddVal else tlvs.add(0x30 to sddVal)
+                val idx31 = tlvs.indexOfFirst { it.first == 0x31 }
+                if (idx31 >= 0) tlvs[idx31] = 0x31 to platVal else tlvs.add(0x31 to platVal)
+                logs.add("已同步写入 ATQA (0x30/0x31) = ${NdefCodec.bytesToHex(atqaBytes, "")}")
+            }
+
+            if (atsBytes != null && atsBytes.isNotEmpty()) {
+                val atsList = atsBytes.map { it.toInt() and 0xFF }
+                val idx5B = tlvs.indexOfFirst { it.first == 0x5B }
+                if (idx5B >= 0) tlvs[idx5B] = 0x5B to atsList else tlvs.add(0x5B to atsList)
+                logs.add("已同步写入 LI_A_HIST_BY (0x5B) ATS = ${NdefCodec.bytesToHex(atsBytes, "")}")
+            }
+
+            val payload = mutableListOf<Int>()
+            payload.add(tlvs.size)
+            for ((tag, value) in tlvs) {
+                payload.add(tag)
+                payload.add(value.size)
+                payload.addAll(value)
+            }
+
+            if (payload.size > 255) {
+                logs.add("NCI CORE_SET_CONFIG 长度超过 255 字节限制")
+                return null
+            }
+
+            val rebuilt = mutableListOf(0x20, 0x02, payload.size)
+            rebuilt.addAll(payload)
+
+            val formatted = buildString {
+                append("\n        ")
+                append(String.format("%02X, %02X, %02X, %02X,\n", rebuilt[0], rebuilt[1], rebuilt[2], rebuilt[3]))
+                for (tIndex in tlvs.indices) {
+                    val (tag, value) = tlvs[tIndex]
+                    val isLast = tIndex == tlvs.lastIndex
+                    append("        ")
+                    append(String.format("%02X, %02X", tag, value.size))
+                    for (b in value) {
+                        append(String.format(", %02X", b))
+                    }
+                    if (!isLast) append(",")
+                    append("\n")
+                }
+            }
+
+            return conf.replaceRange(match.range, "${match.groupValues[1]}$formatted${match.groupValues[3]}")
+        }
+
+        private fun safeName(path: String): String = path.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
+
 
         internal fun buildApplyMountScript(
             quotedTarget: String,

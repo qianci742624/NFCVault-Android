@@ -20,6 +20,10 @@ import java.nio.file.Files
 import javax.crypto.KeyGenerator
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class SecurityHardeningTest {
@@ -692,6 +696,311 @@ class SecurityHardeningTest {
         val parsedKeys = ExternalFileIoHelper.parseM1DictKeys("# comment\nFFFFFFFFFFFF\na0a1a2a3a4a5 // key\nshort\n")
         assertEquals(listOf("FFFFFFFFFFFF", "A0A1A2A3A4A5"), parsedKeys)
     }
+
+    @Test
+    fun proSessionIdParserAcceptsPrimaryAndLegacyKeys() {
+        assertEquals("pro_1_abc", NfcSessionController.extractProSessionId("""{"proSessionId":"pro_1_abc"}"""))
+        assertEquals("legacy_2", NfcSessionController.extractProSessionId("""{"__proSessionId":"legacy_2"}"""))
+        assertEquals("primary_3", NfcSessionController.extractProSessionId("""{"proSessionId":"primary_3","__proSessionId":"legacy_3"}"""))
+        assertEquals("", NfcSessionController.extractProSessionId(""))
+        assertEquals("", NfcSessionController.extractProSessionId("not-json"))
+    }
+
+    @Test
+    fun vaultCardStorageConcurrentMigrationAndWritesPreserveIntegrity() {
+        val keyGen = KeyGenerator.getInstance("AES").apply { init(256) }
+        val secretKey = keyGen.generateKey()
+        val dir = Files.createTempDirectory("nfcvault_concurrent").toFile()
+        val pool = Executors.newFixedThreadPool(8)
+        try {
+            val initialJson = """[{"id":"c0","name":"InitCard"}]"""
+            File(dir, "cards_v1.json").writeText(initialJson, Charsets.UTF_8)
+
+            val startLatch = CountDownLatch(1)
+            val doneLatch = CountDownLatch(8)
+            val errors = AtomicInteger(0)
+
+            for (t in 0 until 8) {
+                pool.execute {
+                    try {
+                        startLatch.await(3, TimeUnit.SECONDS)
+                        val storeInstance = VaultCardStorage(dir, { AesGcmRawVaultCipher(secretKey) })
+                        if (t % 2 == 0) {
+                            val raw = storeInstance.readCardsJsonOrError(initialized = true)
+                            if (raw.startsWith("__NFCVAULT_READ_ERROR__")) errors.incrementAndGet()
+                            JSONArray(raw)
+                        } else {
+                            val ok = storeInstance.writeCardsJson("""[{"id":"c$t","name":"Card-$t"}]""")
+                            if (!ok) errors.incrementAndGet()
+                        }
+                    } catch (_: Throwable) {
+                        errors.incrementAndGet()
+                    } finally {
+                        doneLatch.countDown()
+                    }
+                }
+            }
+            startLatch.countDown()
+            assertTrue("Concurrent vault tasks timed out", doneLatch.await(10, TimeUnit.SECONDS))
+            assertEquals("Concurrent migration/writes must have 0 errors", 0, errors.get())
+
+            val verifyStorage = VaultCardStorage(dir, { AesGcmRawVaultCipher(secretKey) })
+            assertTrue("Encrypted cards_v1.enc must survive concurrent migration", verifyStorage.encFile.isFile)
+            assertFalse("Legacy plaintext cards_v1.json must be removed", verifyStorage.legacyPlainFile.exists())
+            val finalRaw = verifyStorage.readCardsJsonOrError(initialized = true)
+            assertFalse(finalRaw.startsWith("__NFCVAULT_READ_ERROR__"))
+            assertEquals(1, JSONArray(finalRaw).length())
+        } finally {
+            pool.shutdownNow()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ndefCodecPreservesSingleColonRfc3986SchemesAndBlocksDangerousOnes() {
+        assertEquals("bitcoin:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh?amount=0.01", NdefCodec.normalizeSafeUri("bitcoin:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh?amount=0.01"))
+        assertEquals("ethereum:0x742d35Cc6634C0532925a3b844Bc454e4438f44e", NdefCodec.normalizeSafeUri("ethereum:0x742d35Cc6634C0532925a3b844Bc454e4438f44e"))
+        assertEquals("lightning:alice@getalby.com", NdefCodec.normalizeSafeUri("lightning:alice@getalby.com"))
+        assertEquals("spotify:track:123456", NdefCodec.normalizeSafeUri("spotify:track:123456"))
+        assertEquals("https://example.com", NdefCodec.normalizeSafeUri("example.com"))
+
+        for (bad in listOf("javascript:alert(1)", "data:text/html,hi", "file:///etc/hosts", "vbscript:msgbox(1)")) {
+            try {
+                NdefCodec.normalizeSafeUri(bad)
+                fail("Expected IllegalArgumentException for dangerous URI scheme: $bad")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
+        }
+    }
+
+    @Test
+    fun localTriggerEngineBlocksDangerousUriAndEmbeddedSchemes() {
+        assertEquals("https://example.com/ok", LocalTriggerEngine.validateTriggerUriString("https://example.com/ok"))
+        assertEquals("weixin://scanqrcode", LocalTriggerEngine.validateTriggerUriString("weixin://scanqrcode"))
+        assertEquals("spotify:track:abc", LocalTriggerEngine.validateEmbeddedSchemeParam("spotify:track:abc"))
+
+        for (bad in listOf("content://com.android.contacts/data/1", "file:///data/local/tmp/a", "intent:#Intent;end", "javascript:alert(1)", "data:text/plain,x")) {
+            assertNull("Expected dangerous trigger URI blocked: $bad", LocalTriggerEngine.validateTriggerUriString(bad))
+            assertNull("Expected dangerous embedded scheme blocked: $bad", LocalTriggerEngine.validateEmbeddedSchemeParam(bad))
+        }
+        assertNull(LocalTriggerEngine.validateEmbeddedSchemeParam("https://example.com"))
+    }
+
+    @Test
+    fun transitCardReaderHandlesDeepConstructedBerTlvAndPpse61Templates() {
+        var payload = byteArrayOf(0x4F, 0x02, 0xAA.toByte(), 0xBB.toByte())
+        for (level in 0 until 32) {
+            val out = ByteArrayOutputStream()
+            out.write(0x6F)
+            if (payload.size < 128) {
+                out.write(payload.size)
+            } else {
+                out.write(0x82)
+                out.write((payload.size shr 8) and 0xFF)
+                out.write(payload.size and 0xFF)
+            }
+            out.write(payload)
+            payload = out.toByteArray()
+        }
+        val deepFound = TransitCardReader.findTlvValues(payload, "4F")
+        assertTrue(deepFound.isEmpty())
+
+        val tpl1 = byteArrayOf(0x61, 0x05, 0x4F, 0x03, 0xA0.toByte(), 0x00, 0x01)
+        val tpl2 = byteArrayOf(0x61, 0x09, 0x4F, 0x03, 0xA0.toByte(), 0x00, 0x02, 0x50, 0x02, 'O'.code.toByte(), 'K'.code.toByte())
+        val fci = tpl1 + tpl2
+        val entries = TransitCardReader.extractPpseEntries(fci)
+        assertEquals(2, entries.size)
+        assertEquals("A00001" to "", entries[0])
+        assertEquals("A00002" to "OK", entries[1])
+    }
+
+    @Test
+    fun m1Block0BccAndEmptyBackupPreviewWorkCorrectly() {
+        val validB0 = ByteArray(16)
+        validB0[0] = 0x11; validB0[1] = 0x22; validB0[2] = 0x33; validB0[3] = 0x44
+        validB0[4] = (0x11 xor 0x22 xor 0x33 xor 0x44).toByte()
+        assertTrue(MifareClassicEngine.isValidBlock0Bcc(validB0))
+        validB0[4] = (validB0[4].toInt() xor 0x01).toByte()
+        assertFalse(MifareClassicEngine.isValidBlock0Bcc(validB0))
+
+        val emptyRes = VaultArchive.filterNewBackupCards(JSONArray(), JSONArray())
+        assertEquals(0, emptyRes.add.length())
+        assertEquals(0, emptyRes.skip)
+    }
+
+    @Test
+    fun customApduRulesSanitizerPreservesFrontendSchemaAndRejectsInvalidHex() {
+        val raw = JSONArray()
+            .put(
+                JSONObject()
+                    .put("label", "Door Handshake")
+                    .put("matchPrefix", "00 A4 04 00 07 F0 01 02 03")
+                    .put("responseHex", "4f4b9000")
+                    .put("enabled", true)
+            )
+            .put(
+                JSONObject()
+                    .put("label", "Disabled Rule")
+                    .put("matchPrefix", "80CA0000")
+                    .put("responseHex", "9000")
+                    .put("enabled", false)
+            )
+            .put(
+                JSONObject()
+                    .put("label", "Odd Hex Should Drop")
+                    .put("matchPrefix", "00A41")
+                    .put("responseHex", "9000")
+            )
+            .put(
+                JSONObject()
+                    .put("label", "Short SW Should Drop")
+                    .put("matchPrefix", "00A4")
+                    .put("responseHex", "90")
+            )
+            .toString()
+
+        val sanitized = VaultWebBridge.sanitizeCustomApduRulesJson(raw)
+        assertNotNull(sanitized)
+        val arr = JSONArray(sanitized!!)
+        assertEquals(2, arr.length())
+        assertEquals("Door Handshake", arr.getJSONObject(0).getString("label"))
+        assertEquals("00A4040007F0010203", arr.getJSONObject(0).getString("matchPrefix"))
+        assertEquals("4F4B9000", arr.getJSONObject(0).getString("responseHex"))
+        assertTrue(arr.getJSONObject(0).getBoolean("enabled"))
+        assertFalse(arr.getJSONObject(1).getBoolean("enabled"))
+        assertNull(VaultWebBridge.sanitizeCustomApduRulesJson("not-json"))
+    }
+
+    @Test
+    fun ndefCodecAndLocalTriggerNormalizeHostPortWithoutMisclassifyingScheme() {
+        assertEquals("https://ha.local:8123/api/webhook", NdefCodec.normalizeSafeUri("ha.local:8123/api/webhook"))
+        assertEquals("https://localhost:8080/test", NdefCodec.normalizeSafeUri("localhost:8080/test"))
+        assertEquals("https://ha.local:8123/api/webhook", LocalTriggerEngine.validateTriggerUriString("ha.local:8123/api/webhook"))
+        assertEquals("spotify:track:123456", NdefCodec.normalizeSafeUri("spotify:track:123456"))
+        assertEquals("bitcoin:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh", NdefCodec.normalizeSafeUri("bitcoin:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"))
+    }
+
+    @Test
+    fun automationEngineAllowsSpotifySingleColonUriAndBlocksDangerousSchemes() {
+        assertTrue(AutomationEngine.isAllowedUrl("spotify:track:123456"))
+        assertEquals("spotify:track:123456", AutomationEngine.normalizeAllowedUrl("spotify:track:123456"))
+        assertEquals("https://ha.local:8123/hook", AutomationEngine.normalizeAllowedUrl("ha.local:8123/hook"))
+        assertFalse(AutomationEngine.isAllowedUrl("javascript:alert(1)"))
+        assertFalse(AutomationEngine.isAllowedUrl("file:///etc/hosts"))
+        assertFalse(AutomationEngine.isAllowedUrl("content://com.android.contacts/1"))
+    }
+
+    @Test
+    fun rootUidPatchNxpCoreConfHandles0xPrefixAndComments() {
+        val sampleConf = """
+            # header comment AB CD
+            NXP_CORE_CONF={
+                /* block comment 99 88 */
+                0x20, 0x02, 0x0B, 0x01, # inline FF EE
+                0x33, 0x04, 0x01, 0x02, 0x03, 0x04
+            }
+        """.trimIndent()
+        val logs = mutableListOf<String>()
+        val patched = RootUidEngine.patchNxpCoreConf(
+            conf = sampleConf,
+            uidBytes = byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte()),
+            sakByte = 0x08,
+            atqaBytes = byteArrayOf(0x04, 0x00),
+            atsBytes = null,
+            logs = logs,
+        )
+        assertNotNull("Expected 0x-prefixed NXP_CORE_CONF with comments to patch cleanly", patched)
+        assertTrue(patched!!.contains("AA, BB, CC, DD"))
+        assertTrue(patched.contains("32, 01, 08"))
+    }
+
+    @Test
+    fun appLockManagerLatchesTimeoutAndPreventsBackgroundResetBypass() {
+        val (u1, bg1) = AppLockManager.transitionOnBackground(unlockedOnce = true, backgroundSinceMs = 0L, nowMs = 2_000L)
+        assertTrue(u1)
+        assertEquals(2_000L, bg1)
+
+        val (u2, bg2) = AppLockManager.transitionOnBackground(unlockedOnce = u1, backgroundSinceMs = bg1, nowMs = 12_000L)
+        assertTrue(u2)
+        assertEquals(2_000L, bg2)
+
+        val (u3, bg3) = AppLockManager.transitionOnBackground(
+            unlockedOnce = u2,
+            backgroundSinceMs = bg2,
+            nowMs = 2_000L + AppLockManager.LOCK_TIMEOUT_MS + 500L
+        )
+        assertFalse("Expired background session must latch unlockedOnce=false", u3)
+        assertEquals(0L, bg3)
+
+        val (u4, bg4) = AppLockManager.transitionOnBackground(unlockedOnce = u3, backgroundSinceMs = bg3, nowMs = 100_000L)
+        assertFalse(u4)
+        assertEquals(0L, bg4)
+        assertTrue(
+            AppLockManager.evaluateNeedsUnlock(
+                enabled = true,
+                unlockedOnce = u4,
+                backgroundSinceMs = bg4,
+                nowMs = 100_500L,
+            )
+        )
+    }
+
+    @Test
+    fun localTriggerEnginePreservesDeepLinksBlocksIntentFallbackAndSpoofedMusicHosts() {
+        val alipay = "alipays://platformapi/startapp?appId=20000067&url=https://example.com"
+        assertEquals(alipay, LocalTriggerEngine.validateTriggerUriString(alipay))
+
+        val evilIntent = "intent://scan/#Intent;S.browser_fallback_url=https://evil.com;end"
+        assertNull("intent:// fallback URL bypass must be rejected", LocalTriggerEngine.validateTriggerUriString(evilIntent))
+
+        val prose = "分享一首歌 https://music.163.com/#/song?id=123456 快来听！"
+        assertEquals("https://music.163.com/#/song?id=123456", LocalTriggerEngine.validateTriggerUriString(prose))
+
+        assertTrue(LocalTriggerEngine.matchesHostDomain("music.163.com", "music.163.com"))
+        assertTrue(LocalTriggerEngine.matchesHostDomain("y.music.163.com", "music.163.com"))
+        assertFalse(LocalTriggerEngine.matchesHostDomain("music.163.com.evil.com", "music.163.com"))
+        assertFalse(LocalTriggerEngine.matchesHostDomain("notbilibili.com", "bilibili.com"))
+    }
+
+    @Test
+    fun rootUidPatchNxpCoreConfUpdatesNciLengthByteAndLittleEndianAtqa() {
+        val sampleConf = """
+            NXP_CORE_CONF={
+                0x20, 0x02, 0x07, 0x01,
+                0x33, 0x04, 0x01, 0x02, 0x03, 0x04
+            }
+        """.trimIndent()
+        val logs = mutableListOf<String>()
+        val patched = RootUidEngine.patchNxpCoreConf(
+            conf = sampleConf,
+            uidBytes = byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte()),
+            sakByte = 0x08,
+            atqaBytes = byteArrayOf(0x04, 0x00),
+            atsBytes = null,
+            logs = logs,
+        )
+        assertNotNull(patched)
+        val body = patched!!.substringAfter("{").substringBefore("}")
+        val bytes = Regex("""\b[0-9A-Fa-f]{2}\b""").findAll(body).map { it.value.toInt(16) }.toList()
+        assertEquals(0x20, bytes[0])
+        assertEquals(0x02, bytes[1])
+        assertEquals(bytes.size - 3, bytes[2])
+        assertEquals(4, bytes[3])
+        assertTrue(patched.contains("30, 01, 04"))
+        assertTrue(patched.contains("31, 01, 00"))
+    }
+
+    @Test
+    fun externalFileIoHelperHandlesUtf8TruncationCleanly() {
+        val raw = "卡卡卡卡".toByteArray(Charsets.UTF_8)
+        val trimmed = ExternalFileIoHelper.readUtf8Bounded(java.io.ByteArrayInputStream(raw), maxBytes = 10)
+        assertEquals("卡卡卡", trimmed)
+        assertFalse(trimmed.contains('\uFFFD'))
+    }
 }
+
+
+
 
 

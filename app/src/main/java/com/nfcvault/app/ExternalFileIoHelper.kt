@@ -31,7 +31,24 @@ internal object ExternalFileIoHelper {
                 total += n
             }
         }
-        return out.toString(Charsets.UTF_8.name())
+        val bytes = out.toByteArray()
+        var validLen = bytes.size
+        if (total >= maxBytes && validLen > 0) {
+            var tailStart = validLen - 1
+            while (tailStart > 0 && tailStart >= validLen - 4 && (bytes[tailStart].toInt() and 0xC0) == 0x80) {
+                tailStart -= 1
+            }
+            val lead = bytes[tailStart].toInt() and 0xFF
+            val expectedLen = when {
+                (lead and 0x80) == 0 -> 1
+                (lead and 0xE0) == 0xC0 -> 2
+                (lead and 0xF0) == 0xE0 -> 3
+                (lead and 0xF8) == 0xF0 -> 4
+                else -> 1
+            }
+            if (validLen - tailStart < expectedLen) validLen = tailStart
+        }
+        return String(bytes, 0, validLen, Charsets.UTF_8)
     }
 
     internal fun readBytesStrictLimit(stream: InputStream, maxBytes: Int, overflowMessage: String): ByteArray {
@@ -40,7 +57,8 @@ internal object ExternalFileIoHelper {
         var total = 0
         while (true) {
             val n = stream.read(buf)
-            if (n <= 0) break
+            if (n < 0) break
+            if (n == 0) continue
             total += n
             if (total > maxBytes) {
                 throw IllegalArgumentException(overflowMessage)
@@ -87,14 +105,20 @@ internal object ExternalFileIoHelper {
         if (imported.isEmpty()) {
             JSONObject().put("ok", false).put("message", "文件中未找到有效的 12 位十六进制 M1 密钥")
         } else {
-            val merged = (store.getM1CustomKeysList() + imported).distinct()
+            val existing = store.getM1CustomKeysList()
+            val allDistinct = (existing + imported).distinct()
+            val truncated = allDistinct.size > 512
+            val merged = allDistinct.take(512)
+            val netAdded = (merged.size - existing.size).coerceAtLeast(0)
             store.setM1CustomKeys(merged, store.isM1UseDefaultKeys())
+            val truncNote = if (truncated) "，超出 512 条上限部分已截断" else ""
             JSONObject()
                 .put("ok", true)
-                .put("added", imported.distinct().size)
+                .put("added", netAdded)
                 .put("total", merged.size)
+                .put("truncated", truncated)
                 .put("keys", JSONArray(merged))
-                .put("message", "已导入 ${imported.distinct().size} 条密钥（当前自定义库共 ${merged.size} 条）")
+                .put("message", "已导入 ${imported.distinct().size} 条密钥（新增 $netAdded 条，当前自定义库共 ${merged.size} 条$truncNote）")
         }
     } catch (e: Exception) {
         JSONObject().put("ok", false).put("message", "读取密钥字典失败：${e.message ?: "格式异常"}")

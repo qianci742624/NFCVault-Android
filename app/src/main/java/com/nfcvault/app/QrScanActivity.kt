@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.graphics.Matrix
 import android.util.Log
 import android.Manifest
 import android.annotation.SuppressLint
@@ -56,16 +57,18 @@ class QrScanActivity : AppCompatActivity() {
     private lateinit var hintText: TextView
     private lateinit var torchBtn: Button
 
-    private var cameraDevice: CameraDevice? = null
-    private var captureSession: CameraCaptureSession? = null
-    private var previewRequestBuilder: CaptureRequest.Builder? = null
-    private var imageReader: ImageReader? = null
+    @Volatile private var cameraDevice: CameraDevice? = null
+    @Volatile private var captureSession: CameraCaptureSession? = null
+    @Volatile private var previewSurface: Surface? = null
+    @Volatile private var previewRequestBuilder: CaptureRequest.Builder? = null
+    @Volatile private var imageReader: ImageReader? = null
     private var bgThread: HandlerThread? = null
     private var bgHandler: Handler? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var hasFlash = false
-    private var torchOn = false
+    @Volatile private var isPaused = false
+    @Volatile private var hasFlash = false
+    @Volatile private var torchOn = false
     private var lastDecodeMs = 0L
     private val handledResult = AtomicBoolean(false)
     private val qrReader = QRCodeReader()
@@ -197,6 +200,7 @@ class QrScanActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isPaused = false
         startBackgroundThread()
         if (textureView.isAvailable) {
             openCameraIfReady()
@@ -206,6 +210,7 @@ class QrScanActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        isPaused = true
         closeCamera()
         stopBackgroundThread()
         super.onPause()
@@ -263,6 +268,7 @@ class QrScanActivity : AppCompatActivity() {
             )
 
             textureView.surfaceTexture?.setDefaultBufferSize(previewSize.width, previewSize.height)
+            mainHandler.post { applyPreviewAspectTransform(previewSize.width, previewSize.height) }
             imageReader?.close()
             imageReader = ImageReader.newInstance(yuvSize.width, yuvSize.height, ImageFormat.YUV_420_888, 2).apply {
                 setOnImageAvailableListener({ reader ->
@@ -277,6 +283,10 @@ class QrScanActivity : AppCompatActivity() {
 
             manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    if (isPaused || isFinishing || isDestroyed) {
+                        try { camera.close() } catch (_: Exception) { /* closed on pause race */ }
+                        return
+                    }
                     cameraDevice = camera
                     startPreviewSession(camera)
                 }
@@ -300,12 +310,14 @@ class QrScanActivity : AppCompatActivity() {
     private fun startPreviewSession(camera: CameraDevice) {
         val st = textureView.surfaceTexture ?: return
         val reader = imageReader ?: return
-        val previewSurface = Surface(st)
+        try { previewSurface?.release() } catch (_: Exception) { /* prior surface cleanup */ }
+        val surface = Surface(st)
+        previewSurface = surface
         val analysisSurface = reader.surface
 
         try {
             val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(previewSurface)
+                addTarget(surface)
                 addTarget(analysisSurface)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
@@ -317,10 +329,13 @@ class QrScanActivity : AppCompatActivity() {
 
             @Suppress("DEPRECATION")
             camera.createCaptureSession(
-                listOf(previewSurface, analysisSurface),
+                listOf(surface, analysisSurface),
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
-                        if (cameraDevice == null) return
+                        if (isPaused || isFinishing || isDestroyed || cameraDevice == null) {
+                            try { session.close() } catch (_: Exception) { /* closed on pause race */ }
+                            return
+                        }
                         captureSession = session
                         try {
                             session.setRepeatingRequest(builder.build(), null, bgHandler)
@@ -428,6 +443,8 @@ class QrScanActivity : AppCompatActivity() {
         cameraDevice = null
         try { imageReader?.close() } catch (_: Exception) { /* close() cleanup: ignore camera teardown error */ }
         imageReader = null
+        try { previewSurface?.release() } catch (_: Exception) { /* surface cleanup */ }
+        previewSurface = null
         previewRequestBuilder = null
         torchOn = false
     }
@@ -452,6 +469,19 @@ class QrScanActivity : AppCompatActivity() {
         } catch (e: Exception) {
             Log.w(TAG, "QR scan haptic feedback failed", e)
         }
+    }
+
+    private fun applyPreviewAspectTransform(bufW: Int, bufH: Int) {
+        val viewW = textureView.width.toFloat()
+        val viewH = textureView.height.toFloat()
+        if (viewW <= 0f || viewH <= 0f || bufW <= 0 || bufH <= 0) return
+        val previewW = minOf(bufW, bufH).toFloat()
+        val previewH = maxOf(bufW, bufH).toFloat()
+        val scale = maxOf(viewW / previewW, viewH / previewH)
+        val sx = (previewW * scale) / viewW
+        val sy = (previewH * scale) / viewH
+        val matrix = Matrix().apply { setScale(sx, sy, viewW / 2f, viewH / 2f) }
+        textureView.setTransform(matrix)
     }
 
     private fun chooseOptimalSize(sizes: Array<Size>, maxEdge: Int): Size {

@@ -141,7 +141,7 @@ object TagDiagnosticsEngine {
                             mc.authenticateSectorWithKeyB(0, MifareClassic.KEY_DEFAULT)
                         if (authed) {
                             val b0 = mc.readBlock(0)
-                            if (b0 != null && b0.size == 16) {
+                            if (b0 != null && b0.size == 16 && (tag.id?.size ?: 0) == 4) {
                                 val calcBcc = (b0[0].toInt() xor b0[1].toInt() xor b0[2].toInt() xor b0[3].toInt()) and 0xFF
                                 val storedBcc = b0[4].toInt() and 0xFF
                                 bccValid = calcBcc == storedBcc
@@ -239,6 +239,8 @@ object TagDiagnosticsEngine {
             put("techs", inspected.optString("techs", ""))
             put("chipModel", inspected.optString("chipModel", ""))
             put("hasNdef", inspected.optBoolean("hasNdef", false))
+            put("ndefBase64", inspected.optString("ndefBase64", ""))
+            put("ndefReadStatus", inspected.optString("ndefReadStatus", ""))
             put("ndefSize", inspected.optInt("ndefSize", 0))
             put("maxSize", inspected.optInt("maxSize", 0))
             put("writable", inspected.optBoolean("writable", false))

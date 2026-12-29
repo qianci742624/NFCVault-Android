@@ -58,7 +58,7 @@ function canonicalizeMediaUrl(url) {
   return url;
 }
 
-function resolveMusicCardTarget(rawInput) {
+export function resolveMusicCardTarget(rawInput) {
   const { url: rawUrl, title } = parseSharedLinkText(rawInput);
   if (!rawUrl) return null;
   const cleanUrl = canonicalizeMediaUrl(rawUrl);
@@ -161,9 +161,11 @@ function resolveMusicCardTarget(rawInput) {
     detectedPkg = "com.apple.android.music";
   }
 
+  const sourceHttpsUrl = /^https:\/\//i.test(cleanUrl) ? cleanUrl : "";
   if (directScheme) {
     return {
       finalUri: directScheme,
+      sourceHttpsUrl,
       aarPkg: detectedPkg,
       directScheme,
       theme,
@@ -175,6 +177,7 @@ function resolveMusicCardTarget(rawInput) {
 
   return {
     finalUri: cleanUrl,
+    sourceHttpsUrl,
     aarPkg: detectedPkg,
     directScheme: "",
     theme,
@@ -199,6 +202,7 @@ export function createLabController(ctx) {
     closeToolSheet,
     shouldRememberTemplateDraft,
     onInlineFormMutated,
+    setFormStatus,
     stopProTools,
   } = ctx;
 
@@ -209,6 +213,7 @@ export function createLabController(ctx) {
   let labHceKind = "vcard";
   let labHceActive = false;
   let lastMusicDirectScheme = "";
+  let lastMusicCoverHttpsUrl = "";
 
   function setLabStatus(id, text, state = "") {
     const node = el(id);
@@ -292,11 +297,13 @@ export function createLabController(ctx) {
       const email = el("lab-vc-email").value.trim();
       const url = el("lab-vc-url").value.trim();
       if (!name && !phone && !email && !url) {
+        setLabStatus("lab-hce-status", "请至少填写一项名片信息", "error");
         showToast("请至少填写一项名片信息", true);
         return null;
       }
       const b64 = bridge?.encodeVcard?.(name, phone, email, url) || "";
       if (!b64) {
+        setLabStatus("lab-hce-status", "电子名片编码失败", "error");
         showToast("电子名片编码失败", true);
         return null;
       }
@@ -314,11 +321,13 @@ export function createLabController(ctx) {
     const ssid = el("lab-wf-ssid").value.trim();
     const pass = el("lab-wf-pass").value;
     if (!ssid) {
+      setLabStatus("lab-hce-status", "请填写 Wi-Fi 名称", "error");
       showToast("请填写 Wi-Fi 名称", true);
       return null;
     }
     const b64 = bridge?.encodeNdef?.("wifi", ssid, pass) || "";
     if (!b64) {
+      setLabStatus("lab-hce-status", "Wi-Fi 配置编码失败", "error");
       showToast("Wi-Fi 配置编码失败", true);
       return null;
     }
@@ -334,19 +343,23 @@ export function createLabController(ctx) {
   function buildLabTemplateCard(overrideName = "") {
     const rawInput = (el("lab-tpl-url")?.value || "").trim();
     if (!rawInput) {
+      setFormStatus?.("请先粘贴分享链接或分享口令", true);
       showToast("请先粘贴分享链接或分享口令", true);
       return null;
     }
     const resolved = resolveMusicCardTarget(rawInput);
     if (!resolved || !resolved.finalUri) {
+      setFormStatus?.("未识别到有效链接，请检查输入", true);
       showToast("未识别到有效链接，请检查输入", true);
       return null;
     }
+    lastMusicCoverHttpsUrl = resolved.sourceHttpsUrl || "";
     const name = String(overrideName || el("card-name")?.value || "").trim() || resolved.extractedTitle || resolved.defaultName;
     const b64 = resolved.aarPkg
       ? (bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "url", value1: resolved.finalUri }]), resolved.aarPkg) || "")
       : (bridge?.encodeNdef?.("url", resolved.finalUri, "") || "");
     if (!b64) {
+      setFormStatus?.("链接编码失败，请检查格式", true);
       showToast("链接编码失败，请检查格式", true);
       return null;
     }
@@ -380,8 +393,9 @@ export function createLabController(ctx) {
       setLabStatus("lab-lock-status", "");
       return;
     }
-    if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+    if (!hwState.nfcEnabled) { setLabStatus("lab-lock-status", "请先开启系统 NFC", "error"); return showToast("请先开启系统 NFC", true); }
     if (typeof bridge?.startWriteModeWithGuard !== "function") {
+      setLabStatus("lab-lock-status", "当前环境不支持安全会话锁定", "error");
       return showToast("当前环境不支持安全会话锁定", true);
     }
     confirmTask(
@@ -392,10 +406,10 @@ export function createLabController(ctx) {
         stopProTools?.(true);
         stopLabTools(true);
         const emptyB64 = bridge?.encodeNdef?.("empty", "", "") || "";
-        if (!emptyB64) return showToast("初始化锁定指令失败", true);
+        if (!emptyB64) { setLabStatus("lab-lock-status", "初始化锁定指令失败", "error"); return showToast("初始化锁定指令失败", true); }
         const sid = `lab_lock_${++labWriteSeq}_${Date.now().toString(36)}`;
         const ok = bridge.startWriteModeWithGuard(emptyB64, "lock", sid, "");
-        if (!ok) return showToast("无法启动锁定模式", true);
+        if (!ok) { setLabStatus("lab-lock-status", "无法启动锁定模式", "error"); return showToast("无法启动锁定模式", true); }
         labMode = "lock";
         labWriteSessionId = sid;
         syncLabButtons();
@@ -487,13 +501,13 @@ export function createLabController(ctx) {
       setLabStatus("lab-hce-status", "已停止模拟");
       return;
     }
-    if (!hwState.nfcEnabled) return showToast("请先开启系统 NFC", true);
+    if (!hwState.nfcEnabled) { setLabStatus("lab-hce-status", "请先开启系统 NFC", "error"); return showToast("请先开启系统 NFC", true); }
     const built = buildLabHcePayload();
     if (!built) return;
     stopProTools?.(true);
-        stopLabTools(true);
+    stopLabTools(true);
     const ok = bridge?.activateHceCard?.("__lab_hce__", built.name || "NFC 贴纸", built.ndefBase64);
-    if (!ok) return showToast("无法启动 HCE 模拟", true);
+    if (!ok) { setLabStatus("lab-hce-status", "无法启动 HCE 模拟", "error"); return showToast("无法启动 HCE 模拟", true); }
     labHceActive = true;
     el("lab-hce-start").textContent = "停止模拟";
     setLabStatus("lab-hce-status", `正在模拟「${built.name}」，请让对方手机背面贴近本机…`, "ok");
@@ -593,44 +607,69 @@ export function createLabController(ctx) {
     showToast("已复制直达播放协议（可用于 iOS 快捷指令 NFC 自动化）", false);
   });
 
-  let pendingCoverCardId = "";
-  let pendingCoverUrl = "";
+  const pendingCoversByUrl = new Map();
 
-  function maybeFetchMusicCover(card) {
+  function maybeFetchMusicCover(card, sourceHttpsUrl = "") {
     const want = Boolean(el("lab-tpl-fetch-cover")?.checked);
-    const url = card?.payloadText || card?.summary || "";
+    const rawCandidate = String(sourceHttpsUrl || lastMusicCoverHttpsUrl || "").trim();
+    const fallbackUrl = String(card?.payloadText || card?.summary || "").trim();
+    const url = /^https:\/\//i.test(rawCandidate)
+      ? rawCandidate
+      : (/^https:\/\//i.test(fallbackUrl) ? fallbackUrl : "");
+    lastMusicCoverHttpsUrl = "";
     if (!want || !url || typeof bridge?.fetchCoverImageAsync !== "function") return;
-    pendingCoverCardId = card.id;
-    pendingCoverUrl = url;
+    const queue = pendingCoversByUrl.get(url) || [];
+    queue.push(card.id);
+    pendingCoversByUrl.set(url, queue);
     try {
       bridge.fetchCoverImageAsync(url);
       showToast("正在后台抓取音乐封面…", false);
     } catch (err) {
-      pendingCoverCardId = "";
+      queue.pop();
+      if (!queue.length) pendingCoversByUrl.delete(url);
       logError("lab.fetchCover", err);
     }
   }
 
   registerVaultEvents({
     onCoverFetched(res) {
-      const targetId = pendingCoverCardId;
-      pendingCoverCardId = "";
-      pendingCoverUrl = "";
-      if (!targetId) return;
+      const srcUrl = String(res?.sourceUrl || "").trim();
+      let targetId = "";
+      if (srcUrl && pendingCoversByUrl.has(srcUrl)) {
+        const q = pendingCoversByUrl.get(srcUrl);
+        targetId = q.shift() || "";
+        if (!q.length) pendingCoversByUrl.delete(srcUrl);
+      } else if (!srcUrl && pendingCoversByUrl.size === 1) {
+        const [[onlyUrl, q]] = pendingCoversByUrl.entries();
+        targetId = q.shift() || "";
+        if (!q.length) pendingCoversByUrl.delete(onlyUrl);
+      }
+      if (!targetId) {
+        if (res?.ok && res?.fileName) {
+          try { bridge?.deleteCardImage?.(res.fileName); } catch (err) { logError("lab.cleanupOrphanCover", err); }
+        }
+        return;
+      }
       if (res?.ok && res?.fileName) {
+        let applied = false;
         const ok = commitCards((draft) => {
           const c = draft.find((x) => x.id === targetId);
-          if (c) {
-            c.bgImage = res.fileName;
-            c.bgStyle = { opacity: 100, scale: 100, scrim: 35, blur: 0, posX: 50, posY: 50 };
+          if (!c) return draft;
+          if (c.bgImage && c.bgImage !== res.fileName) {
+            return draft;
           }
+          c.bgImage = res.fileName;
+          c.bgStyle = { opacity: 100, scale: 100, scrim: 35, blur: 0, posX: 50, posY: 50 };
+          applied = true;
           return draft;
         }, { silent: true });
-        if (ok) {
-          renderWallet();
-          renderWriteSources();
-          showToast("已自动应用专辑/视频封面为卡背", false);
+        if (!ok || !applied) {
+          try { bridge?.deleteCardImage?.(res.fileName); } catch (err) { logError("lab.cleanupUnusedCover", err); }
+          return;
         }
+        renderWallet();
+        renderWriteSources();
+        showToast("已自动应用专辑/视频封面为卡背", false);
       } else if (res?.error) {
         showToast(`未获取到封面（${res.error}），已保持纯色卡面`, false);
       }

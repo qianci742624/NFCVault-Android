@@ -41,13 +41,30 @@ object NdefCodec {
         return out
     }
 
-    fun buildUriMessage(rawUri: String): ByteArray {
+    private val HOST_PORT_REGEX = Regex("""^(?:localhost|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+):\d{1,5}(?:[/?#].*)?$""", RegexOption.IGNORE_CASE)
+    private val RFC3986_SCHEME_REGEX = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):")
+    private val BLOCKED_URI_SCHEMES = setOf("javascript", "data", "file", "vbscript", "blob", "about")
+
+    internal fun normalizeSafeUri(rawUri: String): String {
         val trimmed = rawUri.trim()
-        val uri = if (trimmed.contains("://") || trimmed.startsWith("tel:") || trimmed.startsWith("mailto:") || trimmed.startsWith("sms:")) {
-            trimmed
-        } else {
-            "https://$trimmed"
+        require(trimmed.isNotEmpty()) { "URI 不能为空" }
+        // Distinguish bare host:port (e.g. ha.local:8123/api/webhook) from custom RFC 3986 URI schemes
+        if (HOST_PORT_REGEX.matches(trimmed)) {
+            return "https://$trimmed"
         }
+        val schemeMatch = RFC3986_SCHEME_REGEX.find(trimmed)
+        if (schemeMatch != null) {
+            val scheme = schemeMatch.groupValues[1].lowercase()
+            if (scheme in BLOCKED_URI_SCHEMES) {
+                throw IllegalArgumentException("不允许的 URI 协议：$scheme:")
+            }
+            return trimmed
+        }
+        return "https://$trimmed"
+    }
+
+    fun buildUriMessage(rawUri: String): ByteArray {
+        val uri = normalizeSafeUri(rawUri)
         val record = NdefRecord.createUri(uri)
         return NdefMessage(arrayOf(record)).toByteArray()
     }
@@ -164,8 +181,7 @@ object NdefCodec {
             val v4 = item.optString("value4", "").trim()
             when (type) {
                 "url" -> if (v1.isNotEmpty()) {
-                    val uri = if (v1.contains("://") || v1.startsWith("tel:") || v1.startsWith("mailto:") || v1.startsWith("sms:") || v1.startsWith("geo:")) v1 else "https://$v1"
-                    records.add(NdefRecord.createUri(uri))
+                    records.add(NdefRecord.createUri(normalizeSafeUri(v1)))
                 }
                 "tel" -> if (v1.isNotEmpty()) records.add(NdefRecord.createUri(if (v1.startsWith("tel:")) v1 else "tel:$v1"))
                 "sms" -> if (v1.isNotEmpty()) {
@@ -456,7 +472,6 @@ object NdefCodec {
             ndefReadStatus = "read_error"
         }
 
-        val chipModel = detectChipModel(tag, sakHex, maxSize, techs)
         val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()
         var transitInfo: JSONObject? = null
         if (!hasNdef && "IsoDep" in techs) {
@@ -467,6 +482,8 @@ object NdefCodec {
             }
         }
 
+        val isType2NfcA = sakHex.equals("00", ignoreCase = true) && "NfcA" in techs
+        val preChipModel = if (isType2NfcA) "" else detectChipModel(tag, sakHex, maxSize, techs)
         val health = try {
             TagDiagnosticsEngine.inspectHealth(
                 tag = tag,
@@ -477,11 +494,15 @@ object NdefCodec {
                 atqaHex = atqaHex,
                 atsHex = atsHex,
                 techs = techs,
-                chipModel = chipModel,
+                chipModel = preChipModel,
                 ntagCounter = -1
             )
         } catch (_: Exception) {
             null
+        }
+        val chipModel = preChipModel.ifBlank {
+            health?.optString("chipFamily", "")?.takeIf { it.isNotBlank() }
+                ?: detectChipModel(tag, sakHex, maxSize, techs)
         }
         val ntagCounter = health?.optInt("counter", -1) ?: -1
 
@@ -512,6 +533,19 @@ object NdefCodec {
             put("kind", ndefKind)
             put("summary", summary.ifEmpty { if (uidHex.isNotEmpty()) "UID $uidHex" else "未知贴纸" })
             put("payloadText", payloadText)
+            if (ndefKind == "wifi" && rawNdefBytes != null) {
+                val wifiPass = try {
+                    val msg = NdefMessage(rawNdefBytes)
+                    val wscRec = msg.records.firstOrNull { rec ->
+                        rec.tnf == NdefRecord.TNF_MIME_MEDIA &&
+                            String(rec.type, StandardCharsets.UTF_8).equals("application/vnd.wfa.wsc", ignoreCase = true)
+                    }
+                    if (wscRec != null) extractWifiCredentials(wscRec.payload).second else ""
+                } catch (_: Exception) {
+                    ""
+                }
+                if (wifiPass.isNotEmpty()) put("wifiPass", wifiPass)
+            }
         }
     }
 
@@ -550,7 +584,7 @@ object NdefCodec {
                     val raw = String(rec.payload, StandardCharsets.UTF_8)
                     val fnLine = raw.lineSequence().firstOrNull { it.startsWith("FN:", ignoreCase = true) }
                         ?.substringAfter(":")?.trim().orEmpty()
-                    Triple("text", if (fnLine.isNotEmpty()) "电子名片 · $fnLine" else "电子名片 (vCard)", raw)
+                    Triple("vcard", if (fnLine.isNotEmpty()) "电子名片 · $fnLine" else "电子名片 (vCard)", raw)
                 } else {
                     Triple("raw", "MIME · $mime", mime)
                 }
@@ -645,7 +679,9 @@ object NdefCodec {
     }
 
     private fun detectChipModel(tag: Tag, sakHex: String, maxSize: Int, techs: List<String>): String {
-        // Try NXP GET_VERSION (0x60) on NfcA tags (NTAG21x / Ultralight EV1)
+        // Only send NXP GET_VERSION (0x60) on Type 2 tags (SAK 00: NTAG21x / Ultralight EV1);
+        // sending 0x60 to ISO-DEP (SAK 20) or MIFARE Classic (SAK 08/18, where 0x60 = AUTH_KEY_A) disrupts RF state.
+        if (sakHex.equals("00", ignoreCase = true)) {
         try {
             val nfcA = NfcA.get(tag)
             if (nfcA != null) {
@@ -676,6 +712,7 @@ object NdefCodec {
             }
         } catch (e: Exception) {
             Log.w(TAG, "NTAG GET_VERSION chip model probe failed", e)
+        }
         }
 
         // Heuristic fallback by SAK / maxSize / tech

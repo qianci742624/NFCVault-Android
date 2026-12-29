@@ -363,9 +363,9 @@ export function createWriteController(ctx) {
       body.append(titleRow, subSpan);
       btn.append(swatch, body);
 
-      let suppressDraftClick = false;
+      let suppressClickUntil = 0;
       btn.addEventListener("click", () => {
-        if (suppressDraftClick) { suppressDraftClick = false; return; }
+        if (Date.now() < suppressClickUntil) { suppressClickUntil = 0; return; }
         if (hwState.writeMode || writeSessionCtrl.isLocked()) {
           const active = writeSessionCtrl.getActive();
           showToast(active?.label ? `正在写入「${active.label}」，请先停止后再切换卡片` : "正在写入中，请先停止后再切换卡片", true);
@@ -432,7 +432,7 @@ export function createWriteController(ctx) {
           if (e.pointerId !== pid) return;
           pid = null;
           if (!swiping) return;
-          suppressDraftClick = true;
+          suppressClickUntil = Date.now() + 260;
           swiping = false;
           if (curOffset <= -102) {
             removeDraft();

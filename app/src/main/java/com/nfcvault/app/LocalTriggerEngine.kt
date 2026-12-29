@@ -120,16 +120,46 @@ object LocalTriggerEngine {
         }
     }
 
-    private fun extractCleanUri(raw: String): Uri? {
+    private val DANGEROUS_SCHEMES = setOf("file", "content", "intent", "javascript", "data", "vbscript", "blob", "about")
+    private val HOST_PORT_REGEX = Regex("""^(?:localhost|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+):\d{1,5}(?:[/?#].*)?$""", RegexOption.IGNORE_CASE)
+
+    internal fun matchesHostDomain(host: String, domain: String): Boolean {
+        val h = host.lowercase().trimEnd('.')
+        val d = domain.lowercase().trimEnd('.')
+        return h == d || h.endsWith(".$d")
+    }
+
+    internal fun validateTriggerUriString(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-        val embedded = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE).find(trimmed)?.value
+        val hasWhitespace = trimmed.any { it.isWhitespace() }
         val candidate = when {
-            embedded != null -> embedded.trimEnd(')', ']', '}', '。', '，', ',', ';', '！', '!')
-            Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:.+""").matches(trimmed) -> trimmed
-            trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
-            else -> return null
+            !hasWhitespace && HOST_PORT_REGEX.matches(trimmed) -> "https://$trimmed"
+            !hasWhitespace && Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:.+""").matches(trimmed) -> trimmed
+            !hasWhitespace && trimmed.contains(".") -> "https://$trimmed"
+            else -> {
+                val embedded = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE).find(trimmed)?.value
+                    ?: return null
+                embedded.trimEnd(')', ']', '}', '。', '，', ',', ';', '！', '!')
+            }
         }
+        val scheme = Regex("""^([a-zA-Z][a-zA-Z0-9+.-]*):""").find(candidate)?.groupValues?.get(1)?.lowercase()
+            ?: return null
+        if (scheme in DANGEROUS_SCHEMES) return null
+        return candidate
+    }
+
+    internal fun validateEmbeddedSchemeParam(rawSchemeParam: String?): String? {
+        val candidate = rawSchemeParam?.trim().orEmpty()
+        if (candidate.isEmpty()) return null
+        val scheme = Regex("""^([a-zA-Z][a-zA-Z0-9+.-]*):""").find(candidate)?.groupValues?.get(1)?.lowercase()
+            ?: return null
+        if (scheme == "http" || scheme == "https" || scheme in DANGEROUS_SCHEMES) return null
+        return candidate
+    }
+
+    private fun extractCleanUri(raw: String): Uri? {
+        val candidate = validateTriggerUriString(raw) ?: return null
         return try {
             Uri.parse(candidate)
         } catch (_: Exception) {
@@ -242,7 +272,7 @@ object LocalTriggerEngine {
         val raw = uri.toString()
         val host = uri.host?.lowercase().orEmpty()
 
-        if (host.contains("music.163.com")) {
+        if (matchesHostDomain(host, "music.163.com")) {
             val songId = Regex("""(?:[?&]id=|/song/)(\d+)""").find(raw)?.groupValues?.get(1)
             val isPlaylist = raw.contains("playlist", ignoreCase = true)
             val isAlbum = raw.contains("album", ignoreCase = true)
@@ -258,7 +288,7 @@ object LocalTriggerEngine {
             }
         }
 
-        if (host.contains("open.spotify.com")) {
+        if (matchesHostDomain(host, "open.spotify.com")) {
             val m = Regex("""/(track|playlist|album)/([A-Za-z0-9]+)""").find(raw)
             if (m != null) {
                 val type = m.groupValues[1]
@@ -268,14 +298,14 @@ object LocalTriggerEngine {
             }
         }
 
-        if (host.contains("bilibili.com")) {
+        if (matchesHostDomain(host, "bilibili.com")) {
             val bv = Regex("""/video/(BV[0-9A-Za-z]+)""").find(raw)?.groupValues?.get(1)
             if (bv != null) return Uri.parse("bilibili://video/$bv") to PKG_BILIBILI
             val av = Regex("""/video/av(\d+)""", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
             if (av != null) return Uri.parse("bilibili://video/$av") to PKG_BILIBILI
         }
 
-        if (host.contains("y.qq.com")) {
+        if (matchesHostDomain(host, "y.qq.com")) {
             val rawMid = Regex("""songDetail/([A-Za-z0-9]+)""").find(raw)?.groupValues?.get(1)
                 ?: uri.getQueryParameter("songmid")
             val cleanMid = rawMid?.trim()?.takeIf { Regex("^[A-Za-z0-9]{1,64}$").matches(it) }
@@ -328,11 +358,8 @@ object LocalTriggerEngine {
 
     private fun extractEmbeddedScheme(uri: Uri): Uri? {
         return try {
-            val candidate = uri.getQueryParameter("scheme")?.trim() ?: return null
-            val parsed = Uri.parse(candidate)
-            val s = parsed.scheme?.lowercase() ?: return null
-            if (s == "http" || s == "https" || s == "javascript" || s == "file") return null
-            parsed
+            val safeCandidate = validateEmbeddedSchemeParam(uri.getQueryParameter("scheme")) ?: return null
+            Uri.parse(safeCandidate)
         } catch (_: Exception) {
             null
         }
@@ -343,6 +370,12 @@ object LocalTriggerEngine {
 
         if (password.isNotEmpty()) {
             copyToClipboard(context, "Wi-Fi 密码", password)
+        }
+
+        if (password.isNotEmpty() && password.length < 8) {
+            val wifiSettings = Intent(Settings.ACTION_WIFI_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            tryStartActivity(context, wifiSettings)
+            return result(false, "Wi-Fi WPA2 密码不足 8 位，已复制密码并打开系统设置，请手动连接")
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -386,7 +419,16 @@ object LocalTriggerEngine {
         if (trimmed.isEmpty()) return result(false, "文本内容为空")
 
         val extracted = extractCleanUri(trimmed)
-        if (extracted != null && (trimmed.contains("://") || trimmed.startsWith("tel:") || trimmed.startsWith("mailto:"))) {
+        val lower = trimmed.lowercase()
+        if (extracted != null && (
+                lower.contains("://") ||
+                lower.startsWith("tel:") ||
+                lower.startsWith("mailto:") ||
+                lower.startsWith("sms:") ||
+                lower.startsWith("geo:") ||
+                lower.startsWith("spotify:")
+            )
+        ) {
             return launchUriSticker(context, extracted, ndefMessage, uidBytes, aarPkg)
         }
 

@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import java.util.concurrent.TimeUnit
 import android.webkit.ConsoleMessage
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.appcompat.app.AlertDialog
@@ -107,10 +108,27 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var pendingNtagBinExportBytes: ByteArray? = null
     @Volatile private var pendingCsvExportText: String? = null
 
+    private fun clearPendingExternalBuffers() {
+        archivePass?.fill(' ')
+        archivePass = null
+        pendingMfdExportBytes = null
+        pendingNtagBinExportBytes = null
+        pendingCsvExportText = null
+    }
+
+    private fun isLockedOnPickerReturn(): Boolean {
+        if (!appLockManager.needsUnlockOnResume()) return false
+        clearPendingExternalBuffers()
+        return true
+    }
+
     private val m1DictImportLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             isPickingExternal = false
-            if (uri == null) return@registerForActivityResult
+            if (uri == null || isLockedOnPickerReturn()) {
+                dispatchEvent("onM1KeyDictFile", JSONObject().put("ok", false).put("cancel", true).toString())
+                return@registerForActivityResult
+            }
             executeSafe(bgExecutor, "bg") {
                 val payload = ExternalFileIoHelper.importM1Dict(contentResolver, uri, store)
                 dispatchEvent("onM1KeyDictFile", payload.toString())
@@ -120,7 +138,10 @@ class MainActivity : AppCompatActivity() {
     private val m1DictExportLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
             isPickingExternal = false
-            if (uri == null) return@registerForActivityResult
+            if (uri == null || isLockedOnPickerReturn()) {
+                dispatchEvent("onM1KeyDictFile", JSONObject().put("ok", false).put("cancel", true).toString())
+                return@registerForActivityResult
+            }
             executeSafe(bgExecutor, "bg") {
                 val payload = ExternalFileIoHelper.exportM1Dict(contentResolver, uri, store)
                 dispatchEvent("onM1KeyDictFile", payload.toString())
@@ -130,6 +151,8 @@ class MainActivity : AppCompatActivity() {
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val nfcExecutor = Executors.newSingleThreadExecutor()
+    private val autoExecutor = Executors.newSingleThreadExecutor()
+    private val netExecutor = Executors.newFixedThreadPool(2)
 
     internal fun executeSafe(executor: ExecutorService, label: String, task: () -> Unit): Boolean {
         if (executor.isShutdown) return false
@@ -144,6 +167,7 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            isPickingExternal = false
             nfcController.syncKeepAliveAsync()
         }
 
@@ -151,7 +175,7 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             isPickingExternal = false
             val target = pendingImageTarget
-            if (uri == null) {
+            if (uri == null || isLockedOnPickerReturn()) {
                 dispatchEvent(
                     "onCardImagePicked",
                     JSONObject().put("target", target).put("cancelled", true).toString()
@@ -173,7 +197,7 @@ class MainActivity : AppCompatActivity() {
     private val qrPickerLauncher =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             isPickingExternal = false
-            if (uri == null) {
+            if (uri == null || isLockedOnPickerReturn()) {
                 dispatchEvent("onQrImage", "{}")
                 return@registerForActivityResult
             }
@@ -190,6 +214,7 @@ class MainActivity : AppCompatActivity() {
     private val qrScanLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             isPickingExternal = false
+            if (isLockedOnPickerReturn()) return@registerForActivityResult
             when (result.resultCode) {
                 RESULT_OK -> {
                     val code = result.data?.getStringExtra(QrScanActivity.EXTRA_QR_CODE).orEmpty()
@@ -205,6 +230,10 @@ class MainActivity : AppCompatActivity() {
 
     private val cameraPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (isLockedOnPickerReturn()) {
+                isPickingExternal = false
+                return@registerForActivityResult
+            }
             if (granted) {
                 startQrScanActivityInternal()
             } else {
@@ -219,12 +248,20 @@ class MainActivity : AppCompatActivity() {
     private val archiveExportLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
             isPickingExternal = false
+            if (isLockedOnPickerReturn()) {
+                dispatchEvent("onArchive", JSONObject().put("cancel", true).toString())
+                return@registerForActivityResult
+            }
             handleArchiveUri(exporting = true, uri = uri)
         }
 
     private val archiveImportLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             isPickingExternal = false
+            if (isLockedOnPickerReturn()) {
+                dispatchEvent("onArchive", JSONObject().put("cancel", true).toString())
+                return@registerForActivityResult
+            }
             handleArchiveUri(exporting = false, uri = uri)
         }
 
@@ -233,7 +270,7 @@ class MainActivity : AppCompatActivity() {
             isPickingExternal = false
             val bytes = pendingMfdExportBytes
             pendingMfdExportBytes = null
-            if (uri == null || bytes == null) {
+            if (uri == null || bytes == null || isLockedOnPickerReturn()) {
                 dispatchEvent("onMfdFile", JSONObject().put("cancel", true).toString())
                 return@registerForActivityResult
             }
@@ -246,7 +283,7 @@ class MainActivity : AppCompatActivity() {
     private val mfdImportLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             isPickingExternal = false
-            if (uri == null) {
+            if (uri == null || isLockedOnPickerReturn()) {
                 dispatchEvent("onMfdFile", JSONObject().put("cancel", true).toString())
                 return@registerForActivityResult
             }
@@ -261,7 +298,7 @@ class MainActivity : AppCompatActivity() {
             isPickingExternal = false
             val bytes = pendingNtagBinExportBytes
             pendingNtagBinExportBytes = null
-            if (uri == null || bytes == null) {
+            if (uri == null || bytes == null || isLockedOnPickerReturn()) {
                 dispatchEvent("onNtagBinFile", JSONObject().put("cancel", true).toString())
                 return@registerForActivityResult
             }
@@ -274,7 +311,7 @@ class MainActivity : AppCompatActivity() {
     private val ntagBinImportLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             isPickingExternal = false
-            if (uri == null) {
+            if (uri == null || isLockedOnPickerReturn()) {
                 dispatchEvent("onNtagBinFile", JSONObject().put("cancel", true).toString())
                 return@registerForActivityResult
             }
@@ -289,7 +326,7 @@ class MainActivity : AppCompatActivity() {
             isPickingExternal = false
             val text = pendingCsvExportText
             pendingCsvExportText = null
-            if (uri == null || text == null) {
+            if (uri == null || text == null || isLockedOnPickerReturn()) {
                 dispatchEvent("onSerialCsvFile", JSONObject().put("cancel", true).toString())
                 return@registerForActivityResult
             }
@@ -302,7 +339,7 @@ class MainActivity : AppCompatActivity() {
     private val serialCsvImportLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             isPickingExternal = false
-            if (uri == null) {
+            if (uri == null || isLockedOnPickerReturn()) {
                 dispatchEvent("onSerialCsvFile", JSONObject().put("cancel", true).toString())
                 return@registerForActivityResult
             }
@@ -330,7 +367,7 @@ class MainActivity : AppCompatActivity() {
         webDavManager = WebDavSyncManager(applicationContext)
         hapticEnabled = store.isHapticEnabled()
         if (!store.isBackgroundEmulationEnabled()) {
-            if (store.getActiveHceCardId().isNotEmpty()) {
+            if (!store.isTileKeepAliveActive() && store.getActiveHceCardId().isNotEmpty()) {
                 store.clearActiveHce()
                 HceKeepAliveService.stop(applicationContext)
             }
@@ -359,6 +396,8 @@ class MainActivity : AppCompatActivity() {
             store = store,
             bgExecutor = bgExecutor,
             nfcExecutor = nfcExecutor,
+            autoExecutor = autoExecutor,
+            netExecutor = netExecutor,
             dispatchEvent = ::dispatchEvent,
             hapticTick = ::hapticTick
         )
@@ -588,7 +627,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun scheduleLaunchVeilFallback(delayMs: Long) {
-        mainHandler.removeCallbacksAndMessages(null)
+        mainHandler.removeCallbacks(launchVeilFallbackRunnable)
         mainHandler.postDelayed(launchVeilFallbackRunnable, delayMs)
     }
 
@@ -634,7 +673,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (uiFirstFrameReady || pageFinished) {
             commitWebViewVisible()
-        } else {
+        } else if (webViewEntryLoaded) {
             scheduleLaunchVeilFallback(240L)
         }
         enforceAppLock()
@@ -646,7 +685,7 @@ class MainActivity : AppCompatActivity() {
         if (hasFocus) {
             if (uiFirstFrameReady || pageFinished) {
                 commitWebViewVisible()
-            } else {
+            } else if (webViewEntryLoaded) {
                 scheduleLaunchVeilFallback(240L)
             }
             if (::nfcController.isInitialized) {
@@ -722,11 +761,24 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* dialog cleanup on destroy */ }
         pendingAutoConfirmDialog = null
+        clearPendingExternalBuffers()
+        appLockManager.onHostDestroyed(this)
         mainHandler.removeCallbacks(launchVeilFallbackRunnable)
         mainHandler.removeCallbacks(lockTimeoutSurfaceRefreshRunnable)
+        mainHandler.removeCallbacksAndMessages(null)
         nfcController.onDestroy(isChangingConfigurations)
-        nfcExecutor.shutdownNow()
+        nfcExecutor.shutdown()
+        try {
+            if (!nfcExecutor.awaitTermination(300L, TimeUnit.MILLISECONDS)) {
+                nfcExecutor.shutdownNow()
+            }
+        } catch (_: InterruptedException) {
+            nfcExecutor.shutdownNow()
+            Thread.currentThread().interrupt()
+        }
         bgExecutor.shutdownNow()
+        autoExecutor.shutdownNow()
+        netExecutor.shutdownNow()
         webView.removeJavascriptInterface("NFCVault")
         webView.destroy()
         super.onDestroy()
@@ -840,9 +892,11 @@ class MainActivity : AppCompatActivity() {
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
                 runOnUiThread {
+                    isPickingExternal = true
                     try {
                         notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } catch (e: Exception) {
+                        isPickingExternal = false
                         Log.w(TAG, "POST_NOTIFICATIONS launch failed", e)
                     }
                 }
@@ -939,7 +993,10 @@ class MainActivity : AppCompatActivity() {
 
     internal fun launchArchivePicker(export: Boolean, password: String) {
         runOnUiThread {
-            if (archivePass != null) return@runOnUiThread
+            if (archivePass != null) {
+                dispatchEvent("onArchive", JSONObject().put("cancel", true).toString())
+                return@runOnUiThread
+            }
             archivePass = password.toCharArray()
             isPickingExternal = true
             try {
@@ -1040,7 +1097,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         return@setPositiveButton
                     }
-                    val (triggered, verifyErr) = AutomationEngine.executeVerifiedPreview(this, store, preview, bgExecutor) { res ->
+                    val (triggered, verifyErr) = AutomationEngine.executeVerifiedPreview(this, store, preview, autoExecutor) { res ->
                         val ok = res.optBoolean("ok")
                         if (ok) hapticTickAsync(false)
                         dispatchEvent("onAutomationResult", res.toString())
@@ -1198,7 +1255,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun deliverPendingShortcut() {
         val payload = pendingShortcutPayload ?: return
-        if (!::webView.isInitialized) return
+        if (!::webView.isInitialized || !pageFinished) return
         pendingShortcutPayload = null
         dispatchEvent("onShortcutAction", payload)
     }
@@ -1304,7 +1361,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleArchiveUri(exporting: Boolean, uri: Uri?) {
-        val password = archivePass ?: return
+        val password = archivePass ?: run {
+            dispatchEvent("onArchive", JSONObject().put("cancel", true).toString())
+            return
+        }
         archivePass = null
         if (uri == null || uri.scheme != "content") {
             password.fill(' ')

@@ -31,7 +31,7 @@ export function createProHardwareController(ctx) {
     const currentPassword = (el("ntag-pwd-cur")?.value || "").trim();
     const protectRead = Boolean(el("ntag-pwd-protect-read")?.checked);
     if (!/^[0-9a-fA-F]{8}$/.test(newPassword.replace(/[^0-9a-fA-F]/g, ""))) {
-      return showToast("请输入 8 位十六进制密码（如 1234ABCD）", true);
+      { setStatus("ntag-pwd-status", "请输入 8 位十六进制密码（如 1234ABCD）", "error"); return; }
     }
     armProTool("ntag_set_pwd", { newPassword, currentPassword, protectRead }, "ntag-pwd-status", "已就绪：请将 NTAG213/215/216 贴纸贴近手机背面写入密码保护…");
   });
@@ -39,7 +39,7 @@ export function createProHardwareController(ctx) {
   el("ntag-pwd-verify-btn")?.addEventListener("click", () => {
     const password = (el("ntag-pwd-cur")?.value || el("ntag-pwd-new")?.value || "").trim();
     if (!/^[0-9a-fA-F]{8}$/.test(password.replace(/[^0-9a-fA-F]/g, ""))) {
-      return showToast("请输入要校验的 8 位十六进制密码", true);
+      { setStatus("ntag-pwd-status", "请输入要校验的 8 位十六进制密码", "error"); return; }
     }
     armProTool("ntag_verify_pwd", { password }, "ntag-pwd-status", "已就绪：请贴近贴纸验证硬件密码…");
   });
@@ -47,7 +47,7 @@ export function createProHardwareController(ctx) {
   el("ntag-pwd-clear-btn")?.addEventListener("click", () => {
     const currentPassword = (el("ntag-pwd-cur")?.value || el("ntag-pwd-new")?.value || "").trim();
     if (!/^[0-9a-fA-F]{8}$/.test(currentPassword.replace(/[^0-9a-fA-F]/g, ""))) {
-      return showToast("请先输入当前 8 位十六进制密码以解除保护", true);
+      { setStatus("ntag-pwd-status", "请先输入当前 8 位十六进制密码以解除保护", "error"); return; }
     }
     armProTool("ntag_clear_pwd", { currentPassword }, "ntag-pwd-status", "已就绪：请贴近贴纸解除硬件密码保护…");
   });
@@ -62,10 +62,10 @@ export function createProHardwareController(ctx) {
     const hex = (el("ntag-write-page-hex")?.value || "").trim();
     const password = (el("ntag-page-pwd")?.value || "").trim();
     if (!Number.isInteger(page) || page < 4) {
-      return showToast("安全保护：页号必须 >= 4（禁止改写 UID/静态锁定位）", true);
+      { setStatus("ntag-page-status", "安全保护：页号必须 >= 4（禁止改写 UID/静态锁定位）", "error"); return; }
     }
     if (!/^[0-9a-fA-F]{8}$/.test(hex.replace(/[^0-9a-fA-F]/g, ""))) {
-      return showToast("页数据必须为 4 字节（8 位十六进制，如 00 00 00 00）", true);
+      { setStatus("ntag-page-status", "页数据必须为 4 字节（8 位十六进制，如 00 00 00 00）", "error"); return; }
     }
     armProTool("ntag_write_page", { page, hex, password }, "ntag-page-status", `已就绪：请贴近贴纸写入第 ${page} 页…`);
   });
@@ -146,13 +146,13 @@ export function createProHardwareController(ctx) {
   el("m1-cuid-btn")?.addEventListener("click", () => {
     const uid = (el("m1-cuid-input")?.value || "").trim();
     const clean = uid.replace(/[^0-9a-fA-F]/g, "");
-    if (clean.length !== 8) return showToast("CUID 0 块需要 4 字节（8 位十六进制）UID", true);
+    if (clean.length !== 8) { setStatus("m1-status", "CUID 0 块需要 4 字节（8 位十六进制）UID", "error"); return; }
     const keys = el("m1-extra-keys")?.value || "";
     armProTool("m1_write_cuid", { uid, keys }, "m1-status", `已就绪：请将 CUID/FUID 空白卡贴近背面写入 UID ${uid}…`);
   });
 
   el("m1-export-mfd")?.addEventListener("click", () => {
-    if (!lastM1DumpB64) return showToast("请先读取 M1 卡片或导入 .mfd 文件", true);
+    if (!lastM1DumpB64) { setStatus("m1-status", "请先读取 M1 卡片或导入 .mfd 文件", "error"); return; }
     const name = `M1-${(lastM1Uid || "dump").replace(/:/g, "")}.mfd`;
     bridge?.exportMfdDump?.(lastM1DumpB64, name);
   });
@@ -161,7 +161,11 @@ export function createProHardwareController(ctx) {
 
   el("m1-save-card")?.addEventListener("click", () => {
     const uid = lastM1Uid || (el("m1-cuid-input")?.value || "").trim();
-    if (!uid) return showToast("暂无可保存的 M1 卡号", true);
+    const uidHexLen = uid.replace(/[^0-9a-fA-F]/g, "").length;
+    if (uidHexLen !== 8 && uidHexLen !== 14) {
+      setStatus("m1-status", "请输入或读取有效的 4 字节（8 位）或 7 字节（14 位）M1 卡号", "error");
+      return;
+    }
     const card = makeCardShell({
       name: `M1 门禁卡 · ${uid.slice(-5)}`,
       kind: "uid",
@@ -169,7 +173,7 @@ export function createProHardwareController(ctx) {
       payloadText: uid,
       uid,
       sak: lastM1Meta?.sak || "08",
-      atqa: lastM1Meta?.atqa || "0004",
+      atqa: lastM1Meta?.atqa || "0400",
       ats: "",
       theme: "copper",
     });
@@ -177,7 +181,7 @@ export function createProHardwareController(ctx) {
   });
 
   el("m1-write-dump-btn")?.addEventListener("click", () => {
-    if (!lastM1DumpB64) return showToast("请先读取源 M1 卡或导入 .mfd 文件", true);
+    if (!lastM1DumpB64) { setStatus("m1-status", "请先读取源 M1 卡或导入 .mfd 文件", "error"); return; }
     const writeBlock0 = Boolean(el("m1-write-b0")?.checked);
     const keys = el("m1-extra-keys")?.value || "";
     confirmTask(
@@ -232,7 +236,11 @@ export function createProHardwareController(ctx) {
     if (!btn) return;
     const p = APDU_PRESETS[btn.dataset.apduPreset];
     if (!p) return;
-    if (el("apdu-proto")) el("apdu-proto").value = p.protocol;
+    const protoEl = el("apdu-proto");
+    if (protoEl) {
+      protoEl.value = p.protocol;
+      protoEl.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     if (el("apdu-script")) el("apdu-script").value = p.commands;
     emitHaptic?.(false);
   });
@@ -240,7 +248,7 @@ export function createProHardwareController(ctx) {
   el("apdu-run-btn")?.addEventListener("click", () => {
     const protocol = el("apdu-proto")?.value || "isodep";
     const commands = (el("apdu-script")?.value || "").trim();
-    if (!commands) return showToast("请先输入十六进制指令或选择一个预设", true);
+    if (!commands) { setStatus("apdu-status", "请先输入十六进制指令或选择一个预设", "error"); return; }
     armProTool("raw_apdu", { protocol, commands }, "apdu-status", `已就绪 (${protocol.toUpperCase()})：请贴近卡片执行指令脚本…`);
   });
 
@@ -257,12 +265,13 @@ export function createProHardwareController(ctx) {
     out.textContent = lines.join("\n");
   }
 
+  // Little-endian ATQA matching Android NfcA.atqa & NXP LA_BIT_FRAME_SDD (0x30) / LA_PLATFORM_CONFIG (0x31)
   const RF_PRESETS = {
-    m1_1k:   { label: "MIFARE Classic 1K", atqa: "0004", sak: "08", ats: "" },
-    m1_4k:   { label: "MIFARE Classic 4K", atqa: "0002", sak: "18", ats: "" },
-    ntag215: { label: "NTAG215", atqa: "0044", sak: "00", ats: "" },
-    desfire: { label: "MIFARE DESFire", atqa: "0344", sak: "20", ats: "7577810280" },
-    cpu:     { label: "CPU 门禁卡", atqa: "0004", sak: "20", ats: "78807002" },
+    m1_1k:   { label: "MIFARE Classic 1K", atqa: "0400", sak: "08", ats: "" },
+    m1_4k:   { label: "MIFARE Classic 4K", atqa: "0200", sak: "18", ats: "" },
+    ntag215: { label: "NTAG215", atqa: "4400", sak: "00", ats: "" },
+    desfire: { label: "MIFARE DESFire", atqa: "4403", sak: "20", ats: "7577810280" },
+    cpu:     { label: "CPU 门禁卡", atqa: "0400", sak: "20", ats: "78807002" },
   };
 
   el("sync-full-rf")?.addEventListener("change", (e) => {
@@ -288,12 +297,25 @@ export function createProHardwareController(ctx) {
 
   el("root-rf-apply-btn")?.addEventListener("click", () => {
     const uid = (el("root-rf-uid")?.value || "").trim();
-    const atqa = (el("root-rf-atqa")?.value || "").trim();
-    const sak = (el("root-rf-sak")?.value || "").trim();
-    const ats = (el("root-rf-ats")?.value || "").trim();
+    const atqa = (el("root-rf-atqa")?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+    const sak = (el("root-rf-sak")?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+    const ats = (el("root-rf-ats")?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
     const hexLen = uid.replace(/[^0-9a-fA-F]/g, "").length;
     if (hexLen !== 8 && hexLen !== 14) {
-      return showToast("请输入 4 字节（8位）或 7 字节（14位）十六进制 UID", true);
+      setStatus("root-status", "请输入 4 字节（8位）或 7 字节（14位）十六进制 UID", "error");
+      return;
+    }
+    if (atqa && atqa.length !== 4) {
+      setStatus("root-status", "ATQA 须为 2 字节（4 位十六进制，如 0400）", "error");
+      return;
+    }
+    if (sak && sak.length !== 2) {
+      setStatus("root-status", "SAK 须为 1 字节（2 位十六进制，如 08）", "error");
+      return;
+    }
+    if (ats && (ats.length % 2 !== 0 || ats.length > 64)) {
+      setStatus("root-status", "ATS 须为偶数位十六进制（最多 32 字节）", "error");
+      return;
     }
     confirmTask(
       "应用全量射频参数？",
@@ -304,7 +326,9 @@ export function createProHardwareController(ctx) {
           el("sync-full-rf").checked = true;
           bridge?.setSyncFullRf?.(true);
         }
+        bridge?.stopHceEmulation?.();
         bridge?.applyRootUidFullAsync?.("__custom_rf__", uid, sak, atqa, ats);
+        setStatus("root-status", "正在挂载全量射频参数…", "");
         showToast("正在挂载全量射频参数…", false);
       }
     );
@@ -466,7 +490,7 @@ export function createProHardwareController(ctx) {
   el("m1-dict-add-btn")?.addEventListener("click", () => {
     const inp = el("m1-dict-add-input");
     const clean = (inp?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
-    if (clean.length !== 12) return showToast("请输入 12 位十六进制 M1 密钥（6 字节）", true);
+    if (clean.length !== 12) { setStatus("m1-status", "请输入 12 位十六进制 M1 密钥（6 字节）", "error"); return; }
     if (!m1DictKeys.includes(clean)) {
       m1DictKeys = [clean, ...m1DictKeys];
       persistM1Dict();
@@ -479,7 +503,7 @@ export function createProHardwareController(ctx) {
 
   el("m1-dict-import")?.addEventListener("click", () => bridge?.importM1KeyDictFile?.());
   el("m1-dict-export")?.addEventListener("click", () => {
-    if (!m1DictKeys.length) return showToast("当前没有可导出的自定义密钥", true);
+    if (!m1DictKeys.length) { setStatus("m1-status", "当前没有可导出的自定义密钥", "error"); return; }
     bridge?.exportM1KeyDictFile?.();
   });
   el("m1-dict-clear")?.addEventListener("click", () => {
@@ -516,8 +540,9 @@ export function createProHardwareController(ctx) {
   }
 
   function handleM1KeyDictFile(res) {
-    if (!res) return;
+    if (!res || res.cancel) return;
     if (!res.ok) {
+      setStatus("m1-status", res.message || "密钥字典操作失败", "error");
       showToast(res.message || "密钥字典操作失败", true);
       return;
     }
@@ -531,12 +556,16 @@ export function createProHardwareController(ctx) {
   function handleMfdFile(res) {
     if (!res || res.cancel) return;
     if (!res.ok) {
+      setStatus("m1-status", res.message || "文件操作失败", "error");
       showToast(res.message || "文件操作失败", true);
       return;
     }
     if (res.action === "import" && res.dumpBase64) {
       lastM1DumpB64 = res.dumpBase64;
       lastM1Uid = res.uid || "";
+      lastM1Meta = null;
+      if (el("m1-dump-wrap")) el("m1-dump-wrap").hidden = true;
+      if (el("m1-dump-view")) el("m1-dump-view").textContent = "";
       if (el("m1-cuid-input") && lastM1Uid) el("m1-cuid-input").value = lastM1Uid;
       if (el("m1-export-mfd")) el("m1-export-mfd").disabled = false;
       if (el("m1-write-dump-btn")) el("m1-write-dump-btn").disabled = false;
@@ -553,6 +582,11 @@ export function createProHardwareController(ctx) {
     }
     if (res.action === "import" && res.dumpBase64) {
       lastNtagDumpB64 = res.dumpBase64;
+      lastNtagPages = [];
+      lastNtagUid = "";
+      if (el("ntag-pages-wrap")) el("ntag-pages-wrap").hidden = true;
+      if (el("ntag-pages-list")) el("ntag-pages-list").replaceChildren();
+      if (el("ntag-pages-meta")) el("ntag-pages-meta").textContent = "";
       if (el("ntag-export-bin")) el("ntag-export-bin").disabled = false;
       if (el("ntag-write-bin-btn")) el("ntag-write-bin-btn").disabled = false;
     }

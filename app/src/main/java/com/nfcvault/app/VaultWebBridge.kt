@@ -40,9 +40,12 @@ internal class VaultWebBridge(
     private val archive: VaultArchive,
     private val bgExecutor: ExecutorService,
     private val nfcExecutor: ExecutorService,
+    private val autoExecutor: ExecutorService = bgExecutor,
+    private val netExecutor: ExecutorService = bgExecutor,
 ) {
-    private val webDavOpSeq = AtomicLong(0L)
-    @Volatile private var activeWebDavOpId: Long = 0L
+    private val webDavUploadOpSeq = AtomicLong(0L)
+    private val webDavDownloadOpSeq = AtomicLong(0L)
+    @Volatile private var pendingWebDavDownloadOpId: Long = 0L
 
     private fun isAppLocked(): Boolean = appLockManager.needsUnlockOnResume()
 
@@ -129,12 +132,23 @@ internal class VaultWebBridge(
 
     // --- Whitelist: pure stateless NDEF codecs (no storage / hardware side effects) ---
 
+    private fun findWscWifiPassword(message: android.nfc.NdefMessage): String {
+        val wscRec = message.records.firstOrNull { rec ->
+            rec.tnf == android.nfc.NdefRecord.TNF_MIME_MEDIA &&
+                String(rec.type, Charsets.UTF_8).equals("application/vnd.wfa.wsc", ignoreCase = true)
+        } ?: return ""
+        return NdefCodec.extractWifiCredentials(wscRec.payload).second
+    }
+
     @JavascriptInterface
     fun describeNdef(base64: String): String = try {
         val decoded = Base64.decode(base64, Base64.DEFAULT)
         val message = android.nfc.NdefMessage(decoded)
         val (kind, summary, value) = NdefCodec.summarizeNdef(message)
-        JSONObject().put("kind", kind).put("summary", summary).put("payloadText", value).toString()
+        val out = JSONObject().put("kind", kind).put("summary", summary).put("payloadText", value)
+        val wifiPass = findWscWifiPassword(message)
+        if (wifiPass.isNotEmpty()) out.put("wifiPass", wifiPass)
+        out.toString()
     } catch (e: Exception) {
         Log.w(TAG, "describeNdef failed", e)
         ""
@@ -184,8 +198,7 @@ internal class VaultWebBridge(
         return try {
             val decoded = Base64.decode(base64, Base64.DEFAULT)
             val message = android.nfc.NdefMessage(decoded)
-            val rec = message.records.firstOrNull() ?: return ""
-            NdefCodec.extractWifiCredentials(rec.payload).second
+            findWscWifiPassword(message)
         } catch (e: Exception) {
             Log.w(TAG, "extractWifiPass failed", e)
             ""
@@ -468,16 +481,16 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun syncWebDavUploadAsync() = requireUnlocked("syncWebDavUploadAsync") {
-        val opId = webDavOpSeq.incrementAndGet()
-        activeWebDavOpId = opId
-        activity.executeSafe(bgExecutor, "bridge.bg") {
+        val opId = webDavUploadOpSeq.incrementAndGet()
+        activity.executeSafe(netExecutor, "bridge.net.upload") {
             val snapshotJson = try {
                 archive.buildSnapshotWithImagesJson()
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 activity.dispatchEvent(
                     "onWebDavResult",
                     JSONObject()
                         .put("ok", false)
+                        .put("opType", "upload")
                         .put("opId", opId)
                         .put("message", e.message ?: "本地卡库读取异常，已阻止上传以防覆盖云端备份")
                         .toString()
@@ -485,6 +498,7 @@ internal class VaultWebBridge(
                 return@executeSafe
             }
             val res = webDavManager.uploadEncrypted(snapshotJson)
+            res.put("opType", "upload")
             res.put("opId", opId)
             activity.dispatchEvent("onWebDavResult", res.toString())
         }
@@ -495,32 +509,34 @@ internal class VaultWebBridge(
      */
     @JavascriptInterface
     fun syncWebDavDownloadAsync() = requireUnlocked("syncWebDavDownloadAsync") {
-        val opId = webDavOpSeq.incrementAndGet()
-        activeWebDavOpId = opId
-        activity.executeSafe(bgExecutor, "bridge.bg") {
+        val opId = webDavDownloadOpSeq.incrementAndGet()
+        pendingWebDavDownloadOpId = opId
+        activity.executeSafe(netExecutor, "bridge.net.download") {
             val (plainJson, err) = webDavManager.downloadDecryptedJson()
             if (plainJson == null) {
                 activity.dispatchEvent(
                     "onWebDavResult",
-                    JSONObject().put("ok", false).put("opId", opId).put("message", err).toString()
+                    JSONObject().put("ok", false).put("opType", "download").put("opId", opId).put("message", err).toString()
                 )
                 return@executeSafe
             }
             try {
                 val preview = archive.previewFromJson(plainJson)
                 preview.put("ok", true)
+                preview.put("opType", "download")
                 preview.put("opId", opId)
                 preview.put("preview", true)
                 preview.put("source", "webdav")
                 activity.dispatchEvent("onWebDavResult", preview.toString())
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 archive.discard(VaultArchive.SOURCE_WEBDAV)
                 activity.dispatchEvent(
                     "onWebDavResult",
                     JSONObject()
                         .put("ok", false)
+                        .put("opType", "download")
                         .put("opId", opId)
-                        .put("message", e.message ?: "云端备份格式无效，无法预览")
+                        .put("message", if (e is StackOverflowError) "云端备份 JSON 嵌套过深，已拦截" else (e.message ?: "云端备份格式无效，无法预览"))
                         .toString()
                 )
             }
@@ -529,14 +545,21 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun finishWebDavRestore(commit: Boolean) {
-        if (isAppLocked()) return
-        val opId = activeWebDavOpId
+        val opId = pendingWebDavDownloadOpId
+        if (isAppLocked()) {
+            activity.dispatchEvent(
+                "onWebDavResult",
+                JSONObject().put("ok", false).put("opType", "download").put("opId", opId).put("cancelled", true).put("message", "应用已锁定，已取消云端恢复").toString()
+            )
+            return
+        }
+        pendingWebDavDownloadOpId = 0L
         if (!commit) {
             activity.executeSafe(bgExecutor, "webdav.discard") {
                 archive.discard(VaultArchive.SOURCE_WEBDAV)
                 activity.dispatchEvent(
                     "onWebDavResult",
-                    JSONObject().put("ok", true).put("opId", opId).put("cancelled", true).put("message", "已取消云端恢复").toString()
+                    JSONObject().put("ok", true).put("opType", "download").put("opId", opId).put("cancelled", true).put("message", "已取消云端恢复").toString()
                 )
             }
             return
@@ -548,16 +571,18 @@ internal class VaultWebBridge(
                     "onWebDavResult",
                     JSONObject()
                         .put("ok", true)
+                        .put("opType", "download")
                         .put("opId", opId)
                         .put("merged", merged)
                         .put("message", "已安全合并 $merged 张云端卡片")
                         .toString()
                 )
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 activity.dispatchEvent(
                     "onWebDavResult",
                     JSONObject()
                         .put("ok", false)
+                        .put("opType", "download")
                         .put("opId", opId)
                         .put("message", e.message ?: "云端合并失败，本地数据未改动")
                         .toString()
@@ -649,7 +674,11 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun saveCustomApduRules(rulesJson: String) = requireUnlocked("saveCustomApduRules") {
-        store.setCustomApduRulesJson(rulesJson)
+        val sanitized = sanitizeCustomApduRulesJson(rulesJson) ?: run {
+            Log.w(TAG, "saveCustomApduRules rejected invalid JSON")
+            return@requireUnlocked
+        }
+        store.setCustomApduRulesJson(sanitized)
     }
 
     @JavascriptInterface
@@ -667,10 +696,11 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun fetchCoverImageAsync(url: String) = requireUnlocked("fetchCoverImageAsync") {
-        activity.executeSafe(bgExecutor, "bridge.bg") {
+        activity.executeSafe(netExecutor, "bridge.net.cover") {
             val (fileName, err) = imageStore.fetchCoverFromUrl(url)
             val payload = JSONObject().apply {
                 put("ok", fileName != null)
+                put("sourceUrl", url)
                 put("fileName", fileName ?: "")
                 put("error", err)
             }
@@ -715,13 +745,46 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun runAutomationStepsAsync(stepsJson: String, title: String) = requireUnlocked("runAutomationStepsAsync") {
-        AutomationEngine.executeStepsAsync(activity, stepsJson, title.ifBlank { "组合任务" }, bgExecutor) { res ->
+        AutomationEngine.executeStepsAsync(activity, stepsJson, title.ifBlank { "组合任务" }, autoExecutor) { res ->
             if (res.optBoolean("ok")) activity.hapticTickAsync(false)
             activity.dispatchEvent("onAutomationResult", res.toString())
         }
     }
 
     companion object {
+        private val APDU_HEX_REGEX = Regex("^[0-9A-Fa-f]{4,512}$")
+        private const val MAX_CUSTOM_APDU_RULES = 64
+
+        /**
+         * Validates and normalizes custom HCE APDU response rules matching the frontend & NdefHceService schema:
+         * { label, matchPrefix, responseHex, enabled } (also accepts legacy name/matchHex keys).
+         */
+        internal fun sanitizeCustomApduRulesJson(rulesJson: String): String? = try {
+            val arr = org.json.JSONArray(rulesJson)
+            val out = org.json.JSONArray()
+            val limit = minOf(arr.length(), MAX_CUSTOM_APDU_RULES)
+            for (i in 0 until limit) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val rawPrefix = obj.optString("matchPrefix", "").ifBlank { obj.optString("matchHex", "") }
+                val matchPrefix = rawPrefix.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
+                val responseHex = obj.optString("responseHex", "").replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
+                if (!APDU_HEX_REGEX.matches(matchPrefix) || matchPrefix.length % 2 != 0) continue
+                if (!APDU_HEX_REGEX.matches(responseHex) || responseHex.length % 2 != 0) continue
+                val label = obj.optString("label", "").ifBlank { obj.optString("name", "") }.trim().take(40)
+                val enabled = obj.optBoolean("enabled", true)
+                out.put(
+                    JSONObject()
+                        .put("label", label)
+                        .put("matchPrefix", matchPrefix)
+                        .put("responseHex", responseHex)
+                        .put("enabled", enabled)
+                )
+            }
+            out.toString()
+        } catch (_: Exception) {
+            null
+        }
+
         private const val TAG = "VaultWebBridge"
     }
 }

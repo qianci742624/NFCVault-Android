@@ -77,21 +77,33 @@ class WidgetTriggerActivity : AppCompatActivity() {
 
         if (target == null) {
             Toast.makeText(applicationContext, "卡片已不存在", Toast.LENGTH_SHORT).show()
+            if (unlockedByTrampoline) appLock.relockNow()
             WalletWidgetProvider.requestUpdate(applicationContext)
-            if (unlockedByTrampoline) appLock.onAppBackgrounded()
+            NfcQuickTileService.requestTileRefresh(applicationContext)
+            HceKeepAliveService.refreshIfRunning(applicationContext)
             finishCleanly()
             return
         }
 
+        // Re-lock BEFORE emitting HCE notification / widget / tile updates so locked surfaces never flash plaintext.
+        if (unlockedByTrampoline) appLock.relockNow()
+
         val kind = target.optString("kind", "")
         val name = target.optString("name", "NFC 卡片").ifBlank { "NFC 卡片" }
+        val maskToast = unlockedByTrampoline
         if (kind == "auto") {
             val launched = AutomationEngine.executeByCardId(applicationContext, store, cardId, widgetExecutor) { res ->
-                Toast.makeText(applicationContext, res.optString("message", "已触发「$name」"), Toast.LENGTH_SHORT).show()
+                val msg = if (maskToast) {
+                    if (res.optBoolean("ok")) "已触发组合自动化任务" else "组合自动化任务执行受限"
+                } else {
+                    res.optString("message", "已触发「$name」")
+                }
+                Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
             }
             if (!launched) {
                 Toast.makeText(applicationContext, "未找到有效的自动化步骤", Toast.LENGTH_SHORT).show()
             }
+            WalletWidgetProvider.requestUpdate(applicationContext)
         } else {
             val currentActive = store.getActiveHceCardId()
             val ndef = target.optString("ndefBase64", "")
@@ -99,19 +111,24 @@ class WidgetTriggerActivity : AppCompatActivity() {
                 store.clearActiveHce()
                 HceKeepAliveService.stop(applicationContext)
                 HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
-                Toast.makeText(applicationContext, "已停止模拟「$name」", Toast.LENGTH_SHORT).show()
+                Toast.makeText(applicationContext, if (maskToast) "已停止 HCE 模拟" else "已停止模拟「$name」", Toast.LENGTH_SHORT).show()
             } else if (ndef.isNotEmpty()) {
                 store.setActiveHceCard(cardId, ndef, name)
+                store.setTileKeepAliveActive(true)
                 HceKeepAliveService.sync(applicationContext, store)
                 HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
-                Toast.makeText(applicationContext, "已开启模拟「$name」", Toast.LENGTH_SHORT).show()
+                Toast.makeText(applicationContext, if (maskToast) "已开启 HCE 模拟" else "已开启模拟「$name」", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(applicationContext, "该卡片无 HCE 数据", Toast.LENGTH_SHORT).show()
+                WalletWidgetProvider.requestUpdate(applicationContext)
             }
         }
-        WalletWidgetProvider.requestUpdate(applicationContext)
-        if (unlockedByTrampoline) appLock.onAppBackgrounded()
         finishCleanly()
+    }
+
+    override fun onDestroy() {
+        AppLockManager(applicationContext).onHostDestroyed(this)
+        super.onDestroy()
     }
 
     private fun finishCleanly() {
@@ -122,6 +139,6 @@ class WidgetTriggerActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_CARD_ID = "widget_card_id"
-        private val widgetExecutor = Executors.newSingleThreadExecutor()
+        private val widgetExecutor get() = TrampolineExecutors.shared
     }
 }

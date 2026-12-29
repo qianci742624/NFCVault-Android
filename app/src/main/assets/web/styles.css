@@ -2024,7 +2024,7 @@ button.menu-row:active:not(:disabled), button.tool:active:not(:disabled) { backg
 .tool { display:grid; gap:5px; padding:16px; font-size: 0.9375rem; }
 .tool small { color:var(--muted); font-size: 0.75rem; }
 .tool:disabled { opacity:.55; }
-#write-wipe-btn strong,#task-ok { color:var(--danger); }
+#write-wipe-btn strong,#task-ok.btn-danger { color:var(--danger); }
 #confirm-task { color:var(--text); background:var(--surface); }
 #task-copy { line-height:1.7; margin:12px 0 22px; color:var(--text-secondary); }
 #confirm-task>div { display:flex; gap:12px; }
@@ -2618,7 +2618,7 @@ html, body { overscroll-behavior: none; }
   display: block;
   font-size: 15px;
   font-weight: 600;
-  color: var(--ink);
+  color: var(--text);
 }
 .lab-head .micro-note {
   margin: 3px 0 0;
@@ -2673,7 +2673,7 @@ html, body { overscroll-behavior: none; }
 }
 .inspect-top strong {
   font-size: 15px;
-  color: var(--ink);
+  color: var(--text);
 }
 .lab-badges {
   display: flex;
@@ -2706,7 +2706,7 @@ html, body { overscroll-behavior: none; }
 .cap-bar {
   height: 7px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
   overflow: hidden;
 }
 .cap-fill {
@@ -2736,7 +2736,7 @@ html, body { overscroll-behavior: none; }
   color: var(--muted);
 }
 .inspect-grid code, .inspect-grid span:last-child {
-  color: var(--ink);
+  color: var(--text);
   word-break: break-all;
 }
 

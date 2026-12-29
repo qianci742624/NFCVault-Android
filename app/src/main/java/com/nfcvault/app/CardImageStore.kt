@@ -1,5 +1,7 @@
 package com.nfcvault.app
 
+import java.io.ByteArrayInputStream
+import java.net.IDN
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -107,7 +109,10 @@ class CardImageStore(private val context: Context) {
             }
         }
 
-        // 4. Center-crop to standard card aspect ratio (1.586:1)
+        return cropScaleAndSaveBitmap(decoded)
+    }
+
+    private fun cropScaleAndSaveBitmap(decoded: Bitmap): String? {
         val targetRatio = TARGET_WIDTH.toFloat() / TARGET_HEIGHT.toFloat()
         val srcW = decoded.width
         val srcH = decoded.height
@@ -130,11 +135,8 @@ class CardImageStore(private val context: Context) {
         }
 
         val cropped = Bitmap.createBitmap(decoded, cropX, cropY, max(1, cropW), max(1, cropH))
-        if (cropped !== decoded) {
-            decoded.recycle()
-        }
+        if (cropped !== decoded) decoded.recycle()
 
-        // 5. Scale down cleanly to 960x605 if larger
         val finalBmp = if (cropped.width > TARGET_WIDTH || cropped.height > TARGET_HEIGHT) {
             val scaled = Bitmap.createScaledBitmap(cropped, TARGET_WIDTH, TARGET_HEIGHT, true)
             if (scaled !== cropped) cropped.recycle()
@@ -143,7 +145,6 @@ class CardImageStore(private val context: Context) {
             cropped
         }
 
-        // 6. Persist compact JPEG
         val fileName = "bg_${System.currentTimeMillis()}_${(1000..9999).random()}.jpg"
         val outFile = File(bgDir, fileName)
         return try {
@@ -166,7 +167,7 @@ class CardImageStore(private val context: Context) {
             return null to "仅支持 HTTPS 网址抓取封面"
         }
         return try {
-            val (htmlBytes, contentType) = downloadBounded(trimmed, maxBytes = 256 * 1024)
+            val (htmlBytes, contentType) = downloadBounded(trimmed, maxBytes = 1024 * 1024)
                 ?: return null to "无法连接音乐平台页面"
             if (contentType.startsWith("image/", ignoreCase = true)) {
                 val saved = importFromBytes(htmlBytes)
@@ -223,7 +224,7 @@ class CardImageStore(private val context: Context) {
                 val conn = openPinnedHttpsConnection(target, pinnedIp)
                 try {
                     val code = conn.responseCode
-                    if (code in 301..308) {
+                    if (code in setOf(301, 302, 303, 307, 308)) {
                         val loc = conn.getHeaderField("Location")?.trim() ?: return null
                         val nextUrl = URL(target.url, loc).toString()
                         if (resolveSafeTarget(nextUrl) == null) return null
@@ -259,6 +260,19 @@ class CardImageStore(private val context: Context) {
 
     private fun importFromBytes(bytes: ByteArray): String? {
         if (bytes.isEmpty()) return null
+        val rotationDeg = try {
+            ByteArrayInputStream(bytes).use { s ->
+                val exif = ExifInterface(s)
+                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            }
+        } catch (_: Exception) {
+            0f
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -267,7 +281,7 @@ class CardImageStore(private val context: Context) {
         val maxOrig = max(bounds.outWidth, bounds.outHeight)
         while (maxOrig / (sample * 2) >= 1400) sample *= 2
 
-        val decoded = BitmapFactory.decodeByteArray(
+        var decoded = BitmapFactory.decodeByteArray(
             bytes,
             0,
             bytes.size,
@@ -276,50 +290,15 @@ class CardImageStore(private val context: Context) {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
         ) ?: return null
-
-        val targetRatio = TARGET_WIDTH.toFloat() / TARGET_HEIGHT.toFloat()
-        val srcW = decoded.width
-        val srcH = decoded.height
-        val srcRatio = srcW.toFloat() / srcH.toFloat()
-        val cropW: Int
-        val cropH: Int
-        val cropX: Int
-        val cropY: Int
-        if (srcRatio > targetRatio) {
-            cropH = srcH
-            cropW = min(srcW, (srcH * targetRatio).roundToInt())
-            cropX = (srcW - cropW) / 2
-            cropY = 0
-        } else {
-            cropW = srcW
-            cropH = min(srcH, (srcW / targetRatio).roundToInt())
-            cropX = 0
-            cropY = (srcH - cropH) / 2
-        }
-        val cropped = Bitmap.createBitmap(decoded, cropX, cropY, max(1, cropW), max(1, cropH))
-        if (cropped !== decoded) decoded.recycle()
-
-        val finalBmp = if (cropped.width > TARGET_WIDTH || cropped.height > TARGET_HEIGHT) {
-            val scaled = Bitmap.createScaledBitmap(cropped, TARGET_WIDTH, TARGET_HEIGHT, true)
-            if (scaled !== cropped) cropped.recycle()
-            scaled
-        } else {
-            cropped
-        }
-        val fileName = "bg_${System.currentTimeMillis()}_${(1000..9999).random()}.jpg"
-        val outFile = File(bgDir, fileName)
-        return try {
-            FileOutputStream(outFile).use { fos ->
-                finalBmp.compress(Bitmap.CompressFormat.JPEG, 86, fos)
-                fos.flush()
+        if (rotationDeg != 0f) {
+            val matrix = Matrix().apply { postRotate(rotationDeg) }
+            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            if (rotated !== decoded) {
+                decoded.recycle()
+                decoded = rotated
             }
-            fileName
-        } catch (_: Exception) {
-            outFile.delete()
-            null
-        } finally {
-            finalBmp.recycle()
         }
+        return cropScaleAndSaveBitmap(decoded)
     }
 
     companion object {
@@ -449,14 +428,26 @@ class CardImageStore(private val context: Context) {
             }
         }
 
-        private fun applyPinnedTlsParameters(socket: SSLSocket, expectedHost: String) {
-            val params = socket.sslParameters
-            params.serverNames = listOf(SNIHostName(expectedHost))
+        internal fun configurePinnedSslParameters(params: SSLParameters, expectedHost: String) {
+            val asciiHost = try { IDN.toASCII(expectedHost.trim()) } catch (_: Exception) { "" }
+            val isIpLiteral = asciiHost.contains(':') || asciiHost.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$"))
+            if (asciiHost.isNotEmpty() && !isIpLiteral) {
+                try {
+                    params.serverNames = listOf(SNIHostName(asciiHost))
+                } catch (_: IllegalArgumentException) {
+                    // Skip SNI for non-RFC host literals while keeping HTTPS hostname verification intact
+                }
+            }
             params.endpointIdentificationAlgorithm = "HTTPS"
             val sdk = android.os.Build.VERSION.SDK_INT
             if (sdk == 0 || sdk >= android.os.Build.VERSION_CODES.Q) {
                 params.applicationProtocols = arrayOf("http/1.1")
             }
+        }
+
+        private fun applyPinnedTlsParameters(socket: SSLSocket, expectedHost: String) {
+            val params = socket.sslParameters
+            configurePinnedSslParameters(params, expectedHost)
             socket.sslParameters = params
         }
 
@@ -658,12 +649,7 @@ class CardImageStore(private val context: Context) {
             override fun getEnableSessionCreation(): Boolean = base.enableSessionCreation
             override fun getSSLParameters(): SSLParameters = base.sslParameters
             override fun setSSLParameters(params: SSLParameters) {
-                params.serverNames = listOf(SNIHostName(expectedHost))
-                params.endpointIdentificationAlgorithm = "HTTPS"
-                val sdk = android.os.Build.VERSION.SDK_INT
-                if (sdk == 0 || sdk >= android.os.Build.VERSION_CODES.Q) {
-                    params.applicationProtocols = arrayOf("http/1.1")
-                }
+                configurePinnedSslParameters(params, expectedHost)
                 base.sslParameters = params
             }
             override fun getApplicationProtocol(): String? {

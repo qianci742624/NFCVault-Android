@@ -171,17 +171,23 @@ object TransitCardReader {
     /**
      * Minimal BER-TLV flat/recursive scanner to extract all occurrences of a given hex tag (e.g. "4F", "50", "5A", "5F24", "9F79", "9F4D").
      */
-    private fun findTlvValues(data: ByteArray, targetTagHex: String): List<ByteArray> {
+    internal const val TLV_MAX_DEPTH = 8
+    internal const val TLV_MAX_NODES = 256
+
+    internal fun findTlvValues(data: ByteArray, targetTagHex: String): List<ByteArray> {
         val out = mutableListOf<ByteArray>()
         val target = targetTagHex.uppercase()
-        fun walk(buf: ByteArray, start: Int, end: Int) {
+        var nodesVisited = 0
+        fun walk(buf: ByteArray, start: Int, end: Int, depth: Int) {
+            if (depth > TLV_MAX_DEPTH || nodesVisited >= TLV_MAX_NODES) return
             var i = start
-            while (i < end) {
+            while (i < end && nodesVisited < TLV_MAX_NODES) {
                 val b0 = buf[i].toInt() and 0xFF
                 if (b0 == 0x00 || b0 == 0xFF) {
                     i += 1
                     continue
                 }
+                nodesVisited += 1
                 val tagStart = i
                 val isConstructed = (b0 and 0x20) != 0
                 i += 1
@@ -209,14 +215,33 @@ object TransitCardReader {
                 if (tagHex == target) {
                     out.add(buf.copyOfRange(i, i + len))
                 }
-                if (isConstructed) {
-                    walk(buf, i, i + len)
+                if (isConstructed && depth < TLV_MAX_DEPTH) {
+                    walk(buf, i, i + len, depth + 1)
                 }
                 i += len
             }
         }
-        walk(data, 0, data.size)
+        walk(data, 0, data.size, 0)
         return out
+    }
+
+    internal fun extractPpseEntries(fciBody: ByteArray): List<Pair<String, String>> {
+        val entries = mutableListOf<Pair<String, String>>()
+        val templates = findTlvValues(fciBody, "61")
+        if (templates.isNotEmpty()) {
+            for (tpl in templates) {
+                val aid = findTlvValues(tpl, "4F").firstOrNull()?.let { NdefCodec.bytesToHex(it, "") } ?: continue
+                val lbl = findTlvValues(tpl, "50").firstOrNull()?.let {
+                    String(it, Charsets.UTF_8).replace(Regex("[^\\x20-\\x7E\\u4E00-\\u9FFF]"), "").trim()
+                } ?: ""
+                entries.add(aid to lbl)
+            }
+            return entries
+        }
+        for (aidBytes in findTlvValues(fciBody, "4F")) {
+            entries.add(NdefCodec.bytesToHex(aidBytes, "") to "")
+        }
+        return entries
     }
 
     private fun friendlyBankName(aidHex: String, appLabel: String): String {
@@ -292,13 +317,7 @@ object TransitCardReader {
             val ppseResp = selectAid(iso, PPSE_AID)
             if (isOk(ppseResp) && ppseResp != null && ppseResp.size > 2) {
                 val fciBody = ppseResp.copyOf(ppseResp.size - 2)
-                val discoveredAids = findTlvValues(fciBody, "4F").map { NdefCodec.bytesToHex(it, "") }
-                val labels = findTlvValues(fciBody, "50").map {
-                    String(it, Charsets.UTF_8).replace(Regex("[^\\x20-\\x7E\\u4E00-\\u9FFF]"), "").trim()
-                }
-                for (idx in discoveredAids.indices) {
-                    val aidHex = discoveredAids[idx]
-                    val lbl = labels.getOrNull(idx) ?: ""
+                for ((aidHex, lbl) in extractPpseEntries(fciBody)) {
                     val sel = selectAid(iso, aidHex)
                     if (!isOk(sel) || sel == null) continue
                     if (aidHex.startsWith("A000000632") || aidHex.startsWith("A0000000038698")) {
@@ -493,8 +512,8 @@ object TransitCardReader {
         // 3. Read PBOC Offline / QuickPass Transaction Logs via FCI Tag 9F4D (Log Entry = [SFI, MaxRec])
         val logsArr = JSONArray()
         val logEntry = findTlvValues(fciBody, "9F4D").firstOrNull()
-        val logSfi = if (logEntry != null && logEntry.size >= 2) (logEntry[0].toInt() and 0x1F) else 11
-        val maxLogs = if (logEntry != null && logEntry.size >= 2) minOf(10, logEntry[1].toInt() and 0xFF) else 10
+        val logSfi = if (logEntry != null && logEntry.size >= 2) (logEntry[0].toInt() and 0x1F) else 0
+        val maxLogs = if (logEntry != null && logEntry.size >= 2) minOf(10, logEntry[1].toInt() and 0xFF) else 0
         if (logSfi in 1..30 && maxLogs > 0) {
             val p2 = ((logSfi shl 3) or 0x04).toByte()
             for (rec in 1..maxLogs) {
@@ -507,12 +526,17 @@ object TransitCardReader {
                     val time6 = hex.substring(6, 12)
                     val amtFen = hex.substring(12, 24).toLongOrNull() ?: 0L
                     if (date6 == "000000" && amtFen == 0L) continue
+                    val month = date6.substring(2, 4).toIntOrNull() ?: -1
+                    val day = date6.substring(4, 6).toIntOrNull() ?: -1
+                    val hour = time6.substring(0, 2).toIntOrNull() ?: -1
+                    val minute = time6.substring(2, 4).toIntOrNull() ?: -1
+                    if (!date6.all { it.isDigit() } || !time6.all { it.isDigit() } ||
+                        month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59
+                    ) continue
                     val txType = if (r.size >= 45) (r[42].toInt() and 0xFF) else 0x00
                     val isTopUp = txType == 0x60 || txType == 0x62 || txType == 0x63
-                    val timeStr = if (date6.all { it.isDigit() } && time6.all { it.isDigit() }) {
-                        "20${date6.substring(0, 2)}-${date6.substring(2, 4)}-${date6.substring(4, 6)} " +
-                            "${time6.substring(0, 2)}:${time6.substring(2, 4)}"
-                    } else "$date6 $time6"
+                    val timeStr = "20${date6.substring(0, 2)}-${date6.substring(2, 4)}-${date6.substring(4, 6)} " +
+                        "${time6.substring(0, 2)}:${time6.substring(2, 4)}"
                     logsArr.put(JSONObject().apply {
                         put("type", if (isTopUp) "圈存/充值" else "闪付/消费")
                         put("isTopUp", isTopUp)

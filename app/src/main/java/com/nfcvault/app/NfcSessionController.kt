@@ -98,6 +98,7 @@ internal class NfcSessionController(
                 }
             } else if (nfcAdapter?.isEnabled != true) {
                 cancelWrite()
+                clearProToolInternal()
                 nfcMode = MODE_IDLE
                 currentRoutingKey = ""
                 readerModeActive = false
@@ -193,7 +194,7 @@ internal class NfcSessionController(
     }
 
     fun onStopBackgroundCheck() {
-        if (!store.isBackgroundEmulationEnabled()) {
+        if (!store.isBackgroundEmulationEnabled() && !store.isTileKeepAliveActive()) {
             if (store.getActiveHceCardId().isNotEmpty()) {
                 store.clearActiveHce()
                 executeSafe(nfcExecutor, "nfc") { HceKeepAliveService.stop(activity.applicationContext) }
@@ -221,7 +222,7 @@ internal class NfcSessionController(
         HceKeepAliveService.onStoppedFromNotification = null
         HceKeepAliveService.onExternalHceStateChanged = null
         mainHandler.removeCallbacksAndMessages(null)
-        if (!isChangingConfigurations && !store.isBackgroundEmulationEnabled()) {
+        if (!isChangingConfigurations && !store.isBackgroundEmulationEnabled() && !store.isTileKeepAliveActive()) {
             store.clearActiveHce()
             HceKeepAliveService.stop(activity.applicationContext)
         }
@@ -277,7 +278,7 @@ internal class NfcSessionController(
         if (!foreground || (mode != MODE_READ && mode != MODE_WRITE && mode != MODE_PRO_TOOL)) return
 
         val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val debounceWindow = if (mode == MODE_WRITE) WRITE_DEBOUNCE_MS else READ_DEBOUNCE_MS
         if (uidHex.isNotEmpty() && uidHex == lastTagUid && (now - lastTagAtMs) < debounceWindow) {
             return
@@ -298,12 +299,14 @@ internal class NfcSessionController(
             val toolName = opToolName
             val params = try { JSONObject(opParamsStr) } catch (_: Exception) { JSONObject() }
 
-            // Continuous UID automation listener stays armed until user toggles it off
+            // Continuous UID automation listener stays armed until user toggles it off (fast UID-only read)
             if (toolName == "uid_auto") {
-                val inspected = NdefCodec.inspectTag(tag)
-                inspected.put("tool", "uid_auto")
+                val uidPayload = JSONObject().apply {
+                    put("tool", "uid_auto")
+                    put("uid", uidHex)
+                }
                 executeSafe(nfcExecutor, "nfc") { hapticTick(false) }
-                dispatchEvent("onUidAutoTag", inspected.toString())
+                dispatchEvent("onUidAutoTag", uidPayload.toString())
                 return
             }
 
@@ -471,11 +474,7 @@ internal class NfcSessionController(
         if (toolName.isBlank()) return false
         mainHandler.removeCallbacks(releaseShieldRunnable)
         postScanShieldUntil = 0L
-        val incomingSid = try {
-            JSONObject(paramsJson.ifBlank { "{}" }).optString("__proSessionId", "")
-        } catch (_: Exception) {
-            ""
-        }
+        val incomingSid = extractProSessionId(paramsJson)
         synchronized(this) {
             if (!foreground) return false
             lastTagUid = ""
@@ -671,6 +670,7 @@ internal class NfcSessionController(
             clearProToolInternal()
             nfcMode = MODE_IDLE
         }
+        store.setTileKeepAliveActive(false)
         store.setActiveHceCard(cardId, ndefBase64, cardName)
         requestQuickTileUpdate()
         WalletWidgetProvider.requestUpdate(activity.applicationContext)
@@ -695,12 +695,11 @@ internal class NfcSessionController(
 
     fun setBackgroundEmulation(enabled: Boolean) {
         store.setBackgroundEmulationEnabled(enabled)
+        if (!enabled) {
+            store.setTileKeepAliveActive(false)
+        }
         executeSafe(nfcExecutor, "nfc") {
-            if (enabled) {
-                HceKeepAliveService.sync(activity.applicationContext, store)
-            } else {
-                HceKeepAliveService.stop(activity.applicationContext)
-            }
+            HceKeepAliveService.sync(activity.applicationContext, store)
         }
     }
 
@@ -850,6 +849,13 @@ internal class NfcSessionController(
     }
 
     companion object {
+        internal fun extractProSessionId(paramsJson: String): String = try {
+            val obj = JSONObject(paramsJson.ifBlank { "{}" })
+            obj.optString("proSessionId", "").ifBlank { obj.optString("__proSessionId", "") }.trim()
+        } catch (_: Exception) {
+            ""
+        }
+
         private const val TAG = "NfcSessionController"
         private const val MODE_IDLE = "idle"
         private const val MODE_READ = "read"

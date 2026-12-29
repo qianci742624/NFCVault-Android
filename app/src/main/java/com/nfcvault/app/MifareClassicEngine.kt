@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.nfc.TagLostException
 import android.util.Log
 import android.nfc.Tag
 import android.nfc.tech.MifareClassic
@@ -73,7 +74,39 @@ object MifareClassicEngine {
         return list
     }
 
-    private fun authSector(mc: MifareClassic, sector: Int, keys: List<ByteArray>): Triple<Boolean, String, String> {
+    internal fun isValidBlock0Bcc(block0: ByteArray): Boolean {
+        if (block0.size < 5) return false
+        val calc = (block0[0].toInt() xor block0[1].toInt() xor block0[2].toInt() xor block0[3].toInt()) and 0xFF
+        return calc == (block0[4].toInt() and 0xFF)
+    }
+
+    private data class SectorAuthInfo(
+        val ok: Boolean,
+        val foundA: String,
+        val foundB: String,
+        val keyABytes: ByteArray?,
+        val keyBBytes: ByteArray?,
+        var activeIsKeyB: Boolean,
+    )
+
+    private fun switchAlternateSectorKey(mc: MifareClassic, sector: Int, auth: SectorAuthInfo): Boolean {
+        return try {
+            val switched = if (auth.activeIsKeyB && auth.keyABytes != null) {
+                mc.authenticateSectorWithKeyA(sector, auth.keyABytes)
+            } else if (!auth.activeIsKeyB && auth.keyBBytes != null) {
+                mc.authenticateSectorWithKeyB(sector, auth.keyBBytes)
+            } else {
+                false
+            }
+            if (switched) auth.activeIsKeyB = !auth.activeIsKeyB
+            switched
+        } catch (e: Exception) {
+            Log.w(TAG, "Sector $sector alternate key auth failed: ${e.message}", e)
+            false
+        }
+    }
+
+    private fun authSector(mc: MifareClassic, sector: Int, keys: List<ByteArray>): SectorAuthInfo {
         var foundA = ""
         var foundABytes: ByteArray? = null
         var foundB = ""
@@ -86,6 +119,8 @@ object MifareClassicEngine {
                     foundABytes = k
                     break
                 }
+            } catch (e: TagLostException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Sector $sector KeyA auth exception: ${e.message}", e)
             }
@@ -101,6 +136,8 @@ object MifareClassicEngine {
                     lastAuthWasBSuccess = true
                     break
                 }
+            } catch (e: TagLostException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Sector $sector KeyB auth exception: ${e.message}", e)
             }
@@ -113,15 +150,16 @@ object MifareClassicEngine {
             } catch (e: Exception) {
                 Log.w(TAG, "Sector $sector KeyA re-auth failed: ${e.message}", e)
             }
-        } else if (lastAuthWasBSuccess && foundABytes != null && foundBBytes == null) {
-            try {
-                mc.authenticateSectorWithKeyA(sector, foundABytes)
-            } catch (e: Exception) {
-                Log.w(TAG, "Sector $sector KeyA fallback re-auth failed: ${e.message}", e)
-            }
         }
 
-        return Triple(foundA.isNotEmpty() || foundB.isNotEmpty(), foundA, foundB)
+        return SectorAuthInfo(
+            ok = foundA.isNotEmpty() || foundB.isNotEmpty(),
+            foundA = foundA,
+            foundB = foundB,
+            keyABytes = foundABytes,
+            keyBBytes = foundBBytes,
+            activeIsKeyB = lastAuthWasBSuccess,
+        )
     }
 
     fun readDump(tag: Tag, extraKeysText: String = "", savedDictKeys: List<String> = emptyList(), useDefaults: Boolean = true): JSONObject {
@@ -155,7 +193,10 @@ object MifareClassicEngine {
             for (sec in 0 until sectorCount) {
                 val firstBlock = mc.sectorToBlock(sec)
                 val blocksInSector = mc.getBlockCountInSector(sec)
-                val (ok, keyA, keyB) = authSector(mc, sec, keys)
+                val auth = authSector(mc, sec, keys)
+                val ok = auth.ok
+                val keyA = auth.foundA
+                val keyB = auth.foundB
                 val blocksArr = JSONArray()
 
                 if (ok) {
@@ -164,8 +205,20 @@ object MifareClassicEngine {
                         val absBlock = firstBlock + b
                         val data = try {
                             mc.readBlock(absBlock)
-                        } catch (_: Exception) {
-                            null
+                        } catch (e: TagLostException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (switchAlternateSectorKey(mc, sec, auth)) {
+                                try {
+                                    mc.readBlock(absBlock)
+                                } catch (e2: Exception) {
+                                    Log.w(TAG, "Read block $absBlock retry failed: ${e2.message}", e2)
+                                    null
+                                }
+                            } else {
+                                Log.w(TAG, "Read block $absBlock failed: ${e.message}", e)
+                                null
+                            }
                         }
                         val blockReadOk = data != null && data.size >= 16
                         if (!blockReadOk) unreadBlocks += 1
@@ -250,13 +303,25 @@ object MifareClassicEngine {
         return try {
             mc.connect()
             mc.timeout = 1400
-            val (ok, _, _) = authSector(mc, 0, keys)
-            if (!ok) return fail("目标卡 0 扇区密钥认证失败（若是加密卡请先补充密钥）")
+            val auth0 = authSector(mc, 0, keys)
+            if (!auth0.ok) return fail("目标卡 0 扇区密钥认证失败（若是加密卡请先补充密钥）")
 
             val orig0 = try {
                 mc.readBlock(0)
+            } catch (e: TagLostException) {
+                throw e
             } catch (_: Exception) {
-                byteArrayOf(0, 0, 0, 0, 0, 0x08, 0x04, 0x00, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69)
+                if (switchAlternateSectorKey(mc, 0, auth0)) {
+                    try {
+                        mc.readBlock(0)
+                    } catch (e2: TagLostException) {
+                        throw e2
+                    } catch (_: Exception) {
+                        byteArrayOf(0, 0, 0, 0, 0, 0x08, 0x04, 0x00, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69)
+                    }
+                } else {
+                    byteArrayOf(0, 0, 0, 0, 0, 0x08, 0x04, 0x00, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69)
+                }
             }
             val block0 = if (orig0.size >= 16) orig0.copyOf(16) else ByteArray(16)
             block0[0] = uidBytes[0]
@@ -271,7 +336,15 @@ object MifareClassicEngine {
                 block0[7] = 0x00
             }
 
-            mc.writeBlock(0, block0)
+            try {
+                mc.writeBlock(0, block0)
+            } catch (e: Exception) {
+                if (switchAlternateSectorKey(mc, 0, auth0)) {
+                    mc.writeBlock(0, block0)
+                } else {
+                    throw e
+                }
+            }
             val verify = try { mc.readBlock(0) } catch (_: Exception) { null }
             val matched = verify != null && verify.size >= 5 &&
                 verify[0] == block0[0] && verify[1] == block0[1] &&
@@ -321,8 +394,8 @@ object MifareClassicEngine {
                 val firstBlock = mc.sectorToBlock(sec)
                 if (firstBlock >= maxBlocks) break
                 val blocksInSec = mc.getBlockCountInSector(sec)
-                val (ok, _, _) = authSector(mc, sec, keys)
-                if (!ok) {
+                val auth = authSector(mc, sec, keys)
+                if (!auth.ok) {
                     failed += blocksInSec
                     continue
                 }
@@ -339,17 +412,34 @@ object MifareClassicEngine {
                         continue
                     }
                     val blockData = dump.copyOfRange(absBlock * 16, absBlock * 16 + 16)
+                    if (absBlock == 0 && (tag.id?.size ?: 4) == 4 && !isValidBlock0Bcc(blockData)) {
+                        return fail("Dump 第 0 块 4 字节 UID BCC 校验无效，已拦截写入以防锁死一次性 FUID 卡")
+                    }
                     try {
                         mc.writeBlock(absBlock, blockData)
                         written += 1
-                    } catch (_: Exception) {
-                        failed += 1
+                    } catch (e: TagLostException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (switchAlternateSectorKey(mc, sec, auth)) {
+                            try {
+                                mc.writeBlock(absBlock, blockData)
+                                written += 1
+                            } catch (e2: Exception) {
+                                Log.w(TAG, "Write block $absBlock retry failed: ${e2.message}", e2)
+                                failed += 1
+                            }
+                        } else {
+                            Log.w(TAG, "Write block $absBlock failed: ${e.message}", e)
+                            failed += 1
+                        }
                     }
                 }
             }
 
             JSONObject().apply {
-                put("ok", written > 0)
+                put("ok", written > 0 && failed == 0)
+                put("partial", written > 0 && failed > 0)
                 put("tool", "m1_write_dump")
                 put("written", written)
                 put("skipped", skipped)

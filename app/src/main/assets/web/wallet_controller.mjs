@@ -342,8 +342,6 @@ export function createWalletController(ctx) {
       el("wallet-tip").hidden = true;
       el("wallet-tip").textContent = "";
     }
-    syncWalletSearchUi();
-
     const stack = el("wallet-stack");
     stack.replaceChildren();
 
@@ -354,7 +352,6 @@ export function createWalletController(ctx) {
       try {
       const isHce = card.id === hwState.activeHceId;
       const isRoot = card.id === hwState.activeRootCardId;
-      const hidden = isGlobalInfoHidden();
       const hasCustomBg = Boolean(card.bgImage);
 
       const item = document.createElement("div");
@@ -452,7 +449,7 @@ export function createWalletController(ctx) {
       top.append(nameEl, typeEl, right);
       item.append(top);
 
-      if (true) {
+      {
         const fullContent = card.payloadText || card.summary || "";
         const isPureUidDup = card.kind === "uid" && card.uid;
         const sumText = isPureUidDup ? "" : fullContent;
@@ -696,11 +693,13 @@ export function createWalletController(ctx) {
     syncWalletSearchUi();
   });
 
+  let walletSearchTimer = null;
   el("wallet-search")?.addEventListener("input", (e) => {
     appState.walletSearchQuery = e.target.value || "";
     if (el("wallet-search-clear")) el("wallet-search-clear").hidden = !appState.walletSearchQuery;
     syncWalletSearchUi();
-    renderWallet();
+    clearTimeout(walletSearchTimer);
+    walletSearchTimer = setTimeout(() => renderWallet(), 120);
   });
   el("wallet-search-clear")?.addEventListener("click", () => {
     appState.walletSearchQuery = "";

@@ -91,6 +91,11 @@ export function initSyncAndSecurity(ctx) {
         const ok = bridge?.setAppLockEnabled?.(want);
         if (want && ok === false) {
           appLockEl.checked = false;
+          const noteEl = appLockEl.closest("label")?.querySelector(".micro-note");
+          if (noteEl) {
+            noteEl.textContent = "系统未设置锁屏密码或生物识别，无法开启应用锁";
+            noteEl.classList.add("danger-text");
+          }
           showToast("系统未设置锁屏密码或生物识别，无法开启应用锁", true);
           return;
         }
@@ -154,7 +159,8 @@ export function initSyncAndSecurity(ctx) {
   let webdavSilentUpload = false;
   let webdavRestoring = false;
   let restoreDecisionSent = false;
-  let latestWebDavOpId = 0;
+  let latestUploadOpId = 0;
+  let latestDownloadOpId = 0;
 
   const autoUploadScheduler = createAutoUploadScheduler({
     isEnabled: () => Boolean(wAuto?.checked),
@@ -291,9 +297,15 @@ export function initSyncAndSecurity(ctx) {
   registerVaultEvents({
     onWebDavResult(res) {
       const resOpId = Number(res?.opId || 0);
+      const isDownloadOp = res?.opType === "download" || Boolean(res?.preview) || res?.merged !== undefined || Boolean(res?.cancelled);
       if (resOpId > 0) {
-        if (resOpId < latestWebDavOpId) return;
-        latestWebDavOpId = resOpId;
+        if (isDownloadOp) {
+          if (resOpId < latestDownloadOpId) return;
+          latestDownloadOpId = resOpId;
+        } else {
+          if (resOpId < latestUploadOpId) return;
+          latestUploadOpId = resOpId;
+        }
       }
       const ok = Boolean(res?.ok);
 

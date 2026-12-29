@@ -507,8 +507,11 @@ export function createEmulationController(ctx) {
     const focusList = getFocusCardList();
     const dotsEl = el("focus-dots");
     if (dotsEl) {
-      if (focusList.length > 1) {
+      if (focusList.length > 1 && focusList.length <= 15) {
         dotsEl.innerHTML = focusList.map(c => `<span class="focus-dot${c.id === card.id ? " is-current" : ""}"></span>`).join("");
+      } else if (focusList.length > 15) {
+        const curIdx = Math.max(1, focusList.findIndex((c) => c.id === card.id) + 1);
+        dotsEl.textContent = `${curIdx} / ${focusList.length}`;
       } else {
         dotsEl.innerHTML = "";
       }

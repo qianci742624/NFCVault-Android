@@ -125,7 +125,7 @@ export function createProAutomationController(ctx) {
   }
 
   el("multi-rec-add")?.addEventListener("click", () => {
-    if (multiRecords.length >= 6) return showToast("最多组合 6 条 NDEF 记录", true);
+    if (multiRecords.length >= 6) { setStatus("multi-status", "最多组合 6 条 NDEF 记录", "error"); return; }
     multiRecords.push({ type: "text", value1: "", value2: "", value3: "", value4: "" });
     renderMultiRecords();
   });
@@ -134,14 +134,15 @@ export function createProAutomationController(ctx) {
     const valid = multiRecords.filter((r) => (r.value1 || "").trim().length > 0);
     const aar = (el("multi-aar-pkg")?.value || "").trim();
     if (valid.length === 0 && !aar) {
-      showToast("请至少填写一条记录或 AAR 应用包名", true);
+      setStatus("multi-status", "请至少填写一条记录或 AAR 应用包名", "error");
       return null;
     }
     const b64 = bridge?.encodeMultiNdef?.(JSON.stringify(valid), aar) || "";
     if (!b64) {
-      showToast("复合 NDEF 编码失败，请检查 MAC/链接格式", true);
+      setStatus("multi-status", "复合 NDEF 编码失败，请检查 MAC/链接格式", "error");
       return null;
     }
+    setStatus("multi-status", "");
     const name = (el("multi-card-name")?.value || "").trim() || `复合卡 (${valid.length}条${aar ? "+AAR" : ""})`;
     const summaryParts = valid.map((r) => `${r.type.toUpperCase()}:${r.value1.trim().slice(0, 24)}`);
     if (aar) summaryParts.push(`AAR:${aar}`);
@@ -254,7 +255,7 @@ export function createProAutomationController(ctx) {
 
   el("uid-auto-add-btn")?.addEventListener("click", () => {
     const uid = normalizeUid(el("uid-auto-uid")?.value || "");
-    if (uid.replace(/:/g, "").length < 8) return showToast("请输入有效的实体卡 UID（至少 8 位十六进制）", true);
+    if (uid.replace(/:/g, "").length < 8) { setStatus("uid-auto-status", "请输入有效的实体卡 UID（至少 8 位十六进制）", "error"); return; }
     const actionType = el("uid-auto-type")?.value || "url";
     const label = (el("uid-auto-label")?.value || "").trim() || `废卡 ${uid.slice(-5)}`;
     let actionValue = "";
@@ -262,16 +263,16 @@ export function createProAutomationController(ctx) {
     if (actionType === "card") {
       const cid = el("uid-auto-card")?.value || "";
       const c = getCards().find((x) => x.id === cid);
-      if (!c) return showToast("请先选择要触发的卡包卡片", true);
+      if (!c) { setStatus("uid-auto-status", "请先选择要触发的卡包卡片", "error"); return; }
       actionValue = cid;
       actionSummary = `本机触发「${c.name}」`;
     } else if (actionType === "url") {
       actionValue = (el("uid-auto-value")?.value || "").trim();
-      if (!actionValue) return showToast("请填写要打开的链接或深链", true);
+      if (!actionValue) { setStatus("uid-auto-status", "请填写要打开的链接或深链", "error"); return; }
       actionSummary = `打开链接 ${actionValue.slice(0, 28)}`;
     } else {
       actionValue = (el("uid-auto-value")?.value || "").trim();
-      if (!actionValue) return showToast("请填写要自动复制的文本", true);
+      if (!actionValue) { setStatus("uid-auto-status", "请填写要自动复制的文本", "error"); return; }
       actionSummary = `复制文本「${actionValue.slice(0, 18)}」`;
     }
     const existingIdx = uidAutoRules.findIndex((r) => r.uid === uid);
@@ -280,6 +281,7 @@ export function createProAutomationController(ctx) {
     else uidAutoRules.unshift(entry);
     saveJson(UID_AUTO_KEY, uidAutoRules);
     renderUidAutoRules();
+    setStatus("uid-auto-status", `已绑定 UID ${uid}`, "ok");
     showToast(`已绑定 UID ${uid}`, false);
   });
 
@@ -296,13 +298,28 @@ export function createProAutomationController(ctx) {
       setStatus("uid-auto-status", `识别到未绑定 UID：${uid}（已自动填入上方输入框，可直接绑定动作）`, "");
       return;
     }
-    setStatus("uid-auto-status", `已触发「${rule.label}」→ ${rule.actionSummary}`, "ok");
     if (rule.actionType === "card") {
       triggerCardLocalById?.(rule.actionValue);
+      setStatus("uid-auto-status", `已触发「${rule.label}」→ ${rule.actionSummary}`, "ok");
     } else if (rule.actionType === "url") {
-      bridge?.triggerLocalCard?.("", "url", rule.actionValue, "", uid);
+      let ok = false;
+      let errMsg = "";
+      try {
+        const raw = bridge?.triggerLocalCard?.("", "url", rule.actionValue, "", uid);
+        const parsed = raw ? JSON.parse(raw) : null;
+        ok = Boolean(parsed?.ok);
+        errMsg = parsed?.message || "";
+      } catch (err) {
+        logError("pro.uidAutoTrigger", err);
+      }
+      if (ok) {
+        setStatus("uid-auto-status", `已触发「${rule.label}」→ ${rule.actionSummary}`, "ok");
+      } else {
+        setStatus("uid-auto-status", errMsg || `触发「${rule.label}」失败，请检查链接协议或目标应用`, "error");
+      }
     } else if (rule.actionType === "copy") {
       bridge?.copyText?.(rule.actionValue);
+      setStatus("uid-auto-status", `已触发「${rule.label}」→ 已复制文本`, "ok");
       showToast(`已复制：${rule.actionValue.slice(0, 24)}`, false);
     }
   }
@@ -497,11 +514,18 @@ export function createProAutomationController(ctx) {
     const matchPrefix = (el("hce-rule-match")?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
     const responseHex = (el("hce-rule-resp")?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
     if (matchPrefix.length < 4 || matchPrefix.length % 2 !== 0) {
-      return showToast("匹配前缀须为偶数位十六进制（如 00A40400）", true);
+      setStatus("hce-rule-status", "匹配前缀须为偶数位十六进制（如 00A40400）", "error");
+      return;
     }
     if (responseHex.length < 4 || responseHex.length % 2 !== 0) {
-      return showToast("应答报文须包含状态字 SW（如 9000）", true);
+      setStatus("hce-rule-status", "应答报文须包含状态字 SW（如 9000）", "error");
+      return;
     }
+    if (customApduRules.length >= 64) {
+      setStatus("hce-rule-status", "自定义 APDU 应答规则已达 64 条上限，请先删除旧规则", "error");
+      return;
+    }
+    setStatus("hce-rule-status", "已添加自定义 APDU 应答规则", "ok");
     customApduRules.unshift({ label, matchPrefix, responseHex, enabled: true });
     bridge?.saveCustomApduRules?.(JSON.stringify(customApduRules));
     el("hce-rule-match").value = "";
@@ -544,9 +568,16 @@ export function createProAutomationController(ctx) {
   }
 
   function resetMultiEditorState() {
+    const wasEditing = Boolean(editingMultiCardId);
     editingMultiCardId = "";
     if (el("multi-save-btn")) el("multi-save-btn").textContent = "存入卡包";
     if (el("multi-write-btn")) el("multi-write-btn").textContent = "创建并写入贴纸";
+    if (wasEditing) {
+      if (el("multi-card-name")) el("multi-card-name").value = "";
+      if (el("multi-aar-pkg")) el("multi-aar-pkg").value = "";
+      multiRecords = [{ type: "url", value1: "", value2: "", value3: "", value4: "" }];
+      renderMultiRecords();
+    }
   }
 
   function clearAutomationInputs(toolKey) {

@@ -14,15 +14,22 @@ import org.json.JSONObject
  */
 class NdefHceService : HostApduService() {
 
+    private data class CompiledApduRule(
+        val prefix: String,
+        val response: ByteArray,
+        val label: String,
+    )
+
     private var selectedFile: Int = FILE_NONE
+    private val store by lazy { VaultStore(applicationContext) }
+    private var cachedRulesRaw: String = ""
+    private var cachedRules: List<CompiledApduRule> = emptyList()
 
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
         val t0 = SystemClock.elapsedRealtime()
         if (commandApdu == null || commandApdu.size < 4) {
             return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
         }
-
-        val store = VaultStore(applicationContext)
         if (store.isStopHceOnLockEnabled()) {
             val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
             if (km?.isDeviceLocked == true || km?.isKeyguardLocked == true) {
@@ -128,19 +135,34 @@ class NdefHceService : HostApduService() {
         return logAndReturn(commandApdu, SW_INS_NOT_SUPPORTED, t0, "")
     }
 
-    private fun matchCustomRule(store: VaultStore, rxHex: String): Pair<ByteArray, String>? {
+    private fun getCompiledRules(store: VaultStore): List<CompiledApduRule> {
         val raw = store.getCustomApduRulesJson()
-        val arr = try { JSONArray(raw) } catch (_: Exception) { return null }
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            if (!obj.optBoolean("enabled", true)) continue
-            val prefix = obj.optString("matchPrefix", "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
-            val respHex = obj.optString("responseHex", "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
-            if (prefix.isEmpty() || respHex.isEmpty() || respHex.length % 2 != 0) continue
-            if (rxHex.startsWith(prefix)) {
+        if (raw == cachedRulesRaw) return cachedRules
+        val parsed = mutableListOf<CompiledApduRule>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (!obj.optBoolean("enabled", true)) continue
+                val prefix = obj.optString("matchPrefix", "").replace(NON_HEX_REGEX, "").uppercase()
+                val respHex = obj.optString("responseHex", "").replace(NON_HEX_REGEX, "").uppercase()
+                if (prefix.isEmpty() || respHex.isEmpty() || respHex.length % 2 != 0) continue
                 val resp = ByteArray(respHex.length / 2) { k -> respHex.substring(k * 2, k * 2 + 2).toInt(16).toByte() }
                 val label = obj.optString("label", "自定义规则").ifBlank { "自定义规则" }
-                return resp to label
+                parsed.add(CompiledApduRule(prefix, resp, label))
+            }
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        cachedRulesRaw = raw
+        cachedRules = parsed
+        return parsed
+    }
+
+    private fun matchCustomRule(store: VaultStore, rxHex: String): Pair<ByteArray, String>? {
+        for (rule in getCompiledRules(store)) {
+            if (rxHex.startsWith(rule.prefix)) {
+                return rule.response to rule.label
             }
         }
         return null
@@ -191,6 +213,7 @@ class NdefHceService : HostApduService() {
     }
 
     companion object {
+        private val NON_HEX_REGEX = Regex("[^0-9a-fA-F]")
         private const val FILE_NONE = 0
         private const val FILE_CC = 1
         private const val FILE_NDEF = 2

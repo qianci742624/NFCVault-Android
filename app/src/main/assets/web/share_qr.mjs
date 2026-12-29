@@ -75,6 +75,7 @@ export async function inflateRawBounded(bytes, maxOutputBytes = SHARE_QR_MAX_DEC
       total += value.byteLength;
       if (total > maxOutputBytes) {
         try { await reader.cancel("decompressed_limit_exceeded"); } catch {}
+        try { await writer.abort("decompressed_limit_exceeded"); } catch {}
         throw new Error(`分享码解压体积超过 ${Math.round(maxOutputBytes / 1024)} KB 安全上限，已拦截`);
       }
       chunks.push(value);
@@ -100,6 +101,10 @@ export async function parseCardShareCodeRaw(raw, {
   const match = text.match(/nfcvault:\/\/(c1|c2)\/([A-Za-z0-9_-]+)/);
   if (!match) throw new Error("未识别到有效的 NFCVault 分享码");
   const ver = match[1];
+  const maxEncodedChars = Math.ceil((SHARE_QR_MAX_ENCODED_BYTES * 4) / 3) + 4;
+  if (match[2].length > maxEncodedChars) {
+    throw new Error("分享码体积超过安全上限");
+  }
   const rawBytes = base64UrlToBytes(match[2]);
   if (rawBytes.length > SHARE_QR_MAX_ENCODED_BYTES) {
     throw new Error("分享码体积超过安全上限");
@@ -139,6 +144,18 @@ export async function parseCardShareCodeRaw(raw, {
     uid,
     sak: data.s ? String(data.s).slice(0, 8) : "",
     atqa: data.a ? String(data.a).slice(0, 12) : "",
+    aarPkg: data.p ? String(data.p).trim().slice(0, 128) : "",
+    btMac: Array.isArray(data.b) && data.b[0] ? String(data.b[0]).replace(/[^0-9a-fA-F:]/g, "").toUpperCase().slice(0, 17) : "",
+    btName: Array.isArray(data.b) && data.b[1] ? String(data.b[1]).trim().slice(0, 48) : "",
+    multiRecords: Array.isArray(data.r)
+      ? data.r.slice(0, 6).filter((x) => x && typeof x === "object").map((x) => ({
+          type: String(x.type || "url").slice(0, 16),
+          value1: String(x.value1 || "").slice(0, 256),
+          value2: String(x.value2 || "").slice(0, 256),
+          value3: String(x.value3 || "").slice(0, 128),
+          value4: String(x.value4 || "").slice(0, 128),
+        }))
+      : null,
     ndefBase64,
     payloadText,
     wifiPass,
@@ -177,12 +194,26 @@ export function createShareQrController(ctx) {
   }
 
   async function buildCardShareCode(card) {
+    if (card?.kind === "auto") {
+      throw new Error("组合自动化任务包含本机步骤配置，请使用加密备份 (.nfcv) 迁移");
+    }
     const payload = { n: String(card.name || "NFC 卡片").slice(0, 60) };
     if (card.theme) payload.t = card.theme;
     if (card.kind) payload.k = card.kind;
     if (card.uid) payload.u = card.uid;
     if (card.sak) payload.s = card.sak;
     if (card.atqa) payload.a = card.atqa;
+    if (card.aarPkg) payload.p = String(card.aarPkg).trim().slice(0, 128);
+    if (card.kind === "bluetooth" && (card.btMac || card.btName)) {
+      payload.b = [String(card.btMac || "").trim().slice(0, 17), String(card.btName || "").trim().slice(0, 48)];
+    }
+    if (Array.isArray(card.multiRecords) && card.multiRecords.length > 0) {
+      payload.r = card.multiRecords.slice(0, 6).map((x) => ({
+        type: String(x?.type || "url").slice(0, 16),
+        value1: String(x?.value1 || "").slice(0, 256),
+        value2: String(x?.value2 || "").slice(0, 256),
+      }));
+    }
     if (card.ndefBase64) {
       payload.d = card.ndefBase64;
     } else if (card.summary) {
@@ -339,5 +370,6 @@ export function createShareQrController(ctx) {
     showShareQr,
     importShareCode,
     decodeQrFromImageFile,
+    setQrImportStatus,
   };
 }

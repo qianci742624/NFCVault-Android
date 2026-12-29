@@ -62,17 +62,20 @@ object AutomationEngine {
     private val PACKAGE_NAME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$""")
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
-    fun isAllowedUrl(rawUrl: String): Boolean {
+    internal fun normalizeAllowedUrl(rawUrl: String): String? {
         val v = rawUrl.trim()
-        if (v.isEmpty() || v.length > MAX_PARAM_LEN) return false
-        val fixed = if (v.contains("://") || v.startsWith("tel:", true) || v.startsWith("sms:", true) || v.startsWith("mailto:", true) || v.startsWith("geo:", true)) {
-            v
-        } else {
-            "https://$v"
+        if (v.isEmpty() || v.length > MAX_PARAM_LEN) return null
+        val fixed = try {
+            NdefCodec.normalizeSafeUri(v)
+        } catch (_: Exception) {
+            return null
         }
-        val scheme = try { Uri.parse(fixed).scheme?.lowercase() } catch (_: Exception) { null } ?: return false
-        return scheme in ALLOWED_URL_SCHEMES
+        val scheme = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):").find(fixed)?.groupValues?.get(1)?.lowercase()
+            ?: return null
+        return if (scheme in ALLOWED_URL_SCHEMES) fixed else null
     }
+
+    fun isAllowedUrl(rawUrl: String): Boolean = normalizeAllowedUrl(rawUrl) != null
 
     fun isAllowedBroadcastAction(action: String): Boolean {
         val clean = action.trim()
@@ -468,10 +471,10 @@ object AutomationEngine {
                     }
                     "open_url" -> {
                         if (v1.isNotEmpty()) {
-                            val fixed = if (v1.contains("://") || v1.startsWith("tel:", true) || v1.startsWith("sms:", true) || v1.startsWith("mailto:", true) || v1.startsWith("geo:", true)) {
-                                v1
-                            } else {
-                                "https://$v1"
+                            val fixed = normalizeAllowedUrl(v1) ?: run {
+                                notes.add("已拦截不允许的链接")
+                                failed += 1
+                                continue
                             }
                             val ok = runOnMainThreadSync {
                                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).apply {

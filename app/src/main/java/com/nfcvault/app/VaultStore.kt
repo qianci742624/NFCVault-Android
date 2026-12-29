@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import java.util.UUID
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -146,7 +147,7 @@ internal class VaultCardStorage(
     }
 
     private fun writeBytesAtomically(target: File, bytes: ByteArray) {
-        val temp = File(target.parentFile, "${target.name}.tmp")
+        val temp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
         try {
             temp.outputStream().use { out ->
                 out.write(bytes)
@@ -159,17 +160,17 @@ internal class VaultCardStorage(
         }
     }
 
-    internal fun migrateLegacyPlaintextIfNeeded(): Boolean {
-        if (encFile.isFile || !legacyPlainFile.isFile) return false
-        return try {
+    internal fun migrateLegacyPlaintextIfNeeded(): Boolean = synchronized(vaultFileLock) {
+        if (encFile.isFile || !legacyPlainFile.isFile) return@synchronized false
+        var createdEnc = false
+        try {
             val plainText = legacyPlainFile.readText(Charsets.UTF_8)
-            if (plainText.isBlank()) return false
-            // Validate JSON array before migrating so corrupted legacy files stay untouched for read-only protection
+            if (plainText.isBlank()) return@synchronized false
             JSONArray(plainText)
             val cipher = cipherFactory()
             val encrypted = cipher.encrypt(plainText.toByteArray(Charsets.UTF_8))
             writeBytesAtomically(encFile, encrypted)
-            // Mandatory read-back verification before deleting legacy plaintext
+            createdEnc = true
             val roundTrip = String(cipher.decrypt(encFile.readBytes()), Charsets.UTF_8)
             if (roundTrip != plainText) {
                 encFile.delete()
@@ -178,9 +179,7 @@ internal class VaultCardStorage(
             legacyPlainFile.delete()
             true
         } catch (e: Throwable) {
-            // Preserve legacy plaintext completely untouched if migration fails at any step
-            File(dir, "cards_v1.enc.tmp").delete()
-            if (legacyPlainFile.isFile) {
+            if (createdEnc && legacyPlainFile.isFile) {
                 encFile.delete()
             }
             safeLogWarn("Card vault encryption migration failed; keeping legacy plaintext", e)
@@ -188,36 +187,38 @@ internal class VaultCardStorage(
         }
     }
 
-    internal fun hasAnyVaultFile(): Boolean = encFile.isFile || legacyPlainFile.isFile
+    internal fun hasAnyVaultFile(): Boolean = synchronized(vaultFileLock) {
+        encFile.isFile || legacyPlainFile.isFile
+    }
 
-    internal fun readCardsRawStrict(): String {
+    internal fun readCardsRawStrict(): String = synchronized(vaultFileLock) {
         migrateLegacyPlaintextIfNeeded()
         if (encFile.isFile) {
             val cipher = cipherFactory()
             val text = String(cipher.decrypt(encFile.readBytes()), Charsets.UTF_8)
             if (text.isBlank()) throw IllegalStateException("卡库文件为空")
             JSONArray(text)
-            return text
+            return@synchronized text
         }
         if (legacyPlainFile.isFile) {
             val text = legacyPlainFile.readText(Charsets.UTF_8)
             if (text.isBlank()) throw IllegalStateException("卡库文件为空")
             JSONArray(text)
-            return text
+            return@synchronized text
         }
         throw IllegalStateException("卡库文件异常缺失")
     }
 
-    internal fun readCardsJsonOrError(initialized: Boolean): String {
+    internal fun readCardsJsonOrError(initialized: Boolean): String = synchronized(vaultFileLock) {
         migrateLegacyPlaintextIfNeeded()
         if (!hasAnyVaultFile()) {
-            return if (initialized) {
+            return@synchronized if (initialized) {
                 "__NFCVAULT_READ_ERROR__:卡库文件异常缺失（已启用只读保护）"
             } else {
                 "[]"
             }
         }
-        return try {
+        try {
             if (encFile.isFile) {
                 val cipher = cipherFactory()
                 String(cipher.decrypt(encFile.readBytes()), Charsets.UTF_8)
@@ -229,14 +230,14 @@ internal class VaultCardStorage(
         }
     }
 
-    internal fun writeCardsJson(json: String): Boolean {
+    internal fun writeCardsJson(json: String): Boolean = synchronized(vaultFileLock) {
         val normalized = try {
             JSONArray(json).toString()
         } catch (_: Exception) {
-            return false
+            return@synchronized false
         }
         val plainBytes = normalized.toByteArray(Charsets.UTF_8)
-        return try {
+        try {
             val cipher = cipherFactory()
             val encrypted = cipher.encrypt(plainBytes)
             writeBytesAtomically(encFile, encrypted)
@@ -246,8 +247,7 @@ internal class VaultCardStorage(
             true
         } catch (e: Throwable) {
             safeLogWarn("Encrypted card vault write failed", e)
-            // Fail-closed: if vault is already encrypted, never silently downgrade to plaintext
-            if (encFile.isFile) return false
+            if (encFile.isFile) return@synchronized false
             try {
                 writeBytesAtomically(legacyPlainFile, plainBytes)
                 true
@@ -259,6 +259,7 @@ internal class VaultCardStorage(
 
     companion object {
         private const val TAG = "VaultCardStorage"
+        internal val vaultFileLock = Any()
     }
 }
 
@@ -280,33 +281,33 @@ class VaultStore(context: Context) {
         }
     }
 
-    @Synchronized
-    fun snapshot(): String {
+    fun snapshot(): String = synchronized(VaultCardStorage.vaultFileLock) {
         cardStorage.migrateLegacyPlaintextIfNeeded()
         if (!cardStorage.hasAnyVaultFile()) {
             if (isVaultInitialized()) {
                 throw IllegalStateException("卡库文件异常缺失")
             }
-            return "[]"
+            return@synchronized "[]"
         }
         markVaultInitialized()
-        return cardStorage.readCardsRawStrict()
+        cardStorage.readCardsRawStrict()
     }
 
-    @Synchronized
-    fun getCardsJson(): String {
+    fun getCardsJson(): String = synchronized(VaultCardStorage.vaultFileLock) {
         val raw = cardStorage.readCardsJsonOrError(isVaultInitialized())
         if (cardStorage.hasAnyVaultFile()) {
             markVaultInitialized()
         }
-        return raw
+        raw
     }
 
-    @Synchronized
     fun saveCardsJson(json: String): Boolean {
-        val ok = cardStorage.writeCardsJson(json)
+        val ok = synchronized(VaultCardStorage.vaultFileLock) {
+            val wrote = cardStorage.writeCardsJson(json)
+            if (wrote) markVaultInitialized()
+            wrote
+        }
         if (ok) {
-            markVaultInitialized()
             WalletWidgetProvider.requestUpdate(appContext)
         }
         return ok
@@ -329,6 +330,7 @@ class VaultStore(context: Context) {
             .remove(KEY_ACTIVE_HCE_ID)
             .remove(KEY_ACTIVE_HCE_NAME)
             .remove(KEY_ACTIVE_HCE_NDEF)
+            .remove(KEY_TILE_KEEP_ALIVE)
             .apply()
     }
 
@@ -336,6 +338,13 @@ class VaultStore(context: Context) {
     fun setBackgroundEmulationEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_BG_EMULATION, enabled).apply()
     }
+
+    fun isTileKeepAliveActive(): Boolean = prefs.getBoolean(KEY_TILE_KEEP_ALIVE, false)
+    fun setTileKeepAliveActive(active: Boolean) {
+        prefs.edit().putBoolean(KEY_TILE_KEEP_ALIVE, active).apply()
+    }
+    fun shouldKeepHceAlive(): Boolean =
+        getActiveHceCardId().isNotEmpty() && (isBackgroundEmulationEnabled() || isTileKeepAliveActive())
 
     fun isStopHceOnLockEnabled(): Boolean = prefs.getBoolean(KEY_STOP_HCE_ON_LOCK, false)
     fun setStopHceOnLockEnabled(enabled: Boolean) {
@@ -468,5 +477,6 @@ class VaultStore(context: Context) {
         private const val KEY_M1_CUSTOM_KEYS = "m1_custom_keys_json"
         private const val KEY_M1_USE_DEFAULTS = "m1_use_default_keys"
         private const val KEY_VAULT_INITIALIZED = "vault_initialized"
+        private const val KEY_TILE_KEEP_ALIVE = "tile_hce_keep_alive"
     }
 }

@@ -99,6 +99,7 @@ export function createProToolsController(ctx) {
     clearLabInspectResult,
     shouldRememberTemplateDraft,
     onInlineFormMutated,
+    setFormStatus,
     emitHaptic,
     syncBackInterceptor,
     syncPageScrollLock,
@@ -145,6 +146,8 @@ export function createProToolsController(ctx) {
     if (!node) return;
     node.textContent = text;
     node.dataset.state = state;
+    node.classList.toggle("is-error", state === "error");
+    node.classList.toggle("is-ok", state === "ok");
     node.hidden = !text;
   }
 
@@ -153,11 +156,11 @@ export function createProToolsController(ctx) {
       ["ntag-pwd-set-btn", "ntag_set_pwd", "设置保护", "等待贴卡…"],
       ["ntag-pwd-clear-btn", "ntag_clear_pwd", "解除保护", "等待贴卡…"],
       ["ntag-pwd-verify-btn", "ntag_verify_pwd", "验证密码", "等待贴卡…"],
-      ["ntag-read-pages-btn", "ntag_dump", "读取全部内存页", "等待贴卡…"],
+      ["ntag-dump-btn", "ntag_dump", "读取全部内存页", "等待贴卡…"],
       ["ntag-write-page-btn", "ntag_write_page", "写入单页", "等待贴卡…"],
       ["ntag-write-bin-btn", "ntag_write_dump", "安全回写用户页", "等待贴卡…"],
       ["m1-read-btn", "m1_read", "贴卡解密读取", "等待 M1 卡…"],
-      ["m1-write-cuid-btn", "m1_write_cuid", "写入 0 块 UID", "等待 CUID 卡…"],
+      ["m1-cuid-btn", "m1_write_cuid", "写入 0 块 UID", "等待 CUID 卡…"],
       ["m1-write-dump-btn", "m1_write_dump", "写入已载入 Dump", "等待目标卡…"],
       ["apdu-run-btn", "raw_apdu", "贴卡发送指令", "等待贴卡…"],
       ["uid-auto-listen-btn", "uid_auto", "开启 UID 触发监听", "监听中（再点停止）"],
@@ -211,7 +214,7 @@ export function createProToolsController(ctx) {
     return true;
   }
 
-  function makeCardShell({ name, kind = "url", summary, payloadText, ndefBase64 = "", uid = "", sak = "", atqa = "", aarPkg = "", multiRecords: recs = null, autoSteps: steps = null, theme = "glacier" }) {
+  function makeCardShell({ name, kind = "url", summary, payloadText, ndefBase64 = "", uid = "", sak = "", atqa = "", ats = "", btMac = "", btName = "", aarPkg = "", multiRecords: recs = null, autoSteps: steps = null, theme = "glacier" }) {
     return {
       id: generateCardId(),
       name: String(name || "NFC 卡片").trim().slice(0, 32),
@@ -222,6 +225,9 @@ export function createProToolsController(ctx) {
       uid: String(uid || "").trim(),
       sak: String(sak || "").trim(),
       atqa: String(atqa || "").trim(),
+      ats: String(ats || "").trim(),
+      btMac: String(btMac || "").trim(),
+      btName: String(btName || "").trim(),
       aarPkg: String(aarPkg || "").trim(),
       multiRecords: recs,
       autoSteps: steps,
@@ -379,6 +385,7 @@ export function createProToolsController(ctx) {
   sub.scenes = createProScenesController({
     el,
     showToast,
+    setFormStatus,
     emitHaptic,
     makeCardShell,
     onInlineFormMutated,
@@ -474,7 +481,16 @@ export function createProToolsController(ctx) {
     onM1KeyDictFile(res) { sub.hardware?.handleM1KeyDictFile?.(res); },
     onAutomationResult(res) {
       if (!res) return;
-      showToast(res.message || (res.ok ? "组合任务已执行" : "组合任务执行受限"), !res.ok);
+      const msg = res.message || (res.ok ? "组合任务已执行" : "组合任务执行受限");
+      if (!res.ok && !res.cancelled) {
+        const tip = el("wallet-tip");
+        if (tip && tip.hidden) {
+          tip.hidden = false;
+          tip.textContent = msg;
+          setTimeout(() => { if (tip.textContent === msg) { tip.hidden = true; tip.textContent = ""; } }, 5000);
+        }
+      }
+      showToast(msg, !res.ok);
     },
     onMfdFile(res) { sub.hardware?.handleMfdFile?.(res); },
     onNtagBinFile(res) { sub.hardware?.handleNtagBinFile?.(res); },

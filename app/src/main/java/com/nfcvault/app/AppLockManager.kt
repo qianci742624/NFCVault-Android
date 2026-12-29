@@ -51,20 +51,49 @@ class AppLockManager(context: Context) {
     fun onAppBackgrounded() {
         if (!isEnabled()) return
         synchronized(sessionLock) {
-            backgroundSinceMs = SystemClock.elapsedRealtime()
+            val now = SystemClock.elapsedRealtime()
+            val (nextUnlocked, nextBg) = transitionOnBackground(unlockedOnce, backgroundSinceMs, now)
+            unlockedOnce = nextUnlocked
+            backgroundSinceMs = nextBg
+        }
+    }
+
+    /**
+     * Immediately re-locks the session (used by single-shot widget/shortcut/tile trampolines
+     * so the home screen widget never remains unmasked after a trampoline action completes).
+     */
+    fun relockNow() {
+        if (!isEnabled()) return
+        synchronized(sessionLock) {
+            unlockedOnce = false
+            backgroundSinceMs = 0L
+        }
+    }
+
+    fun onHostDestroyed(activity: FragmentActivity) {
+        synchronized(sessionLock) {
+            if (promptShowing && activePromptHostId == System.identityHashCode(activity)) {
+                promptShowing = false
+                activePromptHostId = 0
+            }
         }
     }
 
     fun needsUnlockOnResume(): Boolean {
         if (!isEnabled()) return false
         synchronized(sessionLock) {
-            return evaluateNeedsUnlock(
+            val needs = evaluateNeedsUnlock(
                 enabled = true,
                 unlockedOnce = unlockedOnce,
                 backgroundSinceMs = backgroundSinceMs,
                 nowMs = SystemClock.elapsedRealtime(),
                 isSafeDeactivation = false,
             )
+            if (needs) {
+                unlockedOnce = false
+                backgroundSinceMs = 0L
+            }
+            return needs
         }
     }
 
@@ -88,8 +117,6 @@ class AppLockManager(context: Context) {
             onUnlocked()
             return
         }
-        if (promptShowing) return
-
         val authState = checkAuthAvailability(activity)
         if (authState != AuthState.AVAILABLE) {
             // Fail-Closed：系统认证不可用时严禁放行
@@ -103,7 +130,19 @@ class AppLockManager(context: Context) {
             return
         }
 
-        promptShowing = true
+        val acquired = synchronized(sessionLock) {
+            if (promptShowing) {
+                false
+            } else {
+                promptShowing = true
+                activePromptHostId = System.identityHashCode(activity)
+                true
+            }
+        }
+        if (!acquired) {
+            onDenied("身份验证正在进行中，请先完成当前验证", false)
+            return
+        }
         val executor = ContextCompat.getMainExecutor(activity)
         val prompt = BiometricPrompt(
             activity,
@@ -112,6 +151,7 @@ class AppLockManager(context: Context) {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     synchronized(sessionLock) {
                         promptShowing = false
+                        activePromptHostId = 0
                         unlockedOnce = true
                         backgroundSinceMs = 0L
                     }
@@ -121,6 +161,7 @@ class AppLockManager(context: Context) {
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     synchronized(sessionLock) {
                         promptShowing = false
+                        activePromptHostId = 0
                         unlockedOnce = false
                     }
                     val msg = errString.toString().ifBlank { "身份验证未通过，无法访问卡包" }
@@ -142,6 +183,7 @@ class AppLockManager(context: Context) {
         } catch (e: Exception) {
             synchronized(sessionLock) {
                 promptShowing = false
+                activePromptHostId = 0
                 unlockedOnce = false
             }
             onDenied("无法调起身份验证：${e.message ?: "未知错误"}", true)
@@ -163,6 +205,30 @@ class AppLockManager(context: Context) {
         private var unlockedOnce: Boolean = false
         @Volatile
         private var promptShowing: Boolean = false
+        @Volatile
+        private var activePromptHostId: Int = 0
+
+        /**
+         * Pure background transition (JVM-testable):
+         * - If already locked (`!unlockedOnce`), stay locked and never refresh `backgroundSinceMs`.
+         * - If previously unlocked but already timed out (>= LOCK_TIMEOUT_MS), latch `unlockedOnce = false`
+         *   so a subsequent onStop() cannot reset the 60s countdown and bypass AppLock.
+         */
+        internal fun transitionOnBackground(
+            unlockedOnce: Boolean,
+            backgroundSinceMs: Long,
+            nowMs: Long,
+        ): Pair<Boolean, Long> {
+            if (!unlockedOnce) return false to 0L
+            if (backgroundSinceMs > 0L) {
+                val elapsed = nowMs - backgroundSinceMs
+                if (elapsed < 0L || elapsed >= LOCK_TIMEOUT_MS) {
+                    return false to 0L
+                }
+                return true to backgroundSinceMs
+            }
+            return true to nowMs
+        }
 
         internal fun evaluateNeedsUnlock(
             enabled: Boolean,

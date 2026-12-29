@@ -26,10 +26,17 @@ export function createProScenesController(ctx) {
   const {
     el,
     showToast,
+    setFormStatus,
     emitHaptic,
     makeCardShell,
     onInlineFormMutated,
   } = ctx;
+
+  function reportSceneError(msg) {
+    setFormStatus?.(msg, true);
+    showToast(msg, true);
+    return null;
+  }
 
   let navAppKey = "amap_web";
   let moveModeKey = "tel";
@@ -88,14 +95,12 @@ export function createProScenesController(ctx) {
     const uri = (el("tpl-app-uri")?.value || "").trim();
     const pkg = (el("tpl-app-pkg")?.value || "").trim();
     if (!uri && !pkg) {
-      showToast("请至少填写直达深链或 Android 应用包名", true);
-      return null;
+      return reportSceneError("请至少填写直达深链或 Android 应用包名");
     }
     const recs = uri ? [{ type: "url", value1: uri }] : [];
     const b64 = bridge?.encodeMultiNdef?.(JSON.stringify(recs), pkg) || "";
     if (!b64) {
-      showToast("编码失败，请检查深链或包名格式（包名需含小数点）", true);
-      return null;
+      return reportSceneError("编码失败，请检查深链或包名格式（包名需含小数点）");
     }
     const presetTheme = APP_LAUNCH_PRESETS[appPresetKey]?.theme || "alipay";
     return makeCardShell({
@@ -125,10 +130,9 @@ export function createProScenesController(ctx) {
     const dest = (el("tpl-nav-dest")?.value || "").trim();
     const coordsRaw = (el("tpl-nav-coords")?.value || "").trim().replace(/，/g, ",");
     const parts = coordsRaw ? coordsRaw.split(",").map((s) => s.trim()) : [];
-    const hasCoords = parts.length === 2 && !Number.isNaN(Number(parts[0])) && !Number.isNaN(Number(parts[1]));
+    const hasCoords = parts.length === 2 && parts[0].length > 0 && parts[1].length > 0 && Number.isFinite(Number(parts[0])) && Number.isFinite(Number(parts[1]));
     if (!dest && !hasCoords) {
-      showToast("请输入目的地名称或经纬度坐标", true);
-      return null;
+      return reportSceneError("请输入目的地名称或经纬度坐标");
     }
     let uri = "";
     let aar = "";
@@ -166,8 +170,7 @@ export function createProScenesController(ctx) {
       ? (bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "url", value1: uri }]), aar) || "")
       : (bridge?.encodeNdef?.("url", uri, "") || "");
     if (!b64) {
-      showToast("导航卡片编码失败", true);
-      return null;
+      return reportSceneError("导航卡片编码失败");
     }
     const name = String(overrideName || el("card-name")?.value || "").trim() || `导航 · ${dest || coordsRaw}`;
     return makeCardShell({
@@ -185,14 +188,12 @@ export function createProScenesController(ctx) {
     const mac = (el("tpl-bt-mac")?.value || "").trim();
     const clean = mac.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
     if (clean.length !== 12) {
-      showToast("请输入 12 位十六进制蓝牙 MAC 地址（如 AA:BB:CC:DD:EE:FF）", true);
-      return null;
+      return reportSceneError("请输入 12 位十六进制蓝牙 MAC 地址（如 AA:BB:CC:DD:EE:FF）");
     }
     const devName = (el("tpl-bt-devname")?.value || "").trim();
     const b64 = bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "bluetooth", value1: clean, value2: devName }]), "") || "";
     if (!b64) {
-      showToast("蓝牙 OOB 编码失败", true);
-      return null;
+      return reportSceneError("蓝牙 OOB 编码失败");
     }
     const formattedMac = clean.replace(/(..)(?=.)/g, "$1:");
     const name = String(overrideName || el("card-name")?.value || "").trim() || (devName ? `蓝牙 · ${devName}` : `蓝牙 ${formattedMac.slice(-5)}`);
@@ -224,8 +225,7 @@ export function createProScenesController(ctx) {
   function buildMoveCarCard(overrideName = "") {
     const phone = (el("tpl-move-phone")?.value || "").trim();
     if (!phone) {
-      showToast("请输入联系电话", true);
-      return null;
+      return reportSceneError("请输入联系电话");
     }
     const body = (el("tpl-move-body")?.value || "").trim();
     const uri = moveModeKey === "sms"
@@ -233,8 +233,7 @@ export function createProScenesController(ctx) {
       : `tel:${phone}`;
     const b64 = bridge?.encodeNdef?.("url", uri, "") || "";
     if (!b64) {
-      showToast("联系卡片编码失败", true);
-      return null;
+      return reportSceneError("联系卡片编码失败");
     }
     const name = String(overrideName || el("card-name")?.value || "").trim() || (moveModeKey === "sms" ? `快捷短信 · ${phone}` : `快捷拨号 · ${phone}`);
     return makeCardShell({
@@ -267,23 +266,20 @@ export function createProScenesController(ctx) {
     if (homeModeKey === "shortcut") {
       const sc = (el("tpl-home-sc-name")?.value || "").trim();
       if (!sc) {
-        showToast("请输入快捷指令名称", true);
-        return null;
+        return reportSceneError("请输入快捷指令名称");
       }
       uri = `shortcuts://run-shortcut?name=${encodeURIComponent(sc)}`;
       defaultName = `指令 · ${sc}`;
     } else {
       uri = (el("tpl-home-wh-url")?.value || "").trim();
       if (!uri) {
-        showToast("请输入 Webhook 或自动化链接", true);
-        return null;
+        return reportSceneError("请输入 Webhook 或自动化链接");
       }
       defaultName = "智能家居场景";
     }
     const b64 = bridge?.encodeNdef?.("url", uri, "") || "";
     if (!b64) {
-      showToast("智能家居卡片编码失败", true);
-      return null;
+      return reportSceneError("智能家居卡片编码失败");
     }
     const name = String(overrideName || el("card-name")?.value || "").trim() || defaultName;
     return makeCardShell({
@@ -394,6 +390,14 @@ export function createProScenesController(ctx) {
       }
 
       card.append(head, valControl);
+      if (step.type === "broadcast") {
+        const val2 = document.createElement("input");
+        val2.type = "text";
+        val2.placeholder = "可选附加参数 payload（将作为 extra 传入广播）";
+        val2.value = step.value2 || "";
+        val2.addEventListener("input", () => { step.value2 = val2.value; onInlineFormMutated?.(); });
+        card.append(val2);
+      }
       list.append(card);
     });
   }
@@ -411,7 +415,7 @@ export function createProScenesController(ctx) {
   });
 
   el("auto-add-step")?.addEventListener("click", () => {
-    if (autoSteps.length >= 10) return showToast("单张任务卡最多添加 10 步动作", true);
+    if (autoSteps.length >= 10) return reportSceneError("单张任务卡最多添加 10 步动作");
     autoSteps.push({ type: "toast", value1: "", value2: "" });
     renderAutoSteps();
   });
@@ -424,7 +428,7 @@ export function createProScenesController(ctx) {
 
   el("auto-test-btn")?.addEventListener("click", () => {
     const valid = collectValidAutoSteps();
-    if (!valid.length) return showToast("请至少填写一步有效动作", true);
+    if (!valid.length) return reportSceneError("请至少填写一步有效动作");
     const title = (el("card-name")?.value || "").trim() || "组合任务测试";
     bridge?.runAutomationStepsAsync?.(JSON.stringify(valid), title);
   });
@@ -432,16 +436,14 @@ export function createProScenesController(ctx) {
   function buildAutoTaskCard(overrideName = "") {
     const valid = collectValidAutoSteps();
     if (!valid.length) {
-      showToast("请至少填写一步有效动作", true);
-      return null;
+      return reportSceneError("请至少填写一步有效动作");
     }
     const name = String(overrideName || el("card-name")?.value || "").trim() || `组合任务 (${valid.length}步)`;
     const id = generateCardId();
     const triggerUri = `nfcvault://auto/${id}`;
     const b64 = bridge?.encodeNdef?.("url", triggerUri, "") || "";
     if (!b64) {
-      showToast("组合任务 NDEF 编码失败", true);
-      return null;
+      return reportSceneError("组合任务 NDEF 编码失败");
     }
     const stepLabels = valid.map((s) => {
       const m = AUTO_STEP_TYPES.find((t) => t.value === s.type);
@@ -595,7 +597,7 @@ export function createProScenesController(ctx) {
       return null;
     }
     const b64 = bridge?.encodeNdef?.("url", built.uri, "") || "";
-    if (!b64) return null;
+    if (!b64) return reportSceneError("付款链接 NDEF 编码失败，请检查链接格式");
     const cfg = PAYMENT_PROVIDER_CONFIG[provider] || PAYMENT_PROVIDER_CONFIG.paypal;
     const name = String(overrideName || el("card-name")?.value || "").trim() || `${cfg.label} 收款`;
     return makeCardShell({ name, kind: "url", summary: built.uri, payloadText: built.uri, ndefBase64: b64, theme: "sand" });
@@ -611,7 +613,7 @@ export function createProScenesController(ctx) {
       return null;
     }
     const b64 = bridge?.encodeNdef?.("url", built.uri, "") || "";
-    if (!b64) return null;
+    if (!b64) return reportSceneError("快捷链接 NDEF 编码失败，请检查输入");
     const defName = qlModeKey === "social" ? `${provider.toUpperCase()} 主页` : `搜索 · ${val.trim().slice(0, 14)}`;
     const name = String(overrideName || el("card-name")?.value || "").trim() || defName;
     return makeCardShell({ name, kind: "url", summary: built.uri, payloadText: built.uri, ndefBase64: b64, theme: "glacier" });
@@ -630,7 +632,7 @@ export function createProScenesController(ctx) {
       return null;
     }
     const b64 = bridge?.encodeMultiNdef?.(JSON.stringify(built.records), "") || "";
-    if (!b64) return null;
+    if (!b64) return reportSceneError("紧急信息卡片编码失败");
     const iceName = (el("tpl-ice-name")?.value || "").trim();
     const name = String(overrideName || el("card-name")?.value || "").trim() || (iceName ? `ICE · ${iceName}` : "紧急联系卡");
     return makeCardShell({
@@ -664,7 +666,7 @@ export function createProScenesController(ctx) {
       return null;
     }
     const b64 = bridge?.encodeNdef?.("text", built.text, "") || "";
-    if (!b64) return null;
+    if (!b64) return reportSceneError("3D 耗材标签编码失败");
     const defName = (el("tpl-3d-name")?.value || "").trim() || `${el("tpl-3d-material")?.value || "PLA"} 耗材`;
     const name = String(overrideName || el("card-name")?.value || "").trim() || defName;
     return makeCardShell({
@@ -701,7 +703,7 @@ export function createProScenesController(ctx) {
     if (sceneKey === "pay-link") return Boolean((el("tpl-pay-handle")?.value || "").trim());
     if (sceneKey === "quick-link") return Boolean((el("tpl-ql-query")?.value || "").trim() || (el("tpl-ql-handle")?.value || "").trim());
     if (sceneKey === "ice-card") return ["tpl-ice-name", "tpl-ice-medical", "tpl-ice-phone", "tpl-ice-note"].some((id) => Boolean((el(id)?.value || "").trim()));
-    if (sceneKey === "print-tag") return ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min"].some((id) => Boolean((el(id)?.value || "").trim()));
+    if (sceneKey === "print-tag") return ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max", "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight"].some((id) => Boolean((el(id)?.value || "").trim()));
     return false;
   }
 
@@ -763,7 +765,7 @@ export function createProScenesController(ctx) {
       return true;
     }
     if (toolKey === "print-tag") {
-      for (const id of ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max", "tpl-3d-diameter", "tpl-3d-density", "tpl-3d-weight"]) {
+      for (const id of ["tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max", "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight"]) {
         if (el(id)) el(id).value = "";
       }
       updatePrintTagPreview();

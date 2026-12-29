@@ -1,9 +1,10 @@
 /**
- * history.mjs — 读取历史管理（脱敏摘要展示 + 本机私有目录轻量持久化回填）。
+ * history.mjs — 读取历史管理（脱敏摘要持久化 + 会话内内存态回填快照）。
  * 规则：
- * - HISTORY_LOG_KEY 仅存脱敏摘要（卡号尾号、时间、类型、芯片/协议、字节数），列表默认脱敏展示；
- * - HISTORY_SNAPSHOTS_KEY 仅在应用私有本地存储持久化普通 NFC 标签（非银行卡/交通卡）的回填快照，重启后仍可一键回填；
- * - 银行卡 / 交通卡信息（transitInfo）不进入读取历史列表，也绝不写入本地持久化快照。
+ * - HISTORY_LOG_KEY 仅存脱敏摘要（卡号尾号、时间、类型、芯片/协议、字节数），不存明文密码、完整卡号或 NDEF 负载；
+ * - 回填快照（含完整 UID / NDEF / Wi-Fi 密码）仅保存在进程内存中（重启即清），绝不写入未加密的 localStorage；
+ * - 启动时自动清除旧版本遗留的明文 localStorage[HISTORY_SNAPSHOTS_KEY]；
+ * - 银行卡 / 交通卡信息（transitInfo）不进入读取历史列表，也绝不留存快照。
  */
 
 import { logError } from "./storage.mjs";
@@ -137,23 +138,13 @@ export function createHistoryStore(storage = globalThis.localStorage) {
     entries = [];
   }
 
-  // Hydrate persisted refill snapshots for existing entries (normal NFC tags only)
+  // Security: scrub any legacy plaintext refill snapshots from unencrypted localStorage on startup
   try {
-    const rawSnaps = JSON.parse(storage?.getItem?.(HISTORY_SNAPSHOTS_KEY) || "{}");
-    if (rawSnaps && typeof rawSnaps === "object" && !Array.isArray(rawSnaps)) {
-      const validIds = new Set(entries.map((e) => e.id));
-      let pruned = false;
-      for (const [id, snap] of Object.entries(rawSnaps)) {
-        if (!validIds.has(id) || !snap || typeof snap !== "object" || snap.transitInfo) {
-          pruned = true;
-          continue;
-        }
-        sessionSnapshots.set(id, buildRefillSnapshot(snap));
-      }
-      if (pruned) saveSnapshots();
+    if (storage?.getItem?.(HISTORY_SNAPSHOTS_KEY) != null) {
+      storage?.removeItem?.(HISTORY_SNAPSHOTS_KEY);
     }
   } catch (err) {
-    logError("history.loadSnapshots", err);
+    logError("history.scrubLegacySnapshots", err);
   }
 
   function save() {
@@ -166,44 +157,22 @@ export function createHistoryStore(storage = globalThis.localStorage) {
     }
   }
 
-  function saveSnapshots() {
-    try {
-      const out = {};
-      let kept = 0;
-      for (const entry of entries) {
-        if (kept >= HISTORY_SNAPSHOT_MAX) break;
-        const snap = sessionSnapshots.get(entry.id);
-        if (!snap || snap._memoryOnly) continue;
-        const serialized = JSON.stringify(snap);
-        if (serialized.length > MAX_SINGLE_SNAPSHOT_CHARS) continue;
-        out[entry.id] = snap;
-        kept += 1;
-      }
-      storage?.setItem?.(HISTORY_SNAPSHOTS_KEY, JSON.stringify(out));
-      return true;
-    } catch (err) {
-      logError("history.saveSnapshots", err);
-      return false;
-    }
-  }
-
   function record(info) {
     if (!enabled || !info) return null;
-    // Bank / transit cards must never appear in read history or persist to storage
     if (info?.transitInfo?.ok) return null;
     const id = `h_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const entry = buildPersistedHistoryEntry(info, id, Date.now());
     entries = [entry, ...entries].slice(0, HISTORY_MAX_ITEMS);
 
+    // Keep full refill snapshot strictly in process memory (never written to plaintext localStorage)
     const snap = buildRefillSnapshot(info);
     sessionSnapshots.set(id, snap);
 
-    const activeIds = new Set(entries.map((e) => e.id));
+    const activeIds = new Set(entries.slice(0, HISTORY_SNAPSHOT_MAX).map((e) => e.id));
     for (const key of sessionSnapshots.keys()) {
       if (!activeIds.has(key)) sessionSnapshots.delete(key);
     }
     save();
-    saveSnapshots();
     return entry;
   }
 
