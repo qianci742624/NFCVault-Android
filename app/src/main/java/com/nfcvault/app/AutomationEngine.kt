@@ -471,7 +471,8 @@ object AutomationEngine {
                     }
                     "open_url" -> {
                         if (v1.isNotEmpty()) {
-                            val fixed = normalizeAllowedUrl(v1) ?: run {
+                            val fixed = normalizeAllowedUrl(v1)
+                            if (fixed == null) {
                                 notes.add("已拦截不允许的链接")
                                 failed += 1
                                 continue
