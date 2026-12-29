@@ -127,7 +127,8 @@ export function createProBatchController(ctx) {
     }
     const idx = serialMachine.index;
     const val = serialMachine.queue[idx];
-    const b64 = bridge?.encodeNdef?.(serialKind, val, "") || "";
+    const encodeKind = serialMachine.kind || serialKind;
+    const b64 = bridge?.encodeNdef?.(encodeKind, val, "") || "";
     if (!b64) {
       applySerialTransition({ type: "ENCODE_FAIL" });
       setStatus("serial-status", `第 ${idx + 1} 条编码失败（${val}），请修正或点击跳过`, "error");
@@ -298,7 +299,7 @@ export function createProBatchController(ctx) {
     stopProTools(true);
     clearSerialTimer();
     const nextBatchId = `b${++serialBatchSeq}_${Date.now().toString(36)}`;
-    applySerialTransition({ type: "START", items: built.items, batchId: nextBatchId });
+    applySerialTransition({ type: "START", items: built.items, batchId: nextBatchId, kind: serialKind });
     if (el("serial-log")) el("serial-log").replaceChildren();
     armCurrentSerialItem(nextBatchId);
   });
@@ -372,10 +373,25 @@ export function createProBatchController(ctx) {
     setStatus("serial-status", res.message || "已导出 CSV 清单", "ok");
   }
 
+  function handleReaderUnavailable(info) {
+    if (!serialMachine.active) return false;
+    const hasScoped = Boolean(info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId));
+    if (hasScoped) {
+      if (info.mode && info.mode !== "write") return false;
+      if (info.writeSessionId && info.writeSessionId !== serialMachine.attemptSessionId) return false;
+    }
+    clearSerialTimer();
+    applySerialTransition({ type: "ARM_FAIL" });
+    syncSerialUi();
+    setStatus("serial-status", "NFC 读卡器启动失败，已暂停批量写入（进度已保留，可继续写入）", "error");
+    return true;
+  }
+
   return {
     isSerialActive: () => Boolean(serialMachine.active),
     stopBatchSerial,
     handleBatchSerialTagWritten,
+    handleReaderUnavailable,
     clearBatchInputs,
     handleSerialCsvFile,
   };

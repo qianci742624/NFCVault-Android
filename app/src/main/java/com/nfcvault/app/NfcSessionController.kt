@@ -747,6 +747,15 @@ internal class NfcSessionController(
                     currentRoutingKey = "reader"
                 } catch (e: Exception) {
                     Log.w(TAG, "enableReaderMode failed", e)
+                    val failedPayload = JSONObject()
+                    synchronized(this) {
+                        failedPayload.put("mode", nfcMode)
+                        if (pendingWriteLabel.isNotEmpty()) failedPayload.put("writeLabel", pendingWriteLabel)
+                        if (pendingWriteSessionId.isNotEmpty()) failedPayload.put("writeSessionId", pendingWriteSessionId)
+                        if (proToolMode.isNotEmpty()) failedPayload.put("proTool", proToolMode)
+                        if (proToolSessionId.isNotEmpty()) failedPayload.put("proSessionId", proToolSessionId)
+                        if (scanSessionId.isNotEmpty()) failedPayload.put("scanSessionId", scanSessionId)
+                    }
                     readerModeActive = false
                     cancelWrite()
                     clearProToolInternal()
@@ -754,7 +763,7 @@ internal class NfcSessionController(
                     nfcMode = MODE_IDLE
                     currentRoutingKey = ""
                     pushHardwareStatus()
-                    dispatchEvent("onReaderUnavailable", "{}")
+                    dispatchEvent("onReaderUnavailable", failedPayload.toString())
                 }
             } else {
                 currentRoutingKey = "reader"

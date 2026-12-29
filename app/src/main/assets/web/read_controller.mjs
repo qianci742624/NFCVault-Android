@@ -1083,5 +1083,16 @@ export function createReadController(ctx) {
     renderInlineHistory,
     getActiveReadScanSessionId: () => activeReadScanSessionId,
     clearActiveReadScanSessionId: () => { activeReadScanSessionId = ""; },
+    handleReaderUnavailable(info) {
+      const hasScoped = Boolean(info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId));
+      if (hasScoped) {
+        if (info.mode && info.mode !== "read") return false;
+        if (info.scanSessionId && activeReadScanSessionId && info.scanSessionId !== activeReadScanSessionId) return false;
+      }
+      activeReadScanSessionId = "";
+      hwState.scanMode = false;
+      updateScanUi();
+      return true;
+    },
   };
 }

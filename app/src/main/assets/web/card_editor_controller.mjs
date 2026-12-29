@@ -4,7 +4,6 @@
  */
 import { bridge, hwState } from "./nfc.mjs";
 import { logError, validateCardEncoding } from "./storage.mjs";
-import { cleanupOrphanBgImages } from "./storage.mjs";
 import { parseSharedLinkText } from "./lab.mjs";
 import {
   CARD_THEMES,
@@ -175,6 +174,7 @@ export function createCardEditorController(ctx) {
     appState.bgEditorOpen = true;
     el("bg-editor-backdrop").classList.add("is-open");
     el("bg-editor-backdrop").setAttribute("aria-hidden", "false");
+    el("bg-editor-sheet").scrollTop = 0;
     el("bg-editor-sheet").classList.add("is-open");
     el("bg-editor-sheet").setAttribute("aria-hidden", "false");
     syncBackInterceptor();
@@ -433,19 +433,32 @@ export function createCardEditorController(ctx) {
 
     el("edit-write-tag").hidden = !card.ndefBase64;
 
+    const uidGroup = el("edit-uid-group");
+    const uidPrimarySlot = el("edit-uid-primary-slot");
+    const moreFieldsBody = el("edit-more-fields-body");
+    if (uidGroup && uidPrimarySlot && moreFieldsBody) {
+      if (model.mode === "uid") {
+        uidPrimarySlot.append(uidGroup);
+      } else {
+        moreFieldsBody.prepend(uidGroup);
+      }
+    }
+    if (el("edit-aar-wrap")) el("edit-aar-wrap").hidden = model.mode !== "url";
+    const moreSummaryParts = [];
+    if (model.mode !== "uid" && card.uid) moreSummaryParts.push("UID");
+    if (card.group) moreSummaryParts.push(`#${card.group}`);
+    if (model.mode === "url" && model.aarPkg) moreSummaryParts.push("AAR");
+    if (el("edit-more-fields-summary")) {
+      el("edit-more-fields-summary").textContent = moreSummaryParts.length
+        ? `已填：${moreSummaryParts.join(" · ")}`
+        : (model.mode === "uid" ? "分组标签等可选属性" : "卡号 UID、分组标签与可选包名");
+    }
+
     const tileBtn = el("edit-set-tile");
     if (tileBtn) {
       const isTile = card.id === (bridge?.getQuickTileCardId?.() || hwState.quickTileCardId || "");
       tileBtn.hidden = !card.ndefBase64;
       tileBtn.textContent = isTile ? "已设为磁贴" : "设为磁贴卡";
-    }
-    const pinBtn = el("edit-toggle-pin");
-    if (pinBtn) {
-      pinBtn.textContent = card.pinned ? "取消置顶" : "置顶卡片";
-    }
-    const scBtn = el("edit-pin-shortcut");
-    if (scBtn) {
-      scBtn.hidden = !card.ndefBase64 && !card.payloadText;
     }
 
     const uidBtn = el("edit-sim-uid");
@@ -459,11 +472,16 @@ export function createCardEditorController(ctx) {
     }
 
     if (el("edit-appearance-fold")) el("edit-appearance-fold").open = false;
+    if (el("edit-more-fields-fold")) el("edit-more-fields-fold").open = false;
+    if (el("edit-more-actions-fold")) el("edit-more-actions-fold").open = false;
     updateEditAppearanceDot();
+    const sheetEl = el("edit-sheet");
+    if (sheetEl) sheetEl.scrollTop = 0;
     el("edit-backdrop").classList.add("is-open");
     el("edit-backdrop").setAttribute("aria-hidden", "false");
-    el("edit-sheet").classList.add("is-open");
-    el("edit-sheet").setAttribute("aria-hidden", "false");
+    sheetEl.classList.add("is-open");
+    sheetEl.setAttribute("aria-hidden", "false");
+    requestAnimationFrame(() => { if (sheetEl) sheetEl.scrollTop = 0; });
     syncBackInterceptor();
   }
 
@@ -854,18 +872,6 @@ export function createCardEditorController(ctx) {
     if (Date.now() - cardMenuOpenedAt < 160) return;
     const card = appState.cards.find((c) => c.id === cardMenuCardId);
     closeCardMenu();
-    if (card) requestDesktopShortcut(card);
-  });
-
-  el("edit-toggle-pin")?.addEventListener("click", () => {
-    if (!appState.editingCardId) return;
-    toggleCardPinned(appState.editingCardId);
-    const c = appState.cards.find((x) => x.id === appState.editingCardId);
-    if (c && el("edit-toggle-pin")) el("edit-toggle-pin").textContent = c.pinned ? "取消置顶" : "置顶卡片";
-  });
-
-  el("edit-pin-shortcut")?.addEventListener("click", () => {
-    const card = appState.cards.find((c) => c.id === appState.editingCardId);
     if (card) requestDesktopShortcut(card);
   });
 

@@ -502,8 +502,44 @@ export function createProToolsController(ctx) {
     onApduPacket(pkt) { sub.automation?.handleApduPacket?.(pkt); },
   });
 
+  function handleReaderUnavailable(info) {
+    let handled = Boolean(sub.batch?.handleReaderUnavailable?.(info));
+    if (activeProTool) {
+      const hasScoped = Boolean(info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId));
+      const matchesPro = !hasScoped || (
+        (!info.mode || info.mode === "pro_tool") &&
+        (!info.proSessionId || info.proSessionId === activeProSessionId)
+      );
+      if (matchesPro) {
+        const failedTool = activeProTool;
+        activeProTool = "";
+        activeProSessionId = "";
+        syncProButtons();
+        const statusMap = {
+          tag_checkup: "checkup-status",
+          ntag_set_pwd: "ntag-pwd-status",
+          ntag_clear_pwd: "ntag-pwd-status",
+          ntag_verify_pwd: "ntag-pwd-status",
+          ntag_dump: "ntag-page-status",
+          ntag_write_page: "ntag-page-status",
+          ntag_write_dump: "ntag-page-status",
+          m1_read: "m1-status",
+          m1_write_cuid: "m1-status",
+          m1_write_dump: "m1-status",
+          raw_apdu: "apdu-status",
+          uid_auto: "uid-auto-status",
+        };
+        const stId = statusMap[failedTool];
+        if (stId) setStatus(stId, "NFC 读卡器启动失败，请检查系统 NFC 后重试", "error");
+        handled = true;
+      }
+    }
+    return handled;
+  }
+
   return {
     stopProTools,
+    handleReaderUnavailable,
     buildInlineSceneCard: (k, name) => sub.scenes?.buildInlineSceneCard?.(k, name) ?? null,
     hasInlineSceneInput: (k) => Boolean(sub.scenes?.hasInlineSceneInput?.(k)),
     clearToolPaneInputs,

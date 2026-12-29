@@ -149,6 +149,12 @@ html {
   -webkit-font-smoothing: antialiased;
   max-width: 100%;
   overflow-x: clip;
+  scrollbar-width: none;
+}
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+.bottom-sheet::-webkit-scrollbar {
+  display: none;
 }
 
 body {
@@ -330,7 +336,6 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   touch-action: pan-y;
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
-  will-change: transform;
 }
 
 /* True Google Wallet tight overlap: every upper card reveals a crisp ~68px header strip */
@@ -962,6 +967,7 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
   width: min(520px, 100vw);
   max-height: 86dvh;
   overflow-y: auto;
+  scrollbar-width: none;
   background: var(--surface);
   border-top-left-radius: 26px;
   border-top-right-radius: 26px;
@@ -1199,6 +1205,7 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
   z-index: 99 !important;
   transition: none !important;
   touch-action: none !important;
+  will-change: transform;
   cursor: grabbing;
   opacity:.94;
 }
@@ -1513,6 +1520,7 @@ section.tab-panel.is-active {
   background: transparent;
 }
 .focus-card .card-wave-badge .nfc-wave-icon {
+  transition: none;
   opacity: 0.65;
   animation: none;
 }

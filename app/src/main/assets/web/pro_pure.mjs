@@ -74,6 +74,7 @@ export function createSerialQueueState(overrides = {}) {
   return {
     active: false,
     phase: "idle", // idle | waiting | transitioning | paused_unverified | paused_error | paused_encode
+    kind: "url",
     queue: [],
     index: 0,
     batchId: "",
@@ -158,6 +159,7 @@ export function transitionSerialQueue(prevState, event) {
       state: createSerialQueueState({
         active: items.length > 0,
         phase: items.length > 0 ? "transitioning" : "idle",
+        kind: event.kind === "text" ? "text" : "url",
         queue: items,
         index: 0,
         batchId: String(event.batchId || ""),

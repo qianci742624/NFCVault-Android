@@ -206,9 +206,9 @@ test("1. Card vault transactions: rollback on saveCardsJson failure, safe image 
   const deleted = [];
   const failRes = commitCardsTransaction({
     currentCards: initial,
-    mutator: (draft) => { draft[0].bgImage = "bg_new.jpg"; return draft; },
-    persist: () => false,
-    deleteImage: (n) => deleted.push(n),
+    mutate: (draft) => { draft[0].bgImage = "bg_new.jpg"; return draft; },
+    persistFn: () => false,
+    deleteImageFn: (n) => deleted.push(n),
     candidateImagesToClean: ["bg_old.jpg"],
   });
   assert.equal(failRes.ok, false);
@@ -217,9 +217,9 @@ test("1. Card vault transactions: rollback on saveCardsJson failure, safe image 
 
   const keepShared = commitCardsTransaction({
     currentCards: initial,
-    mutator: (draft) => { draft[1].bgImage = "bg_c2_new.jpg"; return draft; },
-    persist: () => true,
-    deleteImage: (n) => deleted.push(n),
+    mutate: (draft) => { draft[1].bgImage = "bg_c2_new.jpg"; return draft; },
+    persistFn: () => true,
+    deleteImageFn: (n) => deleted.push(n),
     candidateImagesToClean: ["bg_shared.jpg"],
   });
   assert.equal(keepShared.ok, true);
@@ -236,7 +236,8 @@ test("1. Card vault transactions: rollback on saveCardsJson failure, safe image 
   for (const bad of ["", "   ", "{bad json", '{"a":1}', '["not-obj"]', '[{"name":"no-id"}]', "__NFCVAULT_READ_ERROR__:IO"]) {
     const parsed = parseStoredCardsJson(bad);
     assert.equal(parsed.ok, false);
-    assert.equal(parsed.readOnly, true);
+    assert.ok(parsed.error);
+    assert.deepEqual(parsed.cards, []);
   }
   assert.equal(parseStoredCardsJson("[]").ok, true);
   assert.equal(validateCardEncoding({ kind: "url", ndefBase64: "" }).ok, false);
@@ -280,9 +281,8 @@ test("2. Read history: masked summaries only, memory-only refill snapshots, lega
   assert.equal(hsAfterRestart.getSessionSnapshot(entry.id), null, "Memory-only snapshot must clear across restart");
 });
 
-test("3. WebDAV auto-upload scheduler: cancel on disable, skip in read-only, fire once when healthy", () => {
-  let timers = new Map();
-  let seq = 0;
+test("3. WebDAV auto-upload scheduler: cancel on disable, skip in read-only, fire once when healthy", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let enabled = true;
   let readOnly = false;
   let uploads = 0;
@@ -291,26 +291,23 @@ test("3. WebDAV auto-upload scheduler: cancel on disable, skip in read-only, fir
     isValidUrl: () => true,
     isReadOnly: () => readOnly,
     onUpload: () => { uploads += 1; },
-    setTimer: (fn) => { const id = ++seq; timers.set(id, fn); return id; },
-    clearTimer: (id) => timers.delete(id),
     delayMs: 1000,
   });
   sched.schedule();
   enabled = false;
   sched.cancel();
-  assert.equal(timers.size, 0);
-  for (const fn of timers.values()) fn();
+  enabled = true;
+  t.mock.timers.tick(1000);
   assert.equal(uploads, 0);
 
-  enabled = true;
   readOnly = true;
   sched.schedule();
-  for (const fn of [...timers.values()]) fn();
+  t.mock.timers.tick(1000);
   assert.equal(uploads, 0, "Read-only mode must block auto-upload");
 
   readOnly = false;
   sched.schedule();
-  for (const fn of [...timers.values()]) fn();
+  t.mock.timers.tick(1000);
   assert.equal(uploads, 1);
 });
 
@@ -333,10 +330,10 @@ test("4. Write session controller: locks switching, settling retry guard, stale/
   assert.equal(ctrl.resolveCallback({ ok: true, sessionId: s1.session.sessionId, opId: 7, label: "write" }).matched, false);
 
   const snap = { uid: "04:AA:BB:CC", maxSize: 137, writable: true };
-  assert.equal(validateTargetTagSnapshot(snap, { uid: "04:AA:BB:CC", maxSize: 137, writable: true }).ok, true);
-  assert.equal(validateTargetTagSnapshot(snap, { uid: "04:11:22:33", maxSize: 137, writable: true }).ok, false);
-  assert.equal(validateTargetTagSnapshot(snap, { uid: "04:AA:BB:CC", maxSize: 48, writable: true }).ok, false);
-  assert.equal(validateTargetTagSnapshot(snap, { uid: "04:AA:BB:CC", maxSize: 137, writable: false }).ok, false);
+  assert.equal(validateTargetTagSnapshot({ uid: "04:AA:BB:CC", maxSize: 137, writable: true }, snap), "");
+  assert.match(validateTargetTagSnapshot({ uid: "04:11:22:33", maxSize: 137, writable: true }, snap), /不一致/);
+  assert.match(validateTargetTagSnapshot({ uid: "04:AA:BB:CC", maxSize: 48, writable: true }, snap), /不一致/);
+  assert.match(validateTargetTagSnapshot({ uid: "04:AA:BB:CC", maxSize: 137, writable: false }, snap), /不一致/);
 });
 
 test("5. Batch serial queue FSM, CSV roundtrip, payment/quicklink/ICE/3D filament builders & escapeHtml XSS defense", () => {
@@ -348,6 +345,12 @@ test("5. Batch serial queue FSM, CSV roundtrip, payment/quicklink/ICE/3D filamen
   const csvText = serializeCsvBatchLines(["https://a.io/1", 'hello, "world"']);
   const parsedCsv = parseCsvBatchLines(csvText, SERIAL_MAX_ITEMS);
   assert.deepEqual(parsedCsv.items, ["https://a.io/1", 'hello, "world"']);
+
+  const startedText = transitionSerialQueue(createSerialQueueState(), { type: "START", items: ["t1", "t2"], batchId: "b_txt", kind: "text" }).state;
+  assert.equal(startedText.kind, "text", "Batch queue must freeze encoding kind on START");
+  const armedText = transitionSerialQueue(startedText, { type: "ARMED", attemptSessionId: "s1" }).state;
+  const pausedText = transitionSerialQueue(armedText, { type: "ARM_FAIL" }).state;
+  assert.equal(pausedText.kind, "text", "Paused batch queue must preserve frozen encoding kind across retry/resume");
 
   const pausedLast = createSerialQueueState({
     active: false,
@@ -406,7 +409,7 @@ test("6. Motion geometry, layout grid slot math & Scheme A fullscreen 1:1 carous
     { left: 18, top: 120, width: 356, height: 224 },
     frame
   );
-  assert.ok(Number.isFinite(childT.tx) && Number.isFinite(childT.ty));
+  assert.ok(Number.isFinite(childT.nx) && Number.isFinite(childT.ny));
   const morph = buildSynchronizedMorphKeyframes({
     startRect: { left: 16, top: 200, width: 170, height: 112 },
     endRect: { left: 18, top: 120, width: 356, height: 224 },
@@ -426,7 +429,7 @@ test("6. Motion geometry, layout grid slot math & Scheme A fullscreen 1:1 carous
     { left: 0, top: 90, width: 100, height: 80 },
     { left: 110, top: 90, width: 100, height: 80 },
   ];
-  assert.equal(computeNearestSlotIndex(150, 130, slots), 3);
+  assert.equal(computeNearestSlotIndex(slots.map(({ left: x, top: y }) => ({ x, y })), 0, 150, 130), 3);
 
   // Scheme A live carousel physics & flick threshold
   const midLeft = computeFocusCarouselFrame({ dx: -180, slotStep: 360, hasNeighbor: true, dragDelta: 1 });
@@ -537,6 +540,17 @@ test("8. Web ES module DAG (0 cycles), zero duplicate top-level declarations, 10
   assert.equal(readWeb("share_qr.mjs").includes("onQrCardScanned"), false, "Unused window.onQrCardScanned must be removed");
   assert.equal(readWeb("app.mjs").includes("onSystemAppearanceChanged: () => window.refreshAppearance?.()"), true, "Foreground system theme toggle must refresh WebView appearance");
   assert.equal(readWeb("sync.mjs").includes("} else if (!ok && isDownloadOp) {"), true, "Failed WebDAV upload must not dismiss active download preview panel");
+  assert.equal(readWeb("sync.mjs").includes("bridge?.finishWebDavRestore?.(Boolean(commit), boundOpId)"), true, "WebDAV confirm/cancel must pass opId to native");
+  assert.equal(readWeb("sync.mjs").includes("persistedWebDav.autoSync"), true, "Auto-upload scheduler must follow last persisted WebDAV config");
+  assert.equal(readWeb("styles.css").includes(".focus-card .card-wave-badge .nfc-wave-icon {\n  transition: none;"), true, "Fullscreen wave icon must disable color transition to avoid swipe flash");
+  assert.equal(readWeb("styles.css").includes("html::-webkit-scrollbar,"), true, "Main scrollbars must be hidden cleanly");
+  assert.equal(readWeb("app.mjs").includes("function syncDocumentTouchGuard()"), true, "Non-passive document touchmove must attach on-demand for smooth GPU scrolling");
+  assert.equal(readWeb("card_editor_controller.mjs").includes("if (sheetEl) sheetEl.scrollTop = 0;"), true, "Edit card sheet must reset scrollTop on every open");
+  assert.equal(readWeb("card_editor_controller.mjs").includes("cleanupOrphanBgImages"), false, "Unused cleanupOrphanBgImages import must be removed");
+  assert.equal(html.includes('id="edit-more-fields-fold"'), true, "Edit card must fold optional attributes for clean first screen");
+  assert.equal(html.includes('id="edit-more-actions-fold"'), true, "Edit card must fold secondary actions for clean first screen");
+  assert.equal(html.includes('id="edit-toggle-pin"'), false, "Duplicate pin button should stay only in long-press menu");
+  assert.equal(html.includes('id="edit-pin-shortcut"'), false, "Duplicate shortcut button should stay only in long-press menu");
   assert.equal(fs.existsSync(path.join(WEB_DIR, "editor.mjs")), false, "Single-function editor.mjs should be consolidated into storage.mjs");
   assert.equal(readWeb("styles.css").includes("app-toast"), false);
   assert.equal(readWeb("styles.css").includes("var(--ink)"), false, "Undefined var(--ink) must not exist");
@@ -618,9 +632,12 @@ test("9. Fullscreen UX & scan/write session ownership: zero stack-close flash, S
   assert.equal(onScanned.includes('scanSid.startsWith("read_scan_")'), true);
   assert.equal(onScanned.includes('scanSid.startsWith("auto_scan_")'), true);
   assert.equal(onScanned.includes('scanSid.startsWith("nat_scan_")'), false, "Fallback nat_scan_ must not be dropped as foreign owned session");
-  const onUnavail = extractBraceBlock(appSrc, "onReaderUnavailable()");
-  assert.equal(onUnavail.includes("hwState.scanMode = false"), true);
-  assert.equal(onUnavail.includes("ctrls.read?.clearActiveReadScanSessionId?.()"), true);
+  const onUnavail = extractBraceBlock(appSrc, "onReaderUnavailable(info = null)");
+  assert.equal(onUnavail.includes("ctrls.lab?.handleReaderUnavailable?.(info)"), true);
+  assert.equal(onUnavail.includes("ctrls.proTools?.handleReaderUnavailable?.(info)"), true);
+  assert.equal(readWeb("pro_batch.mjs").includes("const encodeKind = serialMachine.kind || serialKind;"), true);
+  assert.equal(onUnavail.includes("ctrls.read?.handleReaderUnavailable?.(info)"), true);
+  assert.equal(readWeb("read_controller.mjs").includes("handleReaderUnavailable(info)"), true);
   assert.equal(extractBraceBlock(appSrc, "onTagWritten(res)").includes("if (res?.aborted || res?.label"), false, "Write failure path must unconditionally stop session");
 
   // Cross-end proSessionId parity & NFC hardware teardown on error
@@ -656,6 +673,7 @@ test("10. AppLock defense-in-depth: VaultWebBridge whitelist matrix, MainActivit
   const mainKt = readKt("MainActivity.kt");
   const pickersKt = readKt("MainActivityPickers.kt");
   assert.equal(mainKt.includes("WindowManager.LayoutParams.FLAG_SECURE"), true);
+  assert.equal(mainKt.includes("isVerticalScrollBarEnabled = false"), true, "WebView native vertical scrollbar must be disabled");
   assert.equal(mainKt.includes("private val pickers = MainActivityPickers("), true);
   assert.ok(mainKt.split("\n").length < 1150, "MainActivity.kt should stay lean after SAF picker extraction");
   assert.equal(pickersKt.includes("private fun isLockedOnPickerReturn(): Boolean"), true);
@@ -705,7 +723,9 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(wdKt.includes("internal const val DEFAULT_KDF_ITERATIONS = 600_000"), true);
   assert.equal(wdKt.includes("conn.setFixedLengthStreamingMode(body.size)"), true);
   const brKt = readKt("VaultWebBridge.kt");
-  assert.equal(extractBraceBlock(brKt, "fun finishWebDavRestore(").includes("archive.discard(VaultArchive.SOURCE_WEBDAV)"), true);
+  assert.equal(extractBraceBlock(brKt, "fun finishWebDavRestore(").includes("archive.discard(VaultArchive.SOURCE_WEBDAV, opId)"), true);
+  assert.equal(brKt.includes("private val webDavRestoreLock = Any()"), true);
+  assert.equal(readKt("VaultArchive.kt").includes("internal class PendingRestoreStore"), true);
   assert.equal(brKt.includes("internal fun sanitizeCustomApduRulesJson("), true);
   assert.equal(brKt.includes("NdefCodec.extractWifiPassword(message)"), true);
 
@@ -733,7 +753,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 356"), true);
+  assert.equal(gradle.includes("versionCode = 357"), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);
@@ -746,5 +766,5 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(readme.includes("com.nfcvault.labnext.v30"), false);
   const secTestKt = readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt");
   assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
-  assert.ok((secTestKt.match(/@Test/g) || []).length >= 34, "SecurityHardeningTest must have at least 34 JVM unit tests");
+  assert.ok((secTestKt.match(/@Test/g) || []).length >= 35, "SecurityHardeningTest must have at least 35 JVM unit tests");
 });

@@ -46,7 +46,9 @@ internal class VaultWebBridge(
 ) {
     private val webDavUploadOpSeq = AtomicLong(0L)
     private val webDavDownloadOpSeq = AtomicLong(0L)
+    private val webDavRestoreLock = Any()
     @Volatile private var pendingWebDavDownloadOpId: Long = 0L
+    private var settledWebDavDownloadOpId: Long = 0L
 
     private fun isAppLocked(): Boolean = appLockManager.needsUnlockOnResume()
 
@@ -502,19 +504,42 @@ internal class VaultWebBridge(
      */
     @JavascriptInterface
     fun syncWebDavDownloadAsync() = requireUnlocked("syncWebDavDownloadAsync") {
-        val opId = webDavDownloadOpSeq.incrementAndGet()
-        pendingWebDavDownloadOpId = opId
+        val opId = synchronized(webDavRestoreLock) {
+            val next = webDavDownloadOpSeq.incrementAndGet()
+            pendingWebDavDownloadOpId = next
+            next
+        }
         activity.executeSafe(webDavExecutor, "bridge.webdav.download") {
             val (plainJson, err) = webDavManager.downloadDecryptedJson()
             if (plainJson == null) {
-                activity.dispatchEvent(
-                    "onWebDavResult",
-                    JSONObject().put("ok", false).put("opType", "download").put("opId", opId).put("message", err).toString()
-                )
+                val isCurrent = synchronized(webDavRestoreLock) {
+                    if (pendingWebDavDownloadOpId == opId) {
+                        pendingWebDavDownloadOpId = 0L
+                        true
+                    } else false
+                }
+                if (isCurrent) {
+                    archive.discard(VaultArchive.SOURCE_WEBDAV, opId)
+                    activity.dispatchEvent(
+                        "onWebDavResult",
+                        JSONObject().put("ok", false).put("opType", "download").put("opId", opId).put("message", err).toString()
+                    )
+                }
                 return@executeSafe
             }
             try {
-                val preview = archive.previewFromJson(plainJson)
+                val prepared = archive.preparePreviewFromJson(plainJson)
+                val published = synchronized(webDavRestoreLock) {
+                    if (pendingWebDavDownloadOpId != opId) {
+                        false
+                    } else {
+                        archive.publishPreparedPreview(VaultArchive.SOURCE_WEBDAV, prepared, opId) {
+                            pendingWebDavDownloadOpId == opId
+                        }
+                    }
+                }
+                if (!published) return@executeSafe
+                val preview = prepared.previewJson
                 preview.put("ok", true)
                 preview.put("opType", "download")
                 preview.put("opId", opId)
@@ -522,26 +547,42 @@ internal class VaultWebBridge(
                 preview.put("source", "webdav")
                 activity.dispatchEvent("onWebDavResult", preview.toString())
             } catch (e: Throwable) {
-                archive.discard(VaultArchive.SOURCE_WEBDAV)
-                activity.dispatchEvent(
-                    "onWebDavResult",
-                    JSONObject()
-                        .put("ok", false)
-                        .put("opType", "download")
-                        .put("opId", opId)
-                        .put("message", if (e is StackOverflowError) "云端备份 JSON 嵌套过深，已拦截" else (e.message ?: "云端备份格式无效，无法预览"))
-                        .toString()
-                )
+                val isCurrent = synchronized(webDavRestoreLock) {
+                    if (pendingWebDavDownloadOpId == opId) {
+                        pendingWebDavDownloadOpId = 0L
+                        true
+                    } else false
+                }
+                if (isCurrent) {
+                    archive.discard(VaultArchive.SOURCE_WEBDAV, opId)
+                    activity.dispatchEvent(
+                        "onWebDavResult",
+                        JSONObject()
+                            .put("ok", false)
+                            .put("opType", "download")
+                            .put("opId", opId)
+                            .put("message", if (e is StackOverflowError) "云端备份 JSON 嵌套过深，已拦截" else (e.message ?: "云端备份格式无效，无法预览"))
+                            .toString()
+                    )
+                }
             }
         }
     }
 
     @JavascriptInterface
-    fun finishWebDavRestore(commit: Boolean) {
-        val opId = pendingWebDavDownloadOpId
-        pendingWebDavDownloadOpId = 0L
+    fun finishWebDavRestore(commit: Boolean, requestedOpId: Long) {
+        val opId = synchronized(webDavRestoreLock) {
+            val active = pendingWebDavDownloadOpId
+            val target = if (requestedOpId > 0L) requestedOpId else active
+            if (target <= 0L || target != active || target == settledWebDavDownloadOpId) {
+                return
+            }
+            settledWebDavDownloadOpId = target
+            pendingWebDavDownloadOpId = 0L
+            target
+        }
         if (isAppLocked()) {
-            archive.discard(VaultArchive.SOURCE_WEBDAV)
+            archive.discard(VaultArchive.SOURCE_WEBDAV, opId)
             activity.dispatchEvent(
                 "onWebDavResult",
                 JSONObject().put("ok", false).put("opType", "download").put("opId", opId).put("cancelled", true).put("message", "应用已锁定，已取消云端恢复").toString()
@@ -550,7 +591,7 @@ internal class VaultWebBridge(
         }
         if (!commit) {
             activity.executeSafe(bgExecutor, "webdav.discard") {
-                archive.discard(VaultArchive.SOURCE_WEBDAV)
+                archive.discard(VaultArchive.SOURCE_WEBDAV, opId)
                 activity.dispatchEvent(
                     "onWebDavResult",
                     JSONObject().put("ok", true).put("opType", "download").put("opId", opId).put("cancelled", true).put("message", "已取消云端恢复").toString()
@@ -560,7 +601,7 @@ internal class VaultWebBridge(
         }
         activity.executeSafe(bgExecutor, "webdav.merge") {
             try {
-                val merged = archive.merge(VaultArchive.SOURCE_WEBDAV)
+                val merged = archive.merge(VaultArchive.SOURCE_WEBDAV, opId)
                 activity.dispatchEvent(
                     "onWebDavResult",
                     JSONObject()

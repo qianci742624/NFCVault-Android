@@ -1096,4 +1096,36 @@ class SecurityHardeningTest {
         val empty215 = ByteArray(135 * 4)
         assertFalse(NtagHardwareEngine.hasOverflowNonZeroData(empty215, userEnd = 39))
     }
+
+    @Test
+    fun pendingRestoreStoreRejectsStaleOutOfOrderPreviewAndDuplicateConfirm() {
+        val store = VaultArchive.PendingRestoreStore()
+        val pendingB = JSONArray().put(JSONObject().put("id", "card_b").put("name", "B"))
+        val pendingA = JSONArray().put(JSONObject().put("id", "card_a").put("name", "A"))
+
+        // B (opId=2) returns first and publishes
+        assertTrue(store.publish(VaultArchive.SOURCE_WEBDAV, pendingB, "[]", opId = 2L))
+        // Stale A (opId=1) arrives later -> MUST be rejected without overwriting B
+        assertFalse(store.publish(VaultArchive.SOURCE_WEBDAV, pendingA, "[]", opId = 1L))
+        // Stale discard(opId=1) MUST NOT clear B
+        store.discard(VaultArchive.SOURCE_WEBDAV, expectedOpId = 1L)
+        // Confirming mismatched opId=1 MUST throw without consuming B
+        try {
+            store.takeForMerge(VaultArchive.SOURCE_WEBDAV, expectedOpId = 1L)
+            fail("Expected mismatched opId=1 takeForMerge to fail")
+        } catch (_: IllegalStateException) {
+            // expected
+        }
+        // Confirming B (opId=2) atomically returns B
+        val taken = store.takeForMerge(VaultArchive.SOURCE_WEBDAV, expectedOpId = 2L)
+        assertEquals(2L, taken.opId)
+        assertEquals("B", taken.pending.getJSONObject(0).getString("name"))
+        // Duplicate confirm of B (opId=2) MUST fail because it was atomically consumed
+        try {
+            store.takeForMerge(VaultArchive.SOURCE_WEBDAV, expectedOpId = 2L)
+            fail("Expected duplicate confirm of opId=2 to fail")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+    }
 }

@@ -384,6 +384,8 @@ class MainActivity : AppCompatActivity() {
             }
             setBackgroundColor(bgColor)
             overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             alpha = 1f
             setOnLongClickListener { view ->
                 val hit = (view as? WebView)?.hitTestResult

@@ -775,11 +775,11 @@
         <input id="edit-name" maxlength="32" autocomplete="off" autocorrect="off" spellcheck="false" required data-lpignore="true" aria-autocomplete="none">
       </div>
 
+      <div id="edit-uid-primary-slot"></div>
+
       <div id="edit-group-url" class="field-group" hidden>
         <label for="edit-url">链接 / 深链</label>
         <input id="edit-url" placeholder="https:// 或应用深链（纯启动 App 可留空）" spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none">
-        <label for="edit-aar" class="sub-label">应用包名 AAR</label>
-        <input id="edit-aar" placeholder="如：com.eg.android.AlipayGphone" spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none">
       </div>
 
       <div id="edit-group-text" class="field-group" hidden>
@@ -823,17 +823,6 @@
         <p id="edit-raw-summary" class="micro-note"></p>
       </div>
 
-      <div class="field-group">
-        <label for="edit-uid">卡号 UID</label>
-        <input id="edit-uid" placeholder="留空或输入 8/14 位十六进制" spellcheck="false" autocomplete="off" autocapitalize="characters" data-lpignore="true" aria-autocomplete="none">
-      </div>
-
-      <div class="field-group">
-        <label for="edit-group">分组标签</label>
-        <input id="edit-group" maxlength="12" placeholder="如：门禁、音乐、车载（留空不分组）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-        <div id="edit-group-chips" class="edit-group-chips" hidden></div>
-      </div>
-
       <details id="edit-appearance-fold" class="adv-fold edit-app-fold">
         <summary class="adv-fold-sum">
           <div class="edit-app-sum-left">
@@ -846,57 +835,83 @@
           </div>
         </summary>
         <div class="adv-fold-body">
-      <div class="field-group">
-        <label>卡片颜色</label>
-        <div class="swatch-row swatch-scroll" id="edit-swatches">
-          <button type="button" class="swatch" data-theme-card="copper" aria-label="赤铜金属"></button>
-          <button type="button" class="swatch" data-theme-card="obsidian" aria-label="曜石黑"></button>
-          <button type="button" class="swatch" data-theme-card="sage" aria-label="鼠尾草绿"></button>
-          <button type="button" class="swatch" data-theme-card="glacier" aria-label="冰川蓝"></button>
-          <button type="button" class="swatch" data-theme-card="alipay" aria-label="支付宝蓝"></button>
-          <button type="button" class="swatch" data-theme-card="sand" aria-label="香槟金"></button>
-          <button type="button" class="swatch" data-theme-card="clay" aria-label="赤陶棕"></button>
-          <button type="button" class="swatch" data-theme-card="pearl" aria-label="珍珠白"></button>
-          <button type="button" class="swatch" data-theme-card="wechat" aria-label="微信绿"></button>
-          <button type="button" class="swatch" data-theme-card="crimson" aria-label="绯红"></button>
-          <button type="button" class="swatch" data-theme-card="indigo" aria-label="靛紫"></button>
-          <button type="button" class="swatch" data-theme-card="amber" aria-label="琥珀橙"></button>
-          <button type="button" class="swatch" data-theme-card="teal" aria-label="湖青"></button>
-          <label class="swatch swatch-picker" id="edit-custom-color-swatch" aria-label="自定义调色盘" title="自定义颜色">
-            <input type="color" id="edit-custom-color-input" value="#1677ff" aria-label="选择自定义卡片颜色">
-          </label>
-        </div>
-      </div>
-
-      <div class="field-group">
-        <label>卡面纹理</label>
-        <div class="uri-presets edit-pattern-chips" id="edit-pattern-seg" role="group" aria-label="卡面纹理">
-          <button type="button" class="uri-chip edit-pattern-btn" data-pattern="none" aria-pressed="true">无</button>
-          <button type="button" class="uri-chip edit-pattern-btn" data-pattern="chevron" aria-pressed="false">折线</button>
-          <button type="button" class="uri-chip edit-pattern-btn" data-pattern="topo" aria-pressed="false">等高线</button>
-          <button type="button" class="uri-chip edit-pattern-btn" data-pattern="wave" aria-pressed="false">波纹</button>
-          <button type="button" class="uri-chip edit-pattern-btn" data-pattern="glyph" aria-pressed="false">文字</button>
-        </div>
-        <div id="edit-pattern-text-wrap" class="edit-pattern-text-wrap" hidden>
-          <input id="edit-pattern-text" type="text" maxlength="4" placeholder="自定义 1～2 字（留空自动取卡名首字）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-        </div>
-      </div>
-
-      <div class="field-group">
-        <label>自定义卡面背景</label>
-        <div class="bg-picker-bar">
-          <div id="edit-bg-thumb" class="bg-thumb" role="button" tabindex="0" aria-label="调整自定义卡面">
-            <img id="edit-bg-preview" alt="" draggable="false" hidden>
-            <span id="edit-bg-placeholder" class="bg-thumb-placeholder">无背景图</span>
+          <div class="field-group">
+            <label>卡片颜色</label>
+            <div class="swatch-row swatch-scroll" id="edit-swatches">
+              <button type="button" class="swatch" data-theme-card="copper" aria-label="赤铜金属"></button>
+              <button type="button" class="swatch" data-theme-card="obsidian" aria-label="曜石黑"></button>
+              <button type="button" class="swatch" data-theme-card="sage" aria-label="鼠尾草绿"></button>
+              <button type="button" class="swatch" data-theme-card="glacier" aria-label="冰川蓝"></button>
+              <button type="button" class="swatch" data-theme-card="alipay" aria-label="支付宝蓝"></button>
+              <button type="button" class="swatch" data-theme-card="sand" aria-label="香槟金"></button>
+              <button type="button" class="swatch" data-theme-card="clay" aria-label="赤陶棕"></button>
+              <button type="button" class="swatch" data-theme-card="pearl" aria-label="珍珠白"></button>
+              <button type="button" class="swatch" data-theme-card="wechat" aria-label="微信绿"></button>
+              <button type="button" class="swatch" data-theme-card="crimson" aria-label="绯红"></button>
+              <button type="button" class="swatch" data-theme-card="indigo" aria-label="靛紫"></button>
+              <button type="button" class="swatch" data-theme-card="amber" aria-label="琥珀橙"></button>
+              <button type="button" class="swatch" data-theme-card="teal" aria-label="湖青"></button>
+              <label class="swatch swatch-picker" id="edit-custom-color-swatch" aria-label="自定义调色盘" title="自定义颜色">
+                <input type="color" id="edit-custom-color-input" value="#1677ff" aria-label="选择自定义卡片颜色">
+              </label>
+            </div>
           </div>
-          <div class="bg-picker-actions">
-            <button id="edit-bg-pick" type="button" class="btn-soft compact-action">选择图片</button>
-            <button id="edit-bg-adjust" type="button" class="btn-ghost compact-action" hidden>调整构图</button>
-            <button id="edit-bg-clear" type="button" class="btn-ghost compact-action danger-text" hidden>移除</button>
+
+          <div class="field-group">
+            <label>卡面纹理</label>
+            <div class="uri-presets edit-pattern-chips" id="edit-pattern-seg" role="group" aria-label="卡面纹理">
+              <button type="button" class="uri-chip edit-pattern-btn" data-pattern="none" aria-pressed="true">无</button>
+              <button type="button" class="uri-chip edit-pattern-btn" data-pattern="chevron" aria-pressed="false">折线</button>
+              <button type="button" class="uri-chip edit-pattern-btn" data-pattern="topo" aria-pressed="false">等高线</button>
+              <button type="button" class="uri-chip edit-pattern-btn" data-pattern="wave" aria-pressed="false">波纹</button>
+              <button type="button" class="uri-chip edit-pattern-btn" data-pattern="glyph" aria-pressed="false">文字</button>
+            </div>
+            <div id="edit-pattern-text-wrap" class="edit-pattern-text-wrap" hidden>
+              <input id="edit-pattern-text" type="text" maxlength="4" placeholder="自定义 1～2 字（留空自动取卡名首字）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label>自定义卡面背景</label>
+            <div class="bg-picker-bar">
+              <div id="edit-bg-thumb" class="bg-thumb" role="button" tabindex="0" aria-label="调整自定义卡面">
+                <img id="edit-bg-preview" alt="" draggable="false" hidden>
+                <span id="edit-bg-placeholder" class="bg-thumb-placeholder">无背景图</span>
+              </div>
+              <div class="bg-picker-actions">
+                <button id="edit-bg-pick" type="button" class="btn-soft compact-action">选择图片</button>
+                <button id="edit-bg-adjust" type="button" class="btn-ghost compact-action" hidden>调整构图</button>
+                <button id="edit-bg-clear" type="button" class="btn-ghost compact-action danger-text" hidden>移除</button>
+              </div>
+            </div>
           </div>
         </div>
-      </div>
+      </details>
 
+      <details id="edit-more-fields-fold" class="adv-fold edit-app-fold">
+        <summary class="adv-fold-sum">
+          <div class="edit-app-sum-left">
+            <strong>更多属性</strong>
+            <small id="edit-more-fields-summary" class="micro-note">卡号 UID、分组标签与可选包名</small>
+          </div>
+          <span class="adv-fold-arrow" aria-hidden="true">▾</span>
+        </summary>
+        <div id="edit-more-fields-body" class="adv-fold-body">
+          <div id="edit-uid-group" class="field-group">
+            <label for="edit-uid">卡号 UID</label>
+            <input id="edit-uid" placeholder="留空或输入 8/14 位十六进制" spellcheck="false" autocomplete="off" autocapitalize="characters" data-lpignore="true" aria-autocomplete="none">
+          </div>
+
+          <div class="field-group">
+            <label for="edit-group">分组标签</label>
+            <input id="edit-group" maxlength="12" placeholder="如：门禁、音乐、车载（留空不分组）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+            <div id="edit-group-chips" class="edit-group-chips" hidden></div>
+          </div>
+
+          <div id="edit-aar-wrap" class="field-group" hidden>
+            <label for="edit-aar">应用包名 AAR</label>
+            <input id="edit-aar" placeholder="如：com.eg.android.AlipayGphone" spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none">
+          </div>
         </div>
       </details>
 
@@ -904,17 +919,26 @@
 
       <div class="sheet-cta-stack">
         <button id="edit-save" type="submit" class="btn-primary">保存修改</button>
-        <button id="edit-write-tag" type="button" class="btn-soft" hidden>写入到实体 NFC 贴纸</button>
-        <button id="edit-sim-uid" type="button" class="btn-ghost" hidden>Root 模拟此卡号</button>
-        <div class="edit-quick-row">
-          <button id="edit-pin-shortcut" type="button" class="btn-ghost compact-action">添加到桌面</button>
-          <button id="edit-set-tile" type="button" class="btn-ghost compact-action">设为磁贴卡</button>
-          <button id="edit-toggle-pin" type="button" class="btn-ghost compact-action">置顶卡片</button>
-        </div>
-        <div class="sheet-row-2">
-          <button id="edit-duplicate" type="button" class="btn-ghost">创建副本</button>
-          <button id="edit-copy" type="button" class="btn-ghost">复制信息</button>
-        </div>
+        <details id="edit-more-actions-fold" class="adv-fold edit-app-fold">
+          <summary class="adv-fold-sum">
+            <div class="edit-app-sum-left">
+              <strong>更多操作</strong>
+              <small class="micro-note">写贴纸、设磁贴、创建副本与复制信息</small>
+            </div>
+            <span class="adv-fold-arrow" aria-hidden="true">▾</span>
+          </summary>
+          <div class="adv-fold-body">
+            <div class="sheet-cta-stack">
+              <button id="edit-write-tag" type="button" class="btn-soft" hidden>写入到实体 NFC 贴纸</button>
+              <button id="edit-sim-uid" type="button" class="btn-ghost" hidden>Root 模拟此卡号</button>
+              <button id="edit-set-tile" type="button" class="btn-ghost compact-action" hidden>设为磁贴卡</button>
+              <div class="sheet-row-2">
+                <button id="edit-duplicate" type="button" class="btn-ghost">创建副本</button>
+                <button id="edit-copy" type="button" class="btn-ghost">复制信息</button>
+              </div>
+            </div>
+          </div>
+        </details>
       </div>
     </form>
   </aside>

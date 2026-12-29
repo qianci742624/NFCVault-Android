@@ -672,10 +672,30 @@ export function createLabController(ctx) {
     },
   });
 
+  function handleReaderUnavailable(info) {
+    if (!labMode) return false;
+    const hasScoped = Boolean(info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId));
+    if (hasScoped) {
+      if (info.mode && info.mode !== "write") return false;
+      if (info.writeSessionId && info.writeSessionId !== labWriteSessionId) return false;
+    }
+    const prevMode = labMode;
+    labMode = "";
+    labWriteSessionId = "";
+    syncLabButtons();
+    const statusId = prevMode === "lock" ? "lab-lock-status" : "lab-erase-status";
+    const msg = prevMode === "lock"
+      ? "NFC 读卡器启动失败，已取消锁定等待，请重新确认后再试"
+      : "NFC 读卡器启动失败，已取消等待，请重试";
+    setLabStatus(statusId, msg, "error");
+    return true;
+  }
+
   return {
     stopLabTools,
     isWriteActive: () => labMode === "lock" || labMode === "wipe" || labMode === "format",
     handleLabTagWritten,
+    handleReaderUnavailable,
     syncLabButtons,
     clearTemplateForm,
     buildMusicCard: buildLabTemplateCard,

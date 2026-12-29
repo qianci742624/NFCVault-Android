@@ -50,10 +50,52 @@ internal object Envelope {
 internal class VaultArchive(val context: Context, val store: VaultStore, val images: CardImageStore) {
 
     data class ExportResult(val exported: Int, val skippedImages: Int)
-    private data class PendingRestore(val pending: JSONArray, val snapshot: String)
+    internal data class PreparedPreview(val previewJson: JSONObject, val pending: JSONArray, val snapshot: String)
+    internal data class PendingRestore(val pending: JSONArray, val snapshot: String, val opId: Long = 0L)
+
+    internal class PendingRestoreStore {
+        private val pendingBySource = HashMap<String, PendingRestore>()
+        private val latestOpIdBySource = HashMap<String, Long>()
+
+        fun publish(
+            source: String,
+            pending: JSONArray,
+            snapshot: String,
+            opId: Long = 0L,
+            isCurrentOp: () -> Boolean = { true },
+        ): Boolean = synchronized(this) {
+            if (!isCurrentOp()) return@synchronized false
+            if (opId > 0L) {
+                val latest = latestOpIdBySource[source] ?: 0L
+                if (opId < latest) return@synchronized false
+                latestOpIdBySource[source] = opId
+            }
+            pendingBySource[source] = PendingRestore(pending, snapshot, opId)
+            true
+        }
+
+        fun discard(source: String, expectedOpId: Long = 0L) = synchronized(this) {
+            if (expectedOpId > 0L) {
+                val cur = pendingBySource[source]
+                if (cur != null && cur.opId != expectedOpId) return@synchronized
+            }
+            pendingBySource.remove(source)
+            Unit
+        }
+
+        fun takeForMerge(source: String, expectedOpId: Long = 0L): PendingRestore = synchronized(this) {
+            val cur = pendingBySource[source]
+                ?: throw IllegalArgumentException("没有待合并的恢复数据")
+            if (expectedOpId > 0L && cur.opId != expectedOpId) {
+                throw IllegalStateException("恢复任务已过期或与当前预览不匹配，请重新拉取预览")
+            }
+            pendingBySource.remove(source)
+            cur
+        }
+    }
 
     private val limit = 16 * 1024 * 1024
-    private val pendingBySource = HashMap<String, PendingRestore>()
+    private val pendingStore = PendingRestoreStore()
 
     private fun checkSize(n: Int) {
         if (n > limit) throw IllegalArgumentException("备份超过 16 MiB 上限")
@@ -127,37 +169,59 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
     }
 
     /**
-     * 供 WebDAV 云端恢复复用：先校验、去重、记录本地快照，禁止直接覆盖本地卡库。
+     * 解析并校验云端备份 JSON 到局部变量，绝不在发布前无条件覆盖/清空现有待合并任务。
      */
-    fun previewFromJson(cardsJson: String): JSONObject {
-        discard(SOURCE_WEBDAV)
+    internal fun preparePreviewFromJson(cardsJson: String): PreparedPreview {
         checkSize(cardsJson.toByteArray(Charsets.UTF_8).size)
         val backup = JSONArray(cardsJson)
-        return previewCardsArray(backup, SOURCE_WEBDAV)
+        val snap = store.snapshot()
+        val existing = JSONArray(snap)
+        val filtered = filterNewBackupCards(existing, backup, ::validateBackupCardObject)
+        val preview = JSONObject()
+            .put("add", filtered.add.length())
+            .put("skip", filtered.skip)
+            .put("names", filtered.names)
+        return PreparedPreview(preview, filtered.add, snap)
+    }
+
+    /**
+     * 在锁内校验任务编号后发布预览；过期的旧 opId 返回 false 且绝不覆写新任务。
+     */
+    internal fun publishPreparedPreview(
+        source: String,
+        prepared: PreparedPreview,
+        opId: Long = 0L,
+        isCurrentOp: () -> Boolean = { true },
+    ): Boolean = pendingStore.publish(source, prepared.pending, prepared.snapshot, opId, isCurrentOp)
+
+    /**
+     * 供 WebDAV 云端恢复复用：先解析至局部变量，再按 opId 校验发布，禁止过期请求覆盖新预览。
+     */
+    fun previewFromJson(cardsJson: String, opId: Long = 0L): JSONObject {
+        val prepared = preparePreviewFromJson(cardsJson)
+        if (!publishPreparedPreview(SOURCE_WEBDAV, prepared, opId)) {
+            throw IllegalStateException("云端恢复预览已过期，请以最新预览为准")
+        }
+        return prepared.previewJson
     }
 
     private fun previewCardsArray(backup: JSONArray, source: String): JSONObject {
         val snap = store.snapshot()
         val existing = JSONArray(snap)
         val filtered = filterNewBackupCards(existing, backup, ::validateBackupCardObject)
-        synchronized(pendingBySource) {
-            pendingBySource[source] = PendingRestore(filtered.add, snap)
-        }
+        pendingStore.publish(source, filtered.add, snap, 0L)
         return JSONObject()
             .put("add", filtered.add.length())
             .put("skip", filtered.skip)
             .put("names", filtered.names)
     }
 
-    fun discard(source: String = SOURCE_LOCAL) {
-        synchronized(pendingBySource) {
-            pendingBySource.remove(source)
-        }
+    fun discard(source: String = SOURCE_LOCAL, expectedOpId: Long = 0L) {
+        pendingStore.discard(source, expectedOpId)
     }
 
-    fun merge(source: String = SOURCE_LOCAL): Int {
-        val state = synchronized(pendingBySource) { pendingBySource[source] }
-            ?: throw IllegalArgumentException("没有待合并的恢复数据")
+    fun merge(source: String = SOURCE_LOCAL, expectedOpId: Long = 0L): Int {
+        val state = pendingStore.takeForMerge(source, expectedOpId)
         val add = state.pending
         val snap = state.snapshot
         val result = JSONArray(snap)
@@ -192,8 +256,6 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
         } catch (e: Exception) {
             created.forEach { it.delete() }
             throw e
-        } finally {
-            discard(source)
         }
     }
 

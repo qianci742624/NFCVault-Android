@@ -189,37 +189,8 @@ document.addEventListener("contextmenu", (e) => {
 // ---------------------------------------------------------------------------
 // 1. Native Android Back Stack Sync
 // ---------------------------------------------------------------------------
-function syncPageScrollLock() {
-  // Fullscreen stage (#focus-stage) is full-viewport fixed + touch-action:none + touchmove-guarded,
-  // so NEVER mutate body position:fixed on focus open/close (eliminates Frame-0 full-page reflow & scroll jump!).
-  const hasOverlay = Boolean(
-    appState.selectSheetOpen ||
-    appState.disclaimerOpen ||
-    appState.cardMenuOpen ||
-    appState.bgEditorOpen ||
-    ctrls.proTools?.isToolSheetOpen?.() ||
-    panel.open ||
-    task.open ||
-    appState.editSheetOpen ||
-    (landscapeMedia.matches && appState.settingsSheetOpen)
-  );
-  if (hasOverlay === appState.isPageScrollLocked) return;
-  if (hasOverlay) {
-    appState.lockedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
-    appState.isPageScrollLocked = true;
-    document.documentElement.classList.add("is-scroll-locked");
-    document.body.classList.add("is-scroll-locked");
-    document.body.style.top = `-${appState.lockedScrollY}px`;
-  } else {
-    appState.isPageScrollLocked = false;
-    document.documentElement.classList.remove("is-scroll-locked");
-    document.body.classList.remove("is-scroll-locked");
-    document.body.style.top = "";
-    window.scrollTo(0, appState.lockedScrollY);
-  }
-}
-
-document.addEventListener("touchmove", (e) => {
+let docTouchGuardAttached = false;
+function handleDocumentTouchMoveGuard(e) {
   if (appState.focusCardId) {
     e.preventDefault();
     return;
@@ -241,7 +212,52 @@ document.addEventListener("touchmove", (e) => {
     node = node.parentNode;
   }
   e.preventDefault();
-}, { passive: false });
+}
+
+function syncDocumentTouchGuard() {
+  // Attach non-passive touchmove ONLY while an overlay or fullscreen focus is open
+  // so normal scrolling stays 100% on the WebView GPU compositor thread (zero main-thread jank).
+  const needGuard = Boolean(appState.isPageScrollLocked || appState.focusCardId);
+  if (needGuard === docTouchGuardAttached) return;
+  docTouchGuardAttached = needGuard;
+  if (needGuard) {
+    document.addEventListener("touchmove", handleDocumentTouchMoveGuard, { passive: false });
+  } else {
+    document.removeEventListener("touchmove", handleDocumentTouchMoveGuard);
+  }
+}
+
+function syncPageScrollLock() {
+  // Fullscreen stage (#focus-stage) is full-viewport fixed + touch-action:none + touchmove-guarded,
+  // so NEVER mutate body position:fixed on focus open/close (eliminates Frame-0 full-page reflow & scroll jump!).
+  const hasOverlay = Boolean(
+    appState.selectSheetOpen ||
+    appState.disclaimerOpen ||
+    appState.cardMenuOpen ||
+    appState.bgEditorOpen ||
+    ctrls.proTools?.isToolSheetOpen?.() ||
+    panel.open ||
+    task.open ||
+    appState.editSheetOpen ||
+    (landscapeMedia.matches && appState.settingsSheetOpen)
+  );
+  if (hasOverlay !== appState.isPageScrollLocked) {
+    if (hasOverlay) {
+      appState.lockedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+      appState.isPageScrollLocked = true;
+      document.documentElement.classList.add("is-scroll-locked");
+      document.body.classList.add("is-scroll-locked");
+      document.body.style.top = `-${appState.lockedScrollY}px`;
+    } else {
+      appState.isPageScrollLocked = false;
+      document.documentElement.classList.remove("is-scroll-locked");
+      document.body.classList.remove("is-scroll-locked");
+      document.body.style.top = "";
+      window.scrollTo(0, appState.lockedScrollY);
+    }
+  }
+  syncDocumentTouchGuard();
+}
 
 function syncBackInterceptor() {
   syncPageScrollLock();
@@ -704,17 +720,27 @@ window.__vaultEvents = {
     }
   },
 
-  onReaderUnavailable() {
-    ctrls.read?.clearActiveReadScanSessionId?.();
-    hwState.scanMode = false;
-    if (hwState.writeMode || writeSessionCtrl.isLocked()) {
+  onReaderUnavailable(info = null) {
+    const hasScoped = Boolean(info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId));
+    const readHandled = Boolean(ctrls.read?.handleReaderUnavailable?.(info));
+    const labHandled = Boolean(ctrls.lab?.handleReaderUnavailable?.(info));
+    const proHandled = Boolean(ctrls.proTools?.handleReaderUnavailable?.(info));
+    const activeWrite = writeSessionCtrl.getActive();
+    const matchesWrite = !hasScoped || (
+      (!info.mode || info.mode === "write") &&
+      (!info.writeSessionId || !activeWrite?.sessionId || info.writeSessionId === activeWrite.sessionId)
+    );
+    if (matchesWrite && (hwState.writeMode || writeSessionCtrl.isLocked())) {
       writeSessionCtrl.stop();
       hwState.writeMode = false;
+      ctrls.write?.updateWriteUi?.();
     }
-    ctrls.read?.updateScanUi?.();
-    ctrls.write?.updateWriteUi?.();
-    ctrls.read?.setFormStatus?.("读写模式启动失败，请检查系统 NFC 后重试", true);
-    showToast("读写模式启动失败，请检查系统 NFC 后重试", true);
+    if (!hasScoped || readHandled) {
+      ctrls.read?.setFormStatus?.("读写模式启动失败，请检查系统 NFC 后重试", true);
+    }
+    if (!hasScoped || readHandled || labHandled || proHandled || matchesWrite) {
+      showToast("读写模式启动失败，请检查系统 NFC 后重试", true);
+    }
   },
 
   onIncomingTag(info) {

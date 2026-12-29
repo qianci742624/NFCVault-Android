@@ -85,24 +85,46 @@ export function initSyncAndSecurity(ctx) {
     } catch (err) {
       logError("sync.loadAppLock", err);
     }
+    const defaultAppLockNote = appLockEl.closest("label")?.querySelector(".micro-note")?.textContent || "";
+    const readActualAppLock = (fallback) => {
+      try {
+        if (typeof bridge?.isAppLockEnabled === "function") return Boolean(bridge.isAppLockEnabled());
+      } catch (err) {
+        logError("sync.readAppLock", err);
+      }
+      return fallback;
+    };
     appLockEl.addEventListener("change", () => {
       const want = appLockEl.checked;
+      const noteEl = appLockEl.closest("label")?.querySelector(".micro-note");
       try {
         const ok = bridge?.setAppLockEnabled?.(want);
-        if (want && ok === false) {
-          appLockEl.checked = false;
-          const noteEl = appLockEl.closest("label")?.querySelector(".micro-note");
+        if (ok === false) {
+          const actual = readActualAppLock(!want);
+          appLockEl.checked = actual;
+          const msg = want
+            ? "系统未设置锁屏密码或生物识别，无法开启应用锁"
+            : "未能关闭应用锁，已保留原状态";
           if (noteEl) {
-            noteEl.textContent = "系统未设置锁屏密码或生物识别，无法开启应用锁";
+            noteEl.textContent = msg;
             noteEl.classList.add("danger-text");
           }
-          showToast("系统未设置锁屏密码或生物识别，无法开启应用锁", true);
+          showToast(msg, true);
           return;
         }
-        showToast(want ? "已开启应用锁（退后台 1 分钟自动锁）" : "已关闭应用锁");
+        appLockEl.checked = readActualAppLock(want);
+        if (noteEl && defaultAppLockNote) {
+          noteEl.textContent = defaultAppLockNote;
+          noteEl.classList.remove("danger-text");
+        }
+        showToast(appLockEl.checked ? "已开启应用锁（退后台 1 分钟自动锁）" : "已关闭应用锁");
       } catch (err) {
         logError("sync.setAppLock", err);
-        appLockEl.checked = !want;
+        appLockEl.checked = readActualAppLock(!want);
+        if (noteEl) {
+          noteEl.textContent = "更新应用锁设置失败，已保留原状态";
+          noteEl.classList.add("danger-text");
+        }
         showToast("更新应用锁设置失败", true);
       }
     });
@@ -159,12 +181,30 @@ export function initSyncAndSecurity(ctx) {
   let webdavSilentUpload = false;
   let webdavRestoring = false;
   let restoreDecisionSent = false;
+  let activeRestoreOpId = 0;
+  const settledRestoreOpIds = new Set();
   let latestUploadOpId = 0;
   let latestDownloadOpId = 0;
+  const persistedWebDav = { url: "", autoSync: false };
+
+  function setWebDavDownloadBusy(busy) {
+    webdavRestoring = Boolean(busy);
+    const dlBtn = el("webdav-download");
+    if (dlBtn) dlBtn.disabled = webdavRestoring;
+  }
+
+  function rememberSettledOp(opId) {
+    if (opId <= 0) return;
+    settledRestoreOpIds.add(opId);
+    if (settledRestoreOpIds.size > 64) {
+      const oldest = settledRestoreOpIds.values().next().value;
+      settledRestoreOpIds.delete(oldest);
+    }
+  }
 
   const autoUploadScheduler = createAutoUploadScheduler({
-    isEnabled: () => Boolean(wAuto?.checked),
-    isValidUrl: () => Boolean(wUrl?.value?.trim()?.startsWith("https://")),
+    isEnabled: () => Boolean(persistedWebDav.autoSync),
+    isValidUrl: () => Boolean(persistedWebDav.url.startsWith("https://")),
     isReadOnly: () => Boolean(isReadOnly?.()) || webdavRestoring,
     onUpload: () => {
       webdavSilentUpload = true;
@@ -209,39 +249,51 @@ export function initSyncAndSecurity(ctx) {
       if (cfg.hasPassword) wPass.placeholder = "已保存（留空则保持不变）";
       if (cfg.hasPassphrase) wKey.placeholder = "已保存（留空则保持不变）";
       if (wAuto) wAuto.checked = Boolean(cfg.autoSync);
+      persistedWebDav.url = String(cfg.url || "").trim();
+      persistedWebDav.autoSync = Boolean(cfg.autoSync);
       updateWebDavFoldHint();
     } catch (err) {
       logError("sync.loadWebDavConfig", err);
     }
 
     const saveCfg = () => {
+      const nextUrl = wUrl.value.trim();
+      const nextAuto = Boolean(wAuto?.checked);
       try {
         const ok = bridge?.saveWebDavConfig?.(
-          wUrl.value.trim(),
+          nextUrl,
           wUser.value.trim(),
           wPass.value,
           wKey.value,
-          Boolean(wAuto?.checked)
+          nextAuto
         );
         if (ok === false) {
+          if (wAuto) wAuto.checked = Boolean(persistedWebDav.autoSync);
+          if (!persistedWebDav.autoSync) cancelAutoWebDavUpload();
+          if (wStat) wStat.textContent = "保存 WebDAV 配置失败，已恢复原设置";
+          updateWebDavFoldHint();
           showToast("保存 WebDAV 加密凭据失败", true);
           return false;
         }
+        persistedWebDav.url = nextUrl;
+        persistedWebDav.autoSync = nextAuto;
+        if (!persistedWebDav.autoSync) cancelAutoWebDavUpload();
         updateWebDavFoldHint();
         return true;
       } catch (err) {
         logError("sync.saveWebDavConfig", err);
+        if (wAuto) wAuto.checked = Boolean(persistedWebDav.autoSync);
+        if (!persistedWebDav.autoSync) cancelAutoWebDavUpload();
+        if (wStat) wStat.textContent = "保存 WebDAV 配置异常，已恢复原设置";
+        updateWebDavFoldHint();
         showToast("保存 WebDAV 配置异常", true);
         return false;
       }
     };
 
     wAuto?.addEventListener("change", () => {
-      if (!wAuto.checked) {
-        cancelAutoWebDavUpload();
-      }
       if (!saveCfg()) return;
-      showToast(wAuto.checked ? "已开启修改后自动加密上传" : "已关闭自动上传");
+      showToast(persistedWebDav.autoSync ? "已开启修改后自动加密上传" : "已关闭自动上传");
     });
 
     for (const inputEl of [wUrl, wUser, wPass, wKey]) {
@@ -272,22 +324,25 @@ export function initSyncAndSecurity(ctx) {
     });
 
     el("webdav-download")?.addEventListener("click", () => {
+      if (webdavRestoring) return;
       cancelAutoWebDavUpload();
       if (!wUrl.value.trim().startsWith("https://")) {
         if (wStat) wStat.textContent = "请先填写 WebDAV 地址与口令";
         showToast("请先填写 WebDAV 地址与口令", true);
         return;
       }
-      webdavRestoring = true;
+      setWebDavDownloadBusy(true);
+      activeRestoreOpId = 0;
+      restoreDecisionSent = false;
       if (!saveCfg()) {
-        webdavRestoring = false;
+        setWebDavDownloadBusy(false);
         return;
       }
       if (wStat) wStat.textContent = "正在从 WebDAV 拉取并解密预览…";
       try {
         bridge?.syncWebDavDownloadAsync?.();
       } catch (err) {
-        webdavRestoring = false;
+        setWebDavDownloadBusy(false);
         logError("sync.webdavDownload", err);
         showToast("无法启动 WebDAV 拉取", true);
       }
@@ -311,18 +366,29 @@ export function initSyncAndSecurity(ctx) {
 
       // 预览态：复用 VaultArchive 风格确认合并弹窗，绝不直接覆盖本地卡库
       if (ok && res?.preview) {
-        webdavRestoring = true;
+        // Reject duplicate preview deliveries for an already-settled or already-confirmed opId
+        if (resOpId > 0 && (settledRestoreOpIds.has(resOpId) || (activeRestoreOpId === resOpId && restoreDecisionSent))) {
+          return;
+        }
+        setWebDavDownloadBusy(true);
+        activeRestoreOpId = resOpId;
         cancelAutoWebDavUpload();
         restoreDecisionSent = false;
+        const boundOpId = resOpId;
         const finishRestoreOnce = (commit) => {
-          if (restoreDecisionSent) return false;
+          if (restoreDecisionSent || (boundOpId > 0 && settledRestoreOpIds.has(boundOpId))) return false;
           restoreDecisionSent = true;
-          if (!commit) webdavRestoring = false;
+          rememberSettledOp(boundOpId);
+          if (!commit) {
+            if (activeRestoreOpId === boundOpId) activeRestoreOpId = 0;
+            setWebDavDownloadBusy(false);
+          }
           try {
-            bridge?.finishWebDavRestore?.(Boolean(commit));
+            bridge?.finishWebDavRestore?.(Boolean(commit), boundOpId);
           } catch (err) {
             if (commit) {
               restoreDecisionSent = false;
+              settledRestoreOpIds.delete(boundOpId);
               showToast("合并请求失败", true);
             }
             logError(commit ? "sync.webdavCommit" : "sync.webdavCancel", err);
@@ -372,24 +438,32 @@ export function initSyncAndSecurity(ctx) {
       }
 
       // 合并完成 / 取消 / 上传完成 / 错误
+      const isMatchingDownload = !resOpId || !activeRestoreOpId || resOpId === activeRestoreOpId;
+      if (isDownloadOp && !isMatchingDownload) return;
       const msg = res?.message || (ok ? "WebDAV 同步完成" : "WebDAV 同步失败");
       if (wStat) wStat.textContent = msg;
       if (res?.cancelled) {
+        rememberSettledOp(resOpId);
         restoreDecisionSent = true;
-        webdavRestoring = false;
+        activeRestoreOpId = 0;
+        setWebDavDownloadBusy(false);
         closePanel();
         return;
       }
       if (ok && res?.merged !== undefined) {
+        rememberSettledOp(resOpId);
         restoreDecisionSent = true;
-        webdavRestoring = false;
+        activeRestoreOpId = 0;
+        setWebDavDownloadBusy(false);
         closePanel();
         reloadCards();
         renderWallet();
         renderWriteSources();
       } else if (!ok && isDownloadOp) {
+        rememberSettledOp(resOpId);
         const wasRestoring = webdavRestoring;
-        webdavRestoring = false;
+        activeRestoreOpId = 0;
+        setWebDavDownloadBusy(false);
         if (wasRestoring) {
           restoreDecisionSent = true;
           closePanel();
