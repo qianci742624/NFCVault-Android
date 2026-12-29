@@ -40,9 +40,11 @@ class WebDavSyncManager(context: Context) {
         val password: String,
         val passphrase: String,
         val autoSync: Boolean,
+        val credentialError: String = "",
     ) {
         val isReady: Boolean
-            get() = url.startsWith("https://", ignoreCase = true) &&
+            get() = credentialError.isEmpty() &&
+                url.startsWith("https://", ignoreCase = true) &&
                 username.isNotBlank() &&
                 password.isNotBlank() &&
                 passphrase.isNotBlank()
@@ -53,20 +55,27 @@ class WebDavSyncManager(context: Context) {
     }
 
     private fun getOrCreateKeystoreKey(): SecretKey {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        keyGen.init(spec)
-        return keyGen.generateKey()
+        cachedKeystoreKey?.let { return it }
+        return synchronized(keystoreKeyLock) {
+            cachedKeystoreKey?.let { return@synchronized it }
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+            val resolved = existing ?: run {
+                val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+                keyGen.init(spec)
+                keyGen.generateKey()
+            }
+            cachedKeystoreKey = resolved
+            resolved
+        }
     }
 
     private fun protectSecret(plain: String): String {
@@ -87,9 +96,9 @@ class WebDavSyncManager(context: Context) {
         if (encoded.isNullOrEmpty()) return ""
         return try {
             val combined = Base64.decode(encoded, Base64.NO_WRAP)
-            if (combined.size < 2) return ""
+            if (combined.size < 2) throw IllegalStateException("WebDAV 加密凭据格式受损")
             val ivLen = combined[0].toInt() and 0xFF
-            if (ivLen <= 0 || combined.size <= 1 + ivLen) return ""
+            if (ivLen <= 0 || combined.size <= 1 + ivLen) throw IllegalStateException("WebDAV 加密凭据 IV 异常")
             val iv = combined.copyOfRange(1, 1 + ivLen)
             val ct = combined.copyOfRange(1 + ivLen, combined.size)
             val key = getOrCreateKeystoreKey()
@@ -97,8 +106,8 @@ class WebDavSyncManager(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
             String(cipher.doFinal(ct), Charsets.UTF_8)
         } catch (e: Exception) {
-            Log.w(TAG, "Keystore secret decryption failed", e)
-            ""
+            Log.e(TAG, "Keystore secret decryption failed", e)
+            throw IllegalStateException("WebDAV 加密凭据解密失败（Keystore 密钥可能已变更），请重新输入凭据并保存", e)
         }
     }
 
@@ -109,27 +118,63 @@ class WebDavSyncManager(context: Context) {
             val u = prefs.getString("username", "") ?: ""
             val p = prefs.getString("password", "") ?: ""
             val k = prefs.getString("passphrase", "") ?: ""
-            val editor = prefs.edit()
-            if (u.isNotEmpty() && !prefs.contains(KEY_ENC_USER)) editor.putString(KEY_ENC_USER, protectSecret(u))
-            if (p.isNotEmpty() && !prefs.contains(KEY_ENC_PASS)) editor.putString(KEY_ENC_PASS, protectSecret(p))
-            if (k.isNotEmpty() && !prefs.contains(KEY_ENC_KEY)) editor.putString(KEY_ENC_KEY, protectSecret(k))
-            editor.remove("username").remove("password").remove("passphrase").apply()
+            val encEditor = prefs.edit()
+            val migrateUser = u.isNotEmpty() && !prefs.contains(KEY_ENC_USER)
+            val migratePass = p.isNotEmpty() && !prefs.contains(KEY_ENC_PASS)
+            val migrateKey = k.isNotEmpty() && !prefs.contains(KEY_ENC_KEY)
+            if (migrateUser) encEditor.putString(KEY_ENC_USER, protectSecret(u))
+            if (migratePass) encEditor.putString(KEY_ENC_PASS, protectSecret(p))
+            if (migrateKey) encEditor.putString(KEY_ENC_KEY, protectSecret(k))
+            if (!encEditor.commit()) {
+                Log.e(TAG, "Legacy credential migration failed: sync commit returned false; keeping legacy plaintext")
+                return
+            }
+            // Read-back decrypt verification BEFORE deleting legacy plaintext
+            if (migrateUser && unprotectSecret(prefs.getString(KEY_ENC_USER, null)) != u) {
+                throw IllegalStateException("WebDAV 用户名迁移回读校验不一致")
+            }
+            if (migratePass && unprotectSecret(prefs.getString(KEY_ENC_PASS, null)) != p) {
+                throw IllegalStateException("WebDAV 密码迁移回读校验不一致")
+            }
+            if (migrateKey && unprotectSecret(prefs.getString(KEY_ENC_KEY, null)) != k) {
+                throw IllegalStateException("WebDAV 加密口令迁移回读校验不一致")
+            }
+            prefs.edit().remove("username").remove("password").remove("passphrase").commit()
         } catch (e: Exception) {
-            Log.e(TAG, "Legacy credential migration failed", e)
+            Log.e(TAG, "Legacy credential migration failed; keeping legacy plaintext untouched", e)
         }
     }
 
-    fun getConfig(): Config = Config(
-        url = prefs.getString("url", "") ?: "",
-        username = unprotectSecret(prefs.getString(KEY_ENC_USER, null)),
-        password = unprotectSecret(prefs.getString(KEY_ENC_PASS, null)),
-        passphrase = unprotectSecret(prefs.getString(KEY_ENC_KEY, null)),
-        autoSync = prefs.getBoolean("autoSync", false),
-    )
+    fun getConfig(): Config {
+        val url = prefs.getString("url", "") ?: ""
+        val autoSync = prefs.getBoolean("autoSync", false)
+        return try {
+            Config(
+                url = url,
+                username = unprotectSecret(prefs.getString(KEY_ENC_USER, null)),
+                password = unprotectSecret(prefs.getString(KEY_ENC_PASS, null)),
+                passphrase = unprotectSecret(prefs.getString(KEY_ENC_KEY, null)),
+                autoSync = autoSync,
+            )
+        } catch (e: Exception) {
+            Config(
+                url = url,
+                username = "",
+                password = "",
+                passphrase = "",
+                autoSync = autoSync,
+                credentialError = e.message ?: "WebDAV 加密凭据解密失败，请重新输入并保存",
+            )
+        }
+    }
 
     fun saveConfig(url: String, username: String, password: String, passphrase: String, autoSync: Boolean): Boolean {
         return try {
             val current = getConfig()
+            if (current.credentialError.isNotEmpty() && (password.isEmpty() || passphrase.isEmpty())) {
+                Log.w(TAG, "Refusing partial WebDAV config save while existing credentials failed decryption")
+                return false
+            }
             val finalPass = if (password.isNotEmpty()) password else current.password
             val finalKey = if (passphrase.isNotEmpty()) passphrase else current.passphrase
             val editor = prefs.edit()
@@ -156,11 +201,13 @@ class WebDavSyncManager(context: Context) {
             put("hasPassword", c.password.isNotEmpty())
             put("hasPassphrase", c.passphrase.isNotEmpty())
             put("autoSync", c.autoSync)
+            if (c.credentialError.isNotEmpty()) put("credentialError", c.credentialError)
         }.toString()
     }
 
     fun uploadEncrypted(cardsJson: String): JSONObject {
         val cfg = getConfig()
+        if (cfg.credentialError.isNotEmpty()) return resultJson(false, cfg.credentialError)
         if (!cfg.isReady) return resultJson(false, "请先完整填写 HTTPS WebDAV 地址、账号密码与加密口令")
         return try {
             val plainBytes = cardsJson.toByteArray(Charsets.UTF_8)
@@ -196,6 +243,7 @@ class WebDavSyncManager(context: Context) {
      */
     fun downloadDecryptedJson(): Pair<String?, String> {
         val cfg = getConfig()
+        if (cfg.credentialError.isNotEmpty()) return null to cfg.credentialError
         if (!cfg.isReady) return null to "请先配置 WebDAV 与加密口令"
         return try {
             val endpoint = normalizeBackupUrl(cfg.url)
@@ -243,6 +291,8 @@ class WebDavSyncManager(context: Context) {
         private const val PREFS_NAME = "nfcvault_webdav"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "nfcvault_webdav_cred_v1"
+        private val keystoreKeyLock = Any()
+        @Volatile private var cachedKeystoreKey: SecretKey? = null
         private const val KEY_ENC_USER = "enc_username"
         private const val KEY_ENC_PASS = "enc_password"
         private const val KEY_ENC_KEY = "enc_passphrase"

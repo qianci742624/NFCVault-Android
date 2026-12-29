@@ -69,44 +69,53 @@ object TransitCardReader {
      * - Automatically retries with exact Le when card replies SW1 = 0x6C (wrong Le)
      * - Automatically issues GET RESPONSE (00 C0 00 00 xx) when card replies SW1 = 0x61 (more data)
      */
-    private fun transceiveSmart(iso: IsoDep, cmd: ByteArray): ByteArray? {
+    internal fun transceiveSmartWith(send: (ByteArray) -> ByteArray?, cmd: ByteArray): ByteArray? {
         return try {
-            var resp = iso.transceive(cmd) ?: return null
+            var resp = send(cmd) ?: return null
             if (resp.size >= 2) {
                 val sw1 = resp[resp.size - 2].toInt() and 0xFF
                 val sw2 = resp[resp.size - 1].toInt() and 0xFF
                 if (sw1 == 0x6C && cmd.size >= 5) {
                     val retry = cmd.copyOf()
                     retry[retry.size - 1] = sw2.toByte()
-                    resp = iso.transceive(retry) ?: return resp
+                    resp = send(retry) ?: return resp
                 }
             }
             if (resp.size >= 2 && (resp[resp.size - 2].toInt() and 0xFF) == 0x61) {
                 val out = java.io.ByteArrayOutputStream()
                 if (resp.size > 2) out.write(resp, 0, resp.size - 2)
-                var rem = resp[resp.size - 1].toInt() and 0xFF
+                var lastSw1 = 0x61
+                var lastSw2 = resp[resp.size - 1].toInt() and 0xFF
                 var guard = 0
                 while (guard < 6) {
                     guard += 1
-                    val getResp = iso.transceive(byteArrayOf(0x00, 0xC0.toByte(), 0x00, 0x00, rem.toByte())) ?: break
+                    val getResp = send(byteArrayOf(0x00, 0xC0.toByte(), 0x00, 0x00, lastSw2.toByte())) ?: break
                     if (getResp.size < 2) break
                     val sw1 = getResp[getResp.size - 2].toInt() and 0xFF
                     val sw2 = getResp[getResp.size - 1].toInt() and 0xFF
                     if (getResp.size > 2) out.write(getResp, 0, getResp.size - 2)
+                    lastSw1 = sw1
+                    lastSw2 = sw2
                     if (sw1 == 0x61) {
-                        rem = sw2
                         continue
                     }
                     out.write(sw1)
                     out.write(sw2)
                     return out.toByteArray()
                 }
+                // Always return accumulated payload + trailing status word even if GET RESPONSE guard is exhausted
+                out.write(lastSw1)
+                out.write(lastSw2)
+                return out.toByteArray()
             }
             resp
         } catch (_: Exception) {
             null
         }
     }
+
+    private fun transceiveSmart(iso: IsoDep, cmd: ByteArray): ByteArray? =
+        transceiveSmartWith({ iso.transceive(it) }, cmd)
 
     private fun selectAid(iso: IsoDep, aidHex: String): ByteArray? {
         val aid = hexToBytes(aidHex)
@@ -127,6 +136,22 @@ object TransitCardReader {
         if (isOk(r)) return r
         val cmdShort = byteArrayOf(0x00, 0xA4.toByte(), 0x00, 0x00, 0x02, fidHi.toByte(), fidLo.toByte())
         return transceiveSmart(iso, cmdShort)
+    }
+
+    internal fun formatPbocTimestamp(dateHex: String, timeHex: String): String {
+        if (dateHex.length == 8 && timeHex.length == 6 && dateHex.all { it.isDigit() } && timeHex.all { it.isDigit() }) {
+            val year = dateHex.substring(0, 4).toIntOrNull() ?: -1
+            val month = dateHex.substring(4, 6).toIntOrNull() ?: -1
+            val day = dateHex.substring(6, 8).toIntOrNull() ?: -1
+            val hour = timeHex.substring(0, 2).toIntOrNull() ?: -1
+            val minute = timeHex.substring(2, 4).toIntOrNull() ?: -1
+            val second = timeHex.substring(4, 6).toIntOrNull() ?: -1
+            if (year in 1990..2099 && month in 1..12 && day in 1..31 && hour in 0..23 && minute in 0..59 && second in 0..59) {
+                return "${dateHex.substring(0, 4)}-${dateHex.substring(4, 6)}-${dateHex.substring(6, 8)} " +
+                    "${timeHex.substring(0, 2)}:${timeHex.substring(2, 4)}"
+            }
+        }
+        return "时间未知"
     }
 
     private fun formatYuan(fen: Long, currencySymbol: String = "¥"): String {
@@ -399,10 +424,7 @@ object TransitCardReader {
             val isTopUp = txTypeByte == 0x02 || txTypeByte == 0x01
             val dateHex = NdefCodec.bytesToHex(r.copyOfRange(16, 20), "")
             val timeHex = NdefCodec.bytesToHex(r.copyOfRange(20, 23), "")
-            val timeStr = if (dateHex.length == 8 && timeHex.length == 6) {
-                "${dateHex.substring(0, 4)}-${dateHex.substring(4, 6)}-${dateHex.substring(6, 8)} " +
-                    "${timeHex.substring(0, 2)}:${timeHex.substring(2, 4)}"
-            } else "$dateHex $timeHex"
+            val timeStr = formatPbocTimestamp(dateHex, timeHex)
 
             logsArr.put(JSONObject().apply {
                 put("type", if (isTopUp) "充值" else "消费")

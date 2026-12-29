@@ -422,10 +422,10 @@ export function initSyncAndSecurity(ctx) {
           try {
             const accepted = bridge?.finishWebDavRestore?.(Boolean(commit), boundOpId);
             if (commit && accepted === false) {
-              restoreDecisionSent = false;
-              settledRestoreOpIds.delete(boundOpId);
+              // Native no longer owns this preview. Retire it before closePanel calls onDismiss.
               activeRestoreOpId = 0;
               setWebDavDownloadBusy(false);
+              closeOwnPreview();
               if (wStat) wStat.textContent = "合并请求未被受理，请重新拉取预览";
               showToast("合并请求未被受理，请重试", true);
               return false;
@@ -473,7 +473,7 @@ export function initSyncAndSecurity(ctx) {
               confirmBtn.disabled = true;
               if (wStat) wStat.textContent = "正在校验并合并云端卡片…";
               if (!finishRestoreOnce(true)) {
-                confirmBtn.disabled = false;
+                if (!restoreDecisionSent) confirmBtn.disabled = false;
               } else {
                 confirmBtn.textContent = "合并中…";
                 dismissBtn.textContent = "关闭";

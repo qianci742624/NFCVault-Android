@@ -19,6 +19,8 @@ import java.io.ByteArrayOutputStream
 object MifareClassicEngine {
 
     private const val TAG = "MifareClassicEngine"
+    internal const val MAX_SECTOR_KEY_TRIES = 64
+    internal const val AUTH_SECTOR_TIMEOUT_MS = 2500L
 
     private val DEFAULT_KEY_HEXES = listOf(
         "FFFFFFFFFFFF",
@@ -80,26 +82,118 @@ object MifareClassicEngine {
         return calc == (block0[4].toInt() and 0xFF)
     }
 
+    internal fun validateDumpCapacity(dumpSize: Int, cardSize: Int, cardSectors: Int = 0): String? {
+        if (dumpSize != cardSize) {
+            val secNote = if (cardSectors > 0) "，${cardSectors} 扇区" else ""
+            return "Dump 容量（${dumpSize} B）与目标卡容量（${cardSize} B$secNote）不匹配，已拒绝写入以防截断损坏"
+        }
+        return null
+    }
+
+    internal fun extractDumpSectorTrailerKeys(dump: ByteArray, trailerBlockIndex: Int): List<ByteArray> {
+        val off = trailerBlockIndex * 16
+        if (off < 0 || off + 16 > dump.size) return emptyList()
+        val keyA = dump.copyOfRange(off, off + 6)
+        val keyB = dump.copyOfRange(off + 10, off + 16)
+        val out = mutableListOf<ByteArray>()
+        out.add(keyA)
+        if (!keyB.contentEquals(keyA)) out.add(keyB)
+        return out
+    }
+
+    private fun mergeSectorKeys(priorityKeys: List<ByteArray>, baseKeys: List<ByteArray>): List<ByteArray> {
+        if (priorityKeys.isEmpty()) return baseKeys
+        val merged = mutableListOf<ByteArray>()
+        val seen = HashSet<String>()
+        for (k in priorityKeys) {
+            if (k.size == 6 && seen.add(NdefCodec.bytesToHex(k, ""))) merged.add(k)
+        }
+        for (k in baseKeys) {
+            if (k.size == 6 && seen.add(NdefCodec.bytesToHex(k, ""))) merged.add(k)
+        }
+        return merged
+    }
+
     private data class SectorAuthInfo(
         val ok: Boolean,
-        val foundA: String,
-        val foundB: String,
-        val keyABytes: ByteArray?,
-        val keyBBytes: ByteArray?,
+        var foundA: String,
+        var foundB: String,
+        var keyABytes: ByteArray?,
+        var keyBBytes: ByteArray?,
         var activeIsKeyB: Boolean,
+        var keyBProbed: Boolean,
     )
 
-    private fun switchAlternateSectorKey(mc: MifareClassic, sector: Int, auth: SectorAuthInfo): Boolean {
+    private fun probeKeyB(
+        mc: MifareClassic,
+        sector: Int,
+        keys: List<ByteArray>,
+        deadlineNs: Long,
+        maxTries: Int = MAX_SECTOR_KEY_TRIES,
+    ): ByteArray? {
+        var tries = 0
+        for (k in keys) {
+            if (tries >= maxTries || System.nanoTime() > deadlineNs) {
+                Log.w(TAG, "Sector $sector KeyB probe stopped at limit (tries=$tries)")
+                break
+            }
+            tries += 1
+            try {
+                if (mc.authenticateSectorWithKeyB(sector, k)) {
+                    return k
+                }
+            } catch (e: TagLostException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Sector $sector KeyB auth exception: ${e.message}", e)
+            }
+        }
+        return null
+    }
+
+    private fun switchAlternateSectorKey(
+        mc: MifareClassic,
+        sector: Int,
+        auth: SectorAuthInfo,
+        keys: List<ByteArray>,
+    ): Boolean {
         return try {
-            val switched = if (auth.activeIsKeyB && auth.keyABytes != null) {
-                mc.authenticateSectorWithKeyA(sector, auth.keyABytes)
-            } else if (!auth.activeIsKeyB && auth.keyBBytes != null) {
-                mc.authenticateSectorWithKeyB(sector, auth.keyBBytes)
+            if (auth.activeIsKeyB && auth.keyABytes != null) {
+                val ok = mc.authenticateSectorWithKeyA(sector, auth.keyABytes)
+                if (ok) auth.activeIsKeyB = false
+                ok
+            } else if (!auth.activeIsKeyB) {
+                if (auth.keyBBytes != null) {
+                    val ok = mc.authenticateSectorWithKeyB(sector, auth.keyBBytes)
+                    if (ok) auth.activeIsKeyB = true
+                    ok
+                } else if (!auth.keyBProbed) {
+                    auth.keyBProbed = true
+                    val deadlineNs = System.nanoTime() + AUTH_SECTOR_TIMEOUT_MS * 1_000_000L
+                    val kb = probeKeyB(mc, sector, keys, deadlineNs)
+                    if (kb != null) {
+                        auth.keyBBytes = kb
+                        auth.foundB = NdefCodec.bytesToHex(kb, "")
+                        auth.activeIsKeyB = true
+                        true
+                    } else {
+                        if (auth.keyABytes != null) {
+                            try {
+                                mc.authenticateSectorWithKeyA(sector, auth.keyABytes)
+                            } catch (e: TagLostException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Sector $sector KeyA re-auth after KeyB miss failed: ${e.message}", e)
+                            }
+                        }
+                        false
+                    }
+                } else {
+                    false
+                }
             } else {
                 false
             }
-            if (switched) auth.activeIsKeyB = !auth.activeIsKeyB
-            switched
         } catch (e: TagLostException) {
             throw e
         } catch (e: Exception) {
@@ -108,13 +202,29 @@ object MifareClassicEngine {
         }
     }
 
-    private fun authSector(mc: MifareClassic, sector: Int, keys: List<ByteArray>): SectorAuthInfo {
+    /**
+     * Authenticates a MIFARE Classic sector with bounded dictionary tries and per-sector deadline.
+     * When KeyA succeeds, skips redundant full KeyB probing; KeyB is probed only if KeyA fails
+     * or lazily via switchAlternateSectorKey() when a block read/write requires KeyB permissions.
+     */
+    private fun authSector(
+        mc: MifareClassic,
+        sector: Int,
+        keys: List<ByteArray>,
+        maxTries: Int = MAX_SECTOR_KEY_TRIES,
+        timeoutMs: Long = AUTH_SECTOR_TIMEOUT_MS,
+    ): SectorAuthInfo {
+        val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
         var foundA = ""
         var foundABytes: ByteArray? = null
-        var foundB = ""
-        var foundBBytes: ByteArray? = null
+        var tries = 0
 
         for (k in keys) {
+            if (tries >= maxTries || System.nanoTime() > deadlineNs) {
+                Log.w(TAG, "Sector $sector KeyA probe stopped at limit (tries=$tries)")
+                break
+            }
+            tries += 1
             try {
                 if (mc.authenticateSectorWithKeyA(sector, k)) {
                     foundA = NdefCodec.bytesToHex(k, "")
@@ -128,41 +238,30 @@ object MifareClassicEngine {
             }
         }
 
-        // Always probe KeyB even after KeyA succeeds so sector trailer export preserves both keys
-        var lastAuthWasBSuccess = false
-        for (k in keys) {
-            try {
-                if (mc.authenticateSectorWithKeyB(sector, k)) {
-                    foundB = NdefCodec.bytesToHex(k, "")
-                    foundBBytes = k
-                    lastAuthWasBSuccess = true
-                    break
-                }
-            } catch (e: TagLostException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Sector $sector KeyB auth exception: ${e.message}", e)
-            }
+        if (foundABytes != null) {
+            return SectorAuthInfo(
+                ok = true,
+                foundA = foundA,
+                foundB = "",
+                keyABytes = foundABytes,
+                keyBBytes = null,
+                activeIsKeyB = false,
+                keyBProbed = false,
+            )
         }
 
-        // Re-authenticate with a working key if trailing KeyB probes dropped chip auth state
-        if (!lastAuthWasBSuccess && foundABytes != null) {
-            try {
-                mc.authenticateSectorWithKeyA(sector, foundABytes)
-            } catch (e: TagLostException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Sector $sector KeyA re-auth failed: ${e.message}", e)
-            }
-        }
+        val remainingTries = (maxTries - tries).coerceAtLeast(1)
+        val foundBBytes = probeKeyB(mc, sector, keys, deadlineNs, remainingTries)
+        val foundB = if (foundBBytes != null) NdefCodec.bytesToHex(foundBBytes, "") else ""
 
         return SectorAuthInfo(
-            ok = foundA.isNotEmpty() || foundB.isNotEmpty(),
-            foundA = foundA,
+            ok = foundBBytes != null,
+            foundA = "",
             foundB = foundB,
-            keyABytes = foundABytes,
+            keyABytes = null,
             keyBBytes = foundBBytes,
-            activeIsKeyB = lastAuthWasBSuccess,
+            activeIsKeyB = foundBBytes != null,
+            keyBProbed = true,
         )
     }
 
@@ -199,8 +298,6 @@ object MifareClassicEngine {
                 val blocksInSector = mc.getBlockCountInSector(sec)
                 val auth = authSector(mc, sec, keys)
                 val ok = auth.ok
-                val keyA = auth.foundA
-                val keyB = auth.foundB
                 val blocksArr = JSONArray()
 
                 if (ok) {
@@ -212,7 +309,7 @@ object MifareClassicEngine {
                         } catch (e: TagLostException) {
                             throw e
                         } catch (e: Exception) {
-                            if (switchAlternateSectorKey(mc, sec, auth)) {
+                            if (switchAlternateSectorKey(mc, sec, auth, keys)) {
                                 try {
                                     mc.readBlock(absBlock)
                                 } catch (e2: TagLostException) {
@@ -231,11 +328,11 @@ object MifareClassicEngine {
                         val fixed = if (data != null && data.size >= 16) data.copyOf(16) else ByteArray(16)
                         // Replace concealed key A/B bytes in sector trailer with actual authenticated key for valid .mfd export
                         if (blockReadOk && b == blocksInSector - 1) {
-                            if (keyA.length == 12) {
-                                for (i in 0 until 6) fixed[i] = keyA.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+                            if (auth.foundA.length == 12) {
+                                for (i in 0 until 6) fixed[i] = auth.foundA.substring(i * 2, i * 2 + 2).toInt(16).toByte()
                             }
-                            if (keyB.length == 12) {
-                                for (i in 0 until 6) fixed[10 + i] = keyB.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+                            if (auth.foundB.length == 12) {
+                                for (i in 0 until 6) fixed[10 + i] = auth.foundB.substring(i * 2, i * 2 + 2).toInt(16).toByte()
                             }
                         }
                         rawOut.write(fixed)
@@ -262,8 +359,8 @@ object MifareClassicEngine {
                 sectorsArr.put(JSONObject().apply {
                     put("sector", sec)
                     put("unlocked", ok)
-                    put("keyA", keyA)
-                    put("keyB", keyB)
+                    put("keyA", auth.foundA)
+                    put("keyB", auth.foundB)
                     put("blocks", blocksArr)
                 })
             }
@@ -317,35 +414,35 @@ object MifareClassicEngine {
             } catch (e: TagLostException) {
                 throw e
             } catch (_: Exception) {
-                if (switchAlternateSectorKey(mc, 0, auth0)) {
+                if (switchAlternateSectorKey(mc, 0, auth0, keys)) {
                     try {
                         mc.readBlock(0)
                     } catch (e2: TagLostException) {
                         throw e2
                     } catch (_: Exception) {
-                        byteArrayOf(0, 0, 0, 0, 0, 0x08, 0x04, 0x00, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69)
+                        null
                     }
                 } else {
-                    byteArrayOf(0, 0, 0, 0, 0, 0x08, 0x04, 0x00, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69)
+                    null
                 }
             }
-            val block0 = if (orig0.size >= 16) orig0.copyOf(16) else ByteArray(16)
+            if (orig0 == null || orig0.size < 16) {
+                return fail("无法读取目标卡第 0 块原始厂商字节，已中止写入以防损坏卡片")
+            }
+            val block0 = orig0.copyOf(16)
             block0[0] = uidBytes[0]
             block0[1] = uidBytes[1]
             block0[2] = uidBytes[2]
             block0[3] = uidBytes[3]
             // ISO14443A 4-byte UID BCC = XOR of UID0..UID3
             block0[4] = (uidBytes[0].toInt() xor uidBytes[1].toInt() xor uidBytes[2].toInt() xor uidBytes[3].toInt()).toByte()
-            if (block0[5].toInt() == 0 && block0[6].toInt() == 0) {
-                block0[5] = 0x08
-                block0[6] = 0x04
-                block0[7] = 0x00
-            }
 
             try {
                 mc.writeBlock(0, block0)
+            } catch (e: TagLostException) {
+                throw e
             } catch (e: Exception) {
-                if (switchAlternateSectorKey(mc, 0, auth0)) {
+                if (switchAlternateSectorKey(mc, 0, auth0, keys)) {
                     mc.writeBlock(0, block0)
                 } else {
                     throw e
@@ -391,7 +488,11 @@ object MifareClassicEngine {
         return try {
             mc.connect()
             mc.timeout = 1400
-            val maxBlocks = minOf(mc.blockCount, dump.size / 16)
+            val capErr = validateDumpCapacity(dump.size, mc.size, mc.sectorCount)
+            if (capErr != null) {
+                return fail(capErr)
+            }
+            val maxBlocks = mc.blockCount
             var written = 0
             var skipped = 0
             var failed = 0
@@ -400,7 +501,10 @@ object MifareClassicEngine {
                 val firstBlock = mc.sectorToBlock(sec)
                 if (firstBlock >= maxBlocks) break
                 val blocksInSec = mc.getBlockCountInSector(sec)
-                val auth = authSector(mc, sec, keys)
+                val trailerBlock = firstBlock + blocksInSec - 1
+                val trailerKeys = extractDumpSectorTrailerKeys(dump, trailerBlock)
+                val sectorKeys = mergeSectorKeys(trailerKeys, keys)
+                val auth = authSector(mc, sec, sectorKeys)
                 if (!auth.ok) {
                     failed += blocksInSec
                     continue
@@ -427,7 +531,7 @@ object MifareClassicEngine {
                     } catch (e: TagLostException) {
                         throw e
                     } catch (e: Exception) {
-                        if (switchAlternateSectorKey(mc, sec, auth)) {
+                        if (switchAlternateSectorKey(mc, sec, auth, sectorKeys)) {
                             try {
                                 mc.writeBlock(absBlock, blockData)
                                 written += 1

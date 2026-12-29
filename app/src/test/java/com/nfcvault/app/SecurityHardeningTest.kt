@@ -509,28 +509,31 @@ class SecurityHardeningTest {
     }
 
     @Test
-    fun backupFingerprintIncludesSummaryAndPreservesDistinctSummaries() {
+    fun backupFingerprintExcludesSummaryAndDeduplicatesByRealPayload() {
         val backup = JSONArray()
             .put(
                 JSONObject()
                     .put("id", "c_sum_1")
                     .put("name", "快捷卡片")
-                    .put("kind", "text")
-                    .put("summary", "https://a.example")
+                    .put("kind", "url")
+                    .put("payloadText", "https://a.example")
+                    .put("summary", "旧摘要 A")
             )
             .put(
                 JSONObject()
                     .put("id", "c_sum_2")
                     .put("name", "快捷卡片")
-                    .put("kind", "text")
-                    .put("summary", "https://b.example")
+                    .put("kind", "url")
+                    .put("payloadText", "https://b.example")
+                    .put("summary", "摘要 B")
             )
             .put(
                 JSONObject()
                     .put("id", "c_sum_3")
                     .put("name", "快捷卡片")
-                    .put("kind", "text")
-                    .put("summary", "https://a.example")
+                    .put("kind", "url")
+                    .put("payloadText", "https://a.example")
+                    .put("summary", "修改后的摘要 A2")
             )
 
         val res = VaultArchive.filterNewBackupCards(JSONArray(), backup)
@@ -933,7 +936,7 @@ class SecurityHardeningTest {
             # header comment AB CD
             NXP_CORE_CONF={
                 /* block comment 99 88 */
-                0x20, 0x02, 0x0B, 0x01, # inline FF EE
+                0x20, 0x02, 0x07, 0x01, # inline FF EE
                 0x33, 0x04, 0x01, 0x02, 0x03, 0x04
             }
         """.trimIndent()
@@ -1028,11 +1031,15 @@ class SecurityHardeningTest {
     }
 
     @Test
-    fun externalFileIoHelperHandlesUtf8TruncationCleanly() {
-        val raw = "卡卡卡卡".toByteArray(Charsets.UTF_8)
-        val trimmed = ExternalFileIoHelper.readUtf8Bounded(java.io.ByteArrayInputStream(raw), maxBytes = 10)
-        assertEquals("卡卡卡", trimmed)
-        assertFalse(trimmed.contains('\uFFFD'))
+    fun externalFileIoHelperRejectsOversizedUtf8WithoutSilentTruncation() {
+        val raw = "卡卡卡卡".toByteArray(Charsets.UTF_8) // 12 bytes
+        assertEquals("卡卡卡卡", ExternalFileIoHelper.readUtf8Bounded(ByteArrayInputStream(raw), maxBytes = 12))
+        try {
+            ExternalFileIoHelper.readUtf8Bounded(ByteArrayInputStream(raw), maxBytes = 10)
+            fail("Expected oversized UTF-8 stream to throw IllegalArgumentException instead of truncating silently")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
     }
 
     @Test
@@ -1127,5 +1134,266 @@ class SecurityHardeningTest {
         } catch (_: IllegalArgumentException) {
             // expected
         }
+    }
+
+    @Test
+    fun ntagHardwareEngineOverflowBoundaryAndUnknownStorageCode() {
+        // Boundary: dumpPages = 44 (176 bytes), userEnd = 39 -> page 40..43 non-zero MUST be detected!
+        val dump44 = ByteArray(44 * 4)
+        dump44[40 * 4] = 0x11
+        assertTrue(
+            "Boundary dumpPages=44/userEnd=39 with non-zero byte at page 40 must be flagged",
+            NtagHardwareEngine.hasOverflowNonZeroData(dump44, userEnd = 39)
+        )
+        val dump44Last = ByteArray(44 * 4)
+        dump44Last[43 * 4 + 3] = 0x7F
+        assertTrue(
+            "Boundary dumpPages=44/userEnd=39 with non-zero byte at final page 43 must be flagged",
+            NtagHardwareEngine.hasOverflowNonZeroData(dump44Last, userEnd = 39)
+        )
+        val dump44Zero = ByteArray(44 * 4)
+        assertFalse(NtagHardwareEngine.hasOverflowNonZeroData(dump44Zero, userEnd = 39))
+
+        // Unknown NTAG storage code (e.g. 0x17) must abort with error instead of defaulting to NTAG213
+        val unknownVer = byteArrayOf(0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x17, 0x03)
+        val unknownRes = NtagHardwareEngine.resolveSpecFromGetVersion(unknownVer)
+        assertNull(unknownRes.spec)
+        assertTrue(unknownRes.error.contains("0x17"))
+
+        // Known NTAG213/215/216 still resolve accurately
+        assertEquals("NTAG213", NtagHardwareEngine.resolveSpecFromGetVersion(byteArrayOf(0, 4, 4, 2, 1, 0, 0x0F, 3)).spec?.model)
+        assertEquals("NTAG215", NtagHardwareEngine.resolveSpecFromGetVersion(byteArrayOf(0, 4, 4, 2, 1, 0, 0x11, 3)).spec?.model)
+        assertEquals("NTAG216", NtagHardwareEngine.resolveSpecFromGetVersion(byteArrayOf(0, 4, 4, 2, 1, 0, 0x13, 3)).spec?.model)
+    }
+
+    @Test
+    fun mifareClassicCapacityMismatchAndDumpTrailerKeyExtraction() {
+        assertNull(MifareClassicEngine.validateDumpCapacity(1024, 1024, 16))
+        val mismatch = MifareClassicEngine.validateDumpCapacity(4096, 1024, 16)
+        assertNotNull("4K dump -> 1K card must be rejected", mismatch)
+        assertTrue(mismatch!!.contains("4096") && mismatch.contains("1024"))
+
+        val dump = ByteArray(1024)
+        // Sector 0 trailer = block 3 (offset 48): KeyA = A1A2A3A4A5A6, KeyB = B1B2B3B4B5B6
+        val off = 3 * 16
+        for (i in 0 until 6) {
+            dump[off + i] = (0xA1 + i).toByte()
+            dump[off + 10 + i] = (0xB1 + i).toByte()
+        }
+        val keys = MifareClassicEngine.extractDumpSectorTrailerKeys(dump, 3)
+        assertEquals(2, keys.size)
+        assertEquals("A1A2A3A4A5A6", NdefCodec.bytesToHex(keys[0], ""))
+        assertEquals("B1B2B3B4B5B6", NdefCodec.bytesToHex(keys[1], ""))
+    }
+
+    @Test
+    fun rootUidPatchHandlesCommentBraceRejectsMultiCommandAndPreservesOffNfcOnRestore() {
+        // 1. Closing brace `}` inside comment must NOT truncate NXP_CORE_CONF scanning
+        val confWithBraceInComment = """
+            NXP_CORE_CONF={
+                # comment containing } closing brace
+                /* block comment with } brace */
+                20, 02, 07, 01,
+                33, 04, 01, 02, 03, 04
+            }
+        """.trimIndent()
+        val logs1 = mutableListOf<String>()
+        val patched = RootUidEngine.patchNxpCoreConf(
+            confWithBraceInComment,
+            byteArrayOf(0x11, 0x22, 0x33, 0x44),
+            null,
+            null,
+            null,
+            logs1,
+        )
+        assertNotNull(patched)
+        assertTrue(patched!!.contains("11, 22, 33, 44"))
+
+        // 2. Multi-command block / mismatched NCI length header must be rejected instead of corrupted
+        val multiCmdConf = """
+            NXP_CORE_CONF={
+                20, 02, 07, 01,
+                33, 04, 01, 02, 03, 04,
+                20, 02, 04, 01, 32, 01, 08
+            }
+        """.trimIndent()
+        val logs2 = mutableListOf<String>()
+        assertNull(
+            "Multi-command NXP_CORE_CONF must be rejected rather than silently mangled",
+            RootUidEngine.patchNxpCoreConf(multiCmdConf, byteArrayOf(0x11, 0x22, 0x33, 0x44), null, null, null, logs2)
+        )
+
+        // 3. Restore script with restoreNfcEnabled=false must NOT force-enable NFC
+        val restoreOff = RootUidEngine.buildRestoreMountScript("'/vendor/etc/libnfc-nxp.conf'", restoreNfcEnabled = false)
+        assertTrue(restoreOff.contains("RESTORE_NFC=0"))
+        val applyFailOff = RootUidEngine.buildApplyMountScript("'/vendor/etc/libnfc-nxp.conf'", "''", "'/tmp/s'", restoreNfcOnFail = false)
+        assertTrue(applyFailOff.contains("RESTORE_NFC=0"))
+        assertTrue(applyFailOff.contains("ROLLBACK_MOUNT_CLEAN"))
+    }
+
+    @Test
+    fun uriSafetyPolicyAllowsCommonDeepLinksStopsBeforeTrailingChineseAndBlocksUnknownSchemes() {
+        // Common allowlisted schemes must pass
+        for (okUri in listOf(
+            "https://example.com/a",
+            "alipays://platformapi/startapp?appId=20000067",
+            "androidamap://navi?sourceApplication=nfcvault",
+            "baidumap://map/direction",
+            "weixin://dl/business/",
+            "shortcuts://run-shortcut?name=Home",
+            "orpheus://song/123456/?autoplay=1",
+            "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
+            "tel:13800138000",
+            "nfcvault://auto/card1",
+        )) {
+            assertEquals(okUri, UriSafetyPolicy.normalizeAllowedUri(okUri, allowInternal = true))
+            assertEquals(okUri, LocalTriggerEngine.validateTriggerUriString(okUri))
+        }
+
+        // Chinese prose with NO spaces before AND after URL must NOT swallow trailing Chinese characters
+        val middleUrl = "快听这首歌https://music.163.com/#/song?id=123456真的太好听了"
+        assertEquals("https://music.163.com/#/song?id=123456", LocalTriggerEngine.validateTriggerUriString(middleUrl))
+        val trailingChinese = "https://example.com/test?id=42点我打开"
+        assertEquals("https://example.com/test?id=42", LocalTriggerEngine.validateTriggerUriString(trailingChinese))
+
+        // Unknown / dangerous schemes rejected by strict allowlist across all 3 consumers
+        for (blocked in listOf("javascript:alert(1)", "file:///etc/hosts", "content://a/b", "intent://x#Intent;end", "customunknown://foo")) {
+            assertNull(LocalTriggerEngine.validateTriggerUriString(blocked))
+            assertFalse(AutomationEngine.isAllowedUrl(blocked))
+            try {
+                NdefCodec.normalizeSafeUri(blocked)
+                fail("Expected strict allowlist rejection for: $blocked")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
+        }
+    }
+
+    @Test
+    fun mainActivityShortcutSnapshotDetectsMutationAndDeletion() {
+        val card1 = JSONObject()
+            .put("id", "c_sc1")
+            .put("kind", "url")
+            .put("name", "门禁链接")
+            .put("payloadText", "https://safe.example/door")
+            .put("ndefBase64", "QUFB")
+        val digest = MainActivity.computeShortcutCardDigest(card1)
+        assertNull(MainActivity.verifyShortcutCardSnapshot(JSONArray().put(card1).toString(), "c_sc1", digest))
+
+        val mutated = JSONObject(card1.toString()).put("payloadText", "https://evil.example/phish")
+        val mutErr = MainActivity.verifyShortcutCardSnapshot(JSONArray().put(mutated).toString(), "c_sc1", digest)
+        assertNotNull("Mutated shortcut card must be rejected", mutErr)
+        assertTrue(mutErr!!.contains("已变更"))
+
+        val delErr = MainActivity.verifyShortcutCardSnapshot("[]", "c_sc1", digest)
+        assertNotNull("Deleted shortcut card must be rejected", delErr)
+        assertTrue(delErr!!.contains("删除"))
+    }
+
+    @Test
+    fun cardImageStoreResolvesRelativeOgUrlAndConfiguresAlpnBySdkInt() {
+        val page = URL("https://music.example.com/album/123")
+        assertEquals("https://music.example.com/covers/a.jpg", CardImageStore.resolveOgImageUrl(page, "/covers/a.jpg"))
+        assertEquals("https://music.example.com/album/thumb.png", CardImageStore.resolveOgImageUrl(page, "thumb.png"))
+        assertEquals("https://cdn.example.com/x.jpg", CardImageStore.resolveOgImageUrl(page, "//cdn.example.com/x.jpg"))
+        assertNull("HTTP downgrade in OG image must be blocked", CardImageStore.resolveOgImageUrl(page, "http://cdn.example.com/x.jpg"))
+
+        val qParams = javax.net.ssl.SSLParameters()
+        CardImageStore.configurePinnedSslParameters(qParams, "example.com", sdkInt = 29)
+        assertArrayEquals(arrayOf("http/1.1"), qParams.applicationProtocols)
+
+        val preQParams = javax.net.ssl.SSLParameters()
+        CardImageStore.configurePinnedSslParameters(preQParams, "example.com", sdkInt = 28)
+        assertTrue(preQParams.applicationProtocols.isEmpty())
+    }
+
+    @Test
+    fun vaultWebBridgeReflectionGuardEnsuresEveryJavascriptInterfaceIsLockedOrWhitelisted() {
+        val reflected = VaultWebBridge::class.java.declaredMethods
+            .filter { it.isAnnotationPresent(android.webkit.JavascriptInterface::class.java) }
+        assertTrue("Expected at least 70 @JavascriptInterface methods", reflected.size >= 70)
+        val reflectedNames = reflected.map { it.name }
+        assertEquals(
+            "Duplicate @JavascriptInterface overload detected via reflection",
+            reflectedNames.size,
+            reflectedNames.toSet().size
+        )
+
+        val reflectedSet = reflectedNames.toSet()
+        for (exempt in VaultWebBridge.LOCK_EXEMPT_WHITELIST) {
+            assertTrue("Stale whitelist entry not found on VaultWebBridge: $exempt", exempt in reflectedSet)
+        }
+
+        val sourceFile = listOf(
+            File("src/main/java/com/nfcvault/app/VaultWebBridge.kt"),
+            File("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"),
+        ).firstOrNull { it.isFile }
+        assertNotNull("VaultWebBridge.kt source must be accessible for lock-guard verification", sourceFile)
+        val src = sourceFile!!.readText(Charsets.UTF_8)
+        val declMatches = Regex("""@JavascriptInterface\s+fun\s+(\w+)\s*\(""").findAll(src).toList()
+        val bodyByName = HashMap<String, String>()
+        for (idx in declMatches.indices) {
+            val name = declMatches[idx].groupValues[1]
+            val start = declMatches[idx].range.first
+            val end = if (idx + 1 < declMatches.size) declMatches[idx + 1].range.first else src.length
+            bodyByName[name] = src.substring(start, end)
+        }
+
+        val guardRegex = Regex("""isAppLocked\(\)|requireUnlocked\(|requireUnlockedOr\(""")
+        for (name in reflectedSet) {
+            val body = bodyByName[name]
+            assertNotNull("Reflected @JavascriptInterface `$name` missing from VaultWebBridge.kt", body)
+            val isGuarded = guardRegex.containsMatchIn(body!!)
+            val isWhitelisted = name in VaultWebBridge.LOCK_EXEMPT_WHITELIST
+            assertTrue(
+                "Method `$name` must be either AppLock-guarded or in LOCK_EXEMPT_WHITELIST (guarded=$isGuarded, whitelisted=$isWhitelisted)",
+                isGuarded != isWhitelisted
+            )
+        }
+    }
+
+    @Test
+    fun vcardEscapeWscTrailingPaddingAndTransitPbocTimestampAndGetResponseGuard() {
+        // 1. vCard escaping of \, ;, ,
+        val vcard = NdefCodec.buildVcardText("张;三,四\\五", "138;00", "a,b@c.com", "https://ex.com/a;b")
+        assertTrue(vcard.contains("FN:张\\;三\\,四\\\\五"))
+        assertTrue(vcard.contains("N:;张\\;三\\,四\\\\五;;;"))
+        assertTrue(vcard.contains("EMAIL:a\\,b@c.com"))
+
+        // 2. WSC parser preserves credentials even with trailing 0x00 / 0xFF padding
+        fun wscTlv(type: Int, value: ByteArray): ByteArray = ByteArrayOutputStream(4 + value.size).apply {
+            write((type shr 8) and 0xFF)
+            write(type and 0xFF)
+            write((value.size shr 8) and 0xFF)
+            write(value.size and 0xFF)
+            write(value)
+        }.toByteArray()
+        val credWithPadding = ByteArrayOutputStream().apply {
+            write(wscTlv(0x1045, "GuestNet".toByteArray(Charsets.UTF_8)))
+            write(wscTlv(0x1027, "Secret99".toByteArray(Charsets.UTF_8)))
+            write(byteArrayOf(0x00, 0x00, 0x00)) // 3 trailing zero padding bytes
+        }.toByteArray()
+        val paddedRes = NdefCodec.parseWifiCredentialsBounded(credWithPadding)
+        assertTrue("Trailing zero padding after valid WSC TLVs must not discard credentials", paddedRes.ok)
+        assertEquals("GuestNet", paddedRes.ssid)
+        assertEquals("Secret99", paddedRes.pass)
+
+        // 3. TransitCardReader PBOC timestamp validation & GET RESPONSE exhaustion returns full accumulated bytes + SW
+        assertEquals("2026-12-29 08:30", TransitCardReader.formatPbocTimestamp("20261229", "083015"))
+        assertEquals("时间未知", TransitCardReader.formatPbocTimestamp("20261399", "259999"))
+        assertEquals("时间未知", TransitCardReader.formatPbocTimestamp("FFFFFFFF", "FFFFFF"))
+
+        var calls = 0
+        val exhausted = TransitCardReader.transceiveSmartWith(
+            send = {
+                calls += 1
+                byteArrayOf(calls.toByte(), 0x61, 0x01)
+            },
+            cmd = byteArrayOf(0x00, 0xB2.toByte(), 0x01, 0xC4.toByte(), 0x00),
+        )
+        assertNotNull(exhausted)
+        assertEquals(7 + 2, exhausted!!.size) // 1 initial + 6 GET RESPONSE payload bytes + trailing 61 01 SW
+        assertEquals(0x61, exhausted[exhausted.size - 2].toInt() and 0xFF)
+        assertEquals(0x01, exhausted[exhausted.size - 1].toInt() and 0xFF)
     }
 }

@@ -73,20 +73,27 @@ internal class AndroidKeystoreVaultCipher(
     private val keyAlias: String = KEY_ALIAS,
 ) : VaultCipher {
     private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = ks.getKey(keyAlias, null) as? SecretKey
-        if (existing != null) return existing
-        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            keyAlias,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        keyGen.init(spec)
-        return keyGen.generateKey()
+        keyCache[keyAlias]?.let { return it }
+        return synchronized(keyCacheLock) {
+            keyCache[keyAlias]?.let { return@synchronized it }
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = ks.getKey(keyAlias, null) as? SecretKey
+            val resolved = existing ?: run {
+                val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+                val spec = KeyGenParameterSpec.Builder(
+                    keyAlias,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+                keyGen.init(spec)
+                keyGen.generateKey()
+            }
+            keyCache[keyAlias] = resolved
+            resolved
+        }
     }
 
     override fun encrypt(plain: ByteArray): ByteArray =
@@ -98,6 +105,8 @@ internal class AndroidKeystoreVaultCipher(
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "nfcvault_cards_v1"
+        private val keyCacheLock = Any()
+        private val keyCache = java.util.concurrent.ConcurrentHashMap<String, SecretKey>()
     }
 }
 

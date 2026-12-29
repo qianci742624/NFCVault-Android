@@ -100,6 +100,9 @@ class MainActivity : AppCompatActivity() {
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val nfcExecutor = Executors.newSingleThreadExecutor()
+    private val hapticExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "nfcvault-haptic").apply { isDaemon = true }
+    }
     private val autoExecutor = Executors.newSingleThreadExecutor()
     private val webDavExecutor = Executors.newSingleThreadExecutor()
     private val coverExecutor = Executors.newFixedThreadPool(2)
@@ -132,6 +135,48 @@ class MainActivity : AppCompatActivity() {
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val ENTRY_URL = "https://$ASSET_HOST/assets/web/index.html"
         const val ACTION_CARD_SHORTCUT = "com.nfcvault.app.ACTION_CARD_SHORTCUT"
+
+        internal fun computeShortcutCardDigest(card: JSONObject): String {
+            val canonical = JSONArray(
+                listOf(
+                    card.optString("id", "").trim(),
+                    card.optString("kind", "").trim(),
+                    card.optString("name", "").trim(),
+                    card.optString("ndefBase64", "").trim(),
+                    card.optString("payloadText", "").trim(),
+                    card.optString("summary", "").trim(),
+                    card.optString("wifiPass", ""),
+                    card.optString("uid", "").trim(),
+                )
+            ).toString()
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(canonical.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        }
+
+        internal fun verifyShortcutCardSnapshot(
+            cardsJson: String,
+            cardId: String,
+            expectedDigest: String,
+        ): String? {
+            if (expectedDigest.isBlank()) return "确认快照无效，请重新触发确认"
+            val arr = try {
+                JSONArray(cardsJson)
+            } catch (_: Exception) {
+                return "卡库读取异常，已中止执行"
+            }
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                if (c.optString("id") == cardId) {
+                    val liveDigest = computeShortcutCardDigest(c)
+                    if (liveDigest != expectedDigest) {
+                        return "卡片内容在确认期间已变更，已中止执行，请重新确认"
+                    }
+                    return null
+                }
+            }
+            return "该卡片已被删除，已中止执行"
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -175,7 +220,7 @@ class MainActivity : AppCompatActivity() {
             bgExecutor = bgExecutor,
             nfcExecutor = nfcExecutor,
             dispatchEvent = ::dispatchEvent,
-            hapticTick = ::hapticTick
+            hapticTick = ::hapticTickAsync
         )
 
         currentSurfaceBg = initialBg
@@ -592,6 +637,7 @@ class MainActivity : AppCompatActivity() {
             Thread.currentThread().interrupt()
         }
         bgExecutor.shutdownNow()
+        hapticExecutor.shutdownNow()
         autoExecutor.shutdownNow()
         webDavExecutor.shutdownNow()
         coverExecutor.shutdownNow()
@@ -697,7 +743,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun hapticTickAsync(heavy: Boolean = false) {
         if (!hapticEnabled) return
-        executeSafe(nfcExecutor, "nfc") { hapticTick(heavy) }
+        executeSafe(hapticExecutor, "haptic") { hapticTick(heavy) }
     }
 
     internal fun requestNotificationPermissionIfNeeded() = pickers.requestNotificationPermissionIfNeeded()
@@ -865,6 +911,7 @@ class MainActivity : AppCompatActivity() {
             if (uid.isNotEmpty()) add("UID：$uid")
         }
         val capturedTarget = target
+        val expectedDigest = computeShortcutCardDigest(capturedTarget)
         runOnUiThread {
             if (isFinishing || isDestroyed || appLockManager.needsUnlockOnResume()) return@runOnUiThread
             try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* replace prior confirm dialog */ }
@@ -886,6 +933,14 @@ class MainActivity : AppCompatActivity() {
                         dispatchEvent(
                             "onAutomationResult",
                             JSONObject().put("ok", false).put("message", "应用已锁定，已拒绝执行").toString()
+                        )
+                        return@setPositiveButton
+                    }
+                    val snapshotErr = verifyShortcutCardSnapshot(store.getCardsJson(), cardId, expectedDigest)
+                    if (snapshotErr != null) {
+                        dispatchEvent(
+                            "onAutomationResult",
+                            JSONObject().put("ok", false).put("message", snapshotErr).toString()
                         )
                         return@setPositiveButton
                     }

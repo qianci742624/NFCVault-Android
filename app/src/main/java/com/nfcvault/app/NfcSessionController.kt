@@ -135,7 +135,7 @@ internal class NfcSessionController(
 
         deliverIncoming()
         NdefHceService.onTapCompleted = {
-            executeSafe(nfcExecutor, "nfc") { hapticTick(false) }
+            hapticTick(false)
             dispatchEvent("onEmulationTapped", "{}")
         }
         NdefHceService.onApduStatus = { msg ->
@@ -307,7 +307,7 @@ internal class NfcSessionController(
                     put("tool", "uid_auto")
                     put("uid", uidHex)
                 }
-                executeSafe(nfcExecutor, "nfc") { hapticTick(false) }
+                hapticTick(false)
                 dispatchEvent("onUidAutoTag", uidPayload.toString())
                 return
             }
@@ -453,7 +453,7 @@ internal class NfcSessionController(
         }
         if (opScanSid.isNotEmpty()) inspected.put("scanSessionId", opScanSid)
         if (opScanPurpose.isNotEmpty()) inspected.put("scanPurpose", opScanPurpose)
-        executeSafe(nfcExecutor, "nfc") { hapticTick(false) }
+        hapticTick(false)
         dispatchEvent("onTagScanned", inspected.toString())
     }
 

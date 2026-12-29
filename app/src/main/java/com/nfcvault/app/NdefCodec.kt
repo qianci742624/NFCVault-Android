@@ -41,27 +41,8 @@ object NdefCodec {
         return out
     }
 
-    private val HOST_PORT_REGEX = Regex("""^(?:localhost|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+):\d{1,5}(?:[/?#].*)?$""", RegexOption.IGNORE_CASE)
-    private val RFC3986_SCHEME_REGEX = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):")
-    private val BLOCKED_URI_SCHEMES = setOf("javascript", "data", "file", "vbscript", "blob", "about")
-
-    internal fun normalizeSafeUri(rawUri: String): String {
-        val trimmed = rawUri.trim()
-        require(trimmed.isNotEmpty()) { "URI 不能为空" }
-        // Distinguish bare host:port (e.g. ha.local:8123/api/webhook) from custom RFC 3986 URI schemes
-        if (HOST_PORT_REGEX.matches(trimmed)) {
-            return "https://$trimmed"
-        }
-        val schemeMatch = RFC3986_SCHEME_REGEX.find(trimmed)
-        if (schemeMatch != null) {
-            val scheme = schemeMatch.groupValues[1].lowercase()
-            if (scheme in BLOCKED_URI_SCHEMES) {
-                throw IllegalArgumentException("不允许的 URI 协议：$scheme:")
-            }
-            return trimmed
-        }
-        return "https://$trimmed"
-    }
+    internal fun normalizeSafeUri(rawUri: String): String =
+        UriSafetyPolicy.normalizeAllowedUri(rawUri, allowInternal = true)
 
     fun buildUriMessage(rawUri: String): ByteArray {
         val uri = normalizeSafeUri(rawUri)
@@ -117,20 +98,27 @@ object NdefCodec {
         return raw.replace("\r", "").replace("\n", "").replace("\u0000", "").trim()
     }
 
-    fun buildVcardMessage(name: String, phone: String, email: String, url: String): ByteArray {
+    internal fun escapeVcardText(raw: String): String {
+        return sanitizeVcardField(raw)
+            .replace("\\", "\\\\")
+            .replace(";", "\\;")
+            .replace(",", "\\,")
+    }
+
+    internal fun buildVcardText(name: String, phone: String, email: String, url: String): String {
         val sb = StringBuilder()
         sb.append("BEGIN:VCARD\r\n")
         sb.append("VERSION:3.0\r\n")
-        val cleanName = sanitizeVcardField(name)
+        val cleanName = escapeVcardText(name)
         if (cleanName.isNotEmpty()) {
             sb.append("FN:").append(cleanName).append("\r\n")
             sb.append("N:;").append(cleanName).append(";;;\r\n")
         }
-        val cleanPhone = sanitizeVcardField(phone)
+        val cleanPhone = escapeVcardText(phone)
         if (cleanPhone.isNotEmpty()) {
             sb.append("TEL;TYPE=CELL:").append(cleanPhone).append("\r\n")
         }
-        val cleanEmail = sanitizeVcardField(email)
+        val cleanEmail = escapeVcardText(email)
         if (cleanEmail.isNotEmpty()) {
             sb.append("EMAIL:").append(cleanEmail).append("\r\n")
         }
@@ -139,7 +127,12 @@ object NdefCodec {
             sb.append("URL:").append(cleanUrl).append("\r\n")
         }
         sb.append("END:VCARD")
-        val record = NdefRecord.createMime("text/vcard", sb.toString().toByteArray(StandardCharsets.UTF_8))
+        return sb.toString()
+    }
+
+    fun buildVcardMessage(name: String, phone: String, email: String, url: String): ByteArray {
+        val vcard = buildVcardText(name, phone, email, url)
+        val record = NdefRecord.createMime("text/vcard", vcard.toByteArray(StandardCharsets.UTF_8))
         return NdefMessage(arrayOf(record)).toByteArray()
     }
 
@@ -155,7 +148,10 @@ object NdefCodec {
         // Bluetooth OOB requires MAC in Little-Endian order
         val macLe = macBytes.reversedArray()
         val nameBytes = deviceName.trim().toByteArray(Charsets.UTF_8)
-        val eirSize = if (nameBytes.isNotEmpty() && nameBytes.size <= 60) 2 + nameBytes.size else 0
+        if (nameBytes.size > 60) {
+            throw IllegalArgumentException("蓝牙设备名称超过 60 字节上限（当前 ${nameBytes.size} 字节），请缩短名称")
+        }
+        val eirSize = if (nameBytes.isNotEmpty()) 2 + nameBytes.size else 0
         val totalLen = 2 + 6 + eirSize
         val payload = ByteArray(totalLen)
         payload[0] = (totalLen and 0xFF).toByte()
@@ -636,7 +632,15 @@ object NdefCodec {
         var pass = ""
         var i = start
         while (i < end) {
-            if (i + 4 > end) {
+            val remaining = end - i
+            val isTrailingPadding = (i until end).all { idx ->
+                val b = data[idx].toInt() and 0xFF
+                b == 0x00 || b == 0xFF
+            }
+            if (isTrailingPadding && (ssid.isNotEmpty() || pass.isNotEmpty())) {
+                break
+            }
+            if (remaining < 4) {
                 return WscParseResult(false, error = "WSC TLV 头部截断")
             }
             budget[0] += 1

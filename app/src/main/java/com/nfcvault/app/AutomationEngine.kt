@@ -41,23 +41,6 @@ object AutomationEngine {
         "broadcast",
     )
 
-    private val ALLOWED_URL_SCHEMES = setOf(
-        "https",
-        "http",
-        "tel",
-        "sms",
-        "mailto",
-        "geo",
-        "alipays",
-        "weixin",
-        "orpheus",
-        "spotify",
-        "qqmusic",
-        "bilibili",
-        "androidamap",
-        "baidumap",
-    )
-
     private val BROADCAST_ACTION_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9._-]{2,127}$")
     private val PACKAGE_NAME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$""")
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
@@ -65,14 +48,11 @@ object AutomationEngine {
     internal fun normalizeAllowedUrl(rawUrl: String): String? {
         val v = rawUrl.trim()
         if (v.isEmpty() || v.length > MAX_PARAM_LEN) return null
-        val fixed = try {
-            NdefCodec.normalizeSafeUri(v)
+        return try {
+            UriSafetyPolicy.normalizeAllowedUri(v, allowInternal = false)
         } catch (_: Exception) {
-            return null
+            null
         }
-        val scheme = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):").find(fixed)?.groupValues?.get(1)?.lowercase()
-            ?: return null
-        return if (scheme in ALLOWED_URL_SCHEMES) fixed else null
     }
 
     fun isAllowedUrl(rawUrl: String): Boolean = normalizeAllowedUrl(rawUrl) != null
@@ -351,6 +331,7 @@ object AutomationEngine {
             var failed = 0
             val notes = mutableListOf<String>()
             var needsDndPerm = false
+            var totalDelayBudgetMs = 20_000L
 
             for (i in 0 until steps.length()) {
                 val step = steps.optJSONObject(i) ?: continue
@@ -360,7 +341,14 @@ object AutomationEngine {
 
                 when (type) {
                     "delay" -> {
-                        val ms = ((v1.toDoubleOrNull() ?: 1.0) * 1000.0).toLong().coerceIn(200L, 10000L)
+                        val requestedMs = ((v1.toDoubleOrNull() ?: 1.0) * 1000.0).toLong().coerceIn(200L, 10000L)
+                        if (totalDelayBudgetMs <= 0L) {
+                            notes.add("总延时已达 20s 上限，跳过后续延时")
+                            failed += 1
+                            continue
+                        }
+                        val ms = minOf(requestedMs, totalDelayBudgetMs)
+                        totalDelayBudgetMs -= ms
                         try {
                             Thread.sleep(ms)
                             executed += 1

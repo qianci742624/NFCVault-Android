@@ -204,8 +204,7 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun triggerHaptic(heavy: Boolean) = requireUnlocked("triggerHaptic") {
-        if (!activity.isHapticEnabledInternal()) return@requireUnlocked
-        activity.executeSafe(nfcExecutor, "bridge.nfc") { activity.hapticTick(heavy) }
+        activity.hapticTickAsync(heavy)
     }
 
     @JavascriptInterface
@@ -810,6 +809,27 @@ internal class VaultWebBridge(
     }
 
     companion object {
+        internal val LOCK_EXEMPT_WHITELIST: Set<String> = setOf(
+            "systemAppearance",
+            "onThemeChanged",
+            "onAppReady",
+            "setBackInterceptEnabled",
+            "getHapticPreference",
+            "getAppVersion",
+            "getAcceptedDisclaimerVersion",
+            "acceptDisclaimer",
+            "exitApp",
+            "isAppLockEnabled",
+            "getBackgroundEmulation",
+            "getStopHceOnLock",
+            "isCustomApduEnabled",
+            "describeNdef",
+            "encodeNdef",
+            "encodeVcard",
+            "encodeMultiNdef",
+            "extractWifiPass",
+        )
+
         private val APDU_HEX_REGEX = Regex("^[0-9A-Fa-f]{4,512}$")
         private const val MAX_CUSTOM_APDU_RULES = 64
 

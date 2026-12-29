@@ -843,6 +843,7 @@ textarea {
   line-height: 1.5;
   resize: none;
 }
+#input-text, #edit-text { min-height: 0; }
 input:focus, select:focus, textarea:focus { outline: none; background: var(--well-focus); border-color: var(--hairline-strong); box-shadow: 0 0 0 3.5px var(--ring); }
 
 select {

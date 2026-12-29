@@ -128,7 +128,8 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
     fun export(uri: Uri, pass: CharArray): ExportResult {
         val source = store.snapshot()
         val cards = JSONArray(source)
-        require(cards.length() in 1..5000)
+        require(cards.length() >= 1) { "当前卡包为空，无可导出的卡片" }
+        require(cards.length() <= 5000) { "卡片数量超过 5000 张上限，无法导出" }
         val skippedImages = embedCardImages(cards, source.toByteArray(Charsets.UTF_8).size)
         val plain = cards.toString().toByteArray(Charsets.UTF_8)
         checkSize(plain.size + 49)
@@ -333,7 +334,6 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
             val uid = normalizeHexField(c.optString("uid", ""))
             val ndef = c.optString("ndefBase64", "").replace(Regex("\\s+"), "")
             val payloadText = c.optString("payloadText", "").trim()
-            val summary = c.optString("summary", "").trim()
             val wifiPass = c.optString("wifiPass", "")
             val sak = normalizeHexField(c.optString("sak", ""))
             val atqa = normalizeHexField(c.optString("atqa", ""))
@@ -349,14 +349,14 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
             val autoSteps = canonicalJsonList(c.opt("autoSteps"))
 
             val hasContent = listOf(
-                uid, ndef, payloadText, summary, wifiPass, sak, atqa, ats,
+                uid, ndef, payloadText, wifiPass, sak, atqa, ats,
                 aarPkg, btMac, btName, vcName, vcPhone, vcEmail, vcUrl,
                 multiRecords, autoSteps
             ).any { it.isNotEmpty() }
 
             val fields = if (hasContent) {
                 listOf(
-                    "content", kind, uid, ndef, payloadText, summary, wifiPass, sak, atqa, ats,
+                    "content", kind, uid, ndef, payloadText, wifiPass, sak, atqa, ats,
                     aarPkg, btMac, btName, vcName, vcPhone, vcEmail, vcUrl,
                     multiRecords, autoSteps
                 )

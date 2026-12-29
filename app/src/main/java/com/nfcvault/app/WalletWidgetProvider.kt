@@ -20,13 +20,28 @@ class WalletWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         if (appWidgetIds.isEmpty()) return
         val appCtx = context.applicationContext
-        val store = VaultStore(appCtx)
-        val locked = AppLockManager(appCtx).requiresUnlockForAction(isSafeDeactivation = false)
-        val activeHceId = store.getActiveHceCardId()
-        val activeHceName = store.getActiveHceCardName()
-        val topCards = pickTopCards(store)
-        for (widgetId in appWidgetIds) {
-            updateSingleWidget(context, appWidgetManager, widgetId, locked, activeHceId, activeHceName, topCards)
+        val idsCopy = appWidgetIds.copyOf()
+        val pendingResult = goAsync()
+        try {
+            TrampolineExecutors.shared.execute {
+                try {
+                    val store = VaultStore(appCtx)
+                    val locked = AppLockManager(appCtx).requiresUnlockForAction(isSafeDeactivation = false)
+                    val activeHceId = store.getActiveHceCardId()
+                    val activeHceName = store.getActiveHceCardName()
+                    val topCards = if (locked) emptyList() else pickTopCards(store)
+                    for (widgetId in idsCopy) {
+                        updateSingleWidget(appCtx, appWidgetManager, widgetId, locked, activeHceId, activeHceName, topCards)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Async widget update failed", e)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to schedule async widget update", e)
+            pendingResult.finish()
         }
     }
 

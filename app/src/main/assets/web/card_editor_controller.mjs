@@ -4,7 +4,7 @@
  */
 import { bridge, hwState } from "./nfc.mjs";
 import { logError, validateCardEncoding } from "./storage.mjs";
-import { parseSharedLinkText } from "./lab.mjs";
+import { resolveCardUrl } from "./lab.mjs";
 import {
   CARD_THEMES,
   CARD_THEME_HEX,
@@ -533,7 +533,7 @@ export function createCardEditorController(ctx) {
 
     if (editModeType === "url") {
       const rawUrl = el("edit-url").value.trim();
-      const parsedUrl = rawUrl ? (parseSharedLinkText(rawUrl).url || rawUrl) : "";
+      const parsedUrl = rawUrl === editInitialPayload ? editInitialPayload : resolveCardUrl(rawUrl);
       const aar = (el("edit-aar")?.value || "").trim();
       if (!parsedUrl && !aar) { setEditStatus("请至少填写链接或 Android 应用包名 AAR", true); return; }
       if (aar && !aar.includes(".")) { setEditStatus("应用包名格式有误（需包含小数点，如 com.tencent.mm）", true); return; }
@@ -550,8 +550,9 @@ export function createCardEditorController(ctx) {
       newPayload = parsedUrl;
       newSummary = parsedUrl ? (aar ? `${parsedUrl} · AAR:${aar}` : parsedUrl) : `启动应用 · ${aar}`;
     } else if (editModeType === "text") {
-      const text = el("edit-text").value.trim();
-      if (!text) { setEditStatus("文本不能为空", true); return; }
+      const input = el("edit-text").value;
+      const text = input === editInitialPayload.replace(/\r\n?/g, "\n") ? editInitialPayload : input;
+      if (!text.trim()) { setEditStatus("文本不能为空", true); return; }
       if (text !== editInitialPayload || !newNdef) {
         const encoded = bridge?.encodeNdef?.("text", text, "") || "";
         if (!encoded) { setEditStatus("文本 NDEF 编码失败，请检查输入内容", true); return; }
@@ -578,6 +579,8 @@ export function createCardEditorController(ctx) {
       if (cleanMac.length !== 12) { setEditStatus("蓝牙 MAC 地址须为 12 位十六进制（如 AA:BB:CC:DD:EE:FF）", true); return; }
       const formattedMac = cleanMac.replace(/(..)(?=.)/g, "$1:");
       const devName = (el("edit-bt-name")?.value || "").trim();
+      const devNameBytes = new TextEncoder().encode(devName).length;
+      if (devNameBytes > 60) { setEditStatus(`蓝牙设备名称过长（${devNameBytes}/60 字节），请缩短后再保存`, true); return; }
       const unchanged = editInitialBt && formattedMac === editInitialBt.mac && devName === editInitialBt.name;
       if (!unchanged || !newNdef) {
         const encoded = bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "bluetooth", value1: cleanMac, value2: devName }]), "") || "";

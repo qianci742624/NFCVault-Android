@@ -109,6 +109,7 @@ export function createWalletController(ctx) {
   const boundStackCards = new WeakSet();
   const boundSimpleGestureEls = new WeakSet();
   let anyCardArmed = false;
+  let clearPullBeforeDrag = () => {};
 
   function bindStackCardGestures(cardEl, cardIndex, card, visibleCards = appState.cards) {
     if (!cardEl || boundStackCards.has(cardEl)) return;
@@ -152,6 +153,7 @@ export function createWalletController(ctx) {
 
     const beginDrag = (e) => {
       if (appState.cards.length < 2) return;
+      clearPullBeforeDrag();
       walletLayouts.finish();
       dragging = true;
       stackEl = el("wallet-stack");
@@ -533,55 +535,38 @@ export function createWalletController(ctx) {
     let pulling = false;
     let pullMoveBound = false;
     let scroller = null;
-    let activeCards = [];
-    let settlingCards = [];
+    let targets = [];
+    let settling = [];
     let settleTimer = null;
 
+    const release = (items) => {
+      for (const { node } of items) {
+        node.style.transition = "";
+        node.style.transform = "";
+        node.style.willChange = "";
+      }
+    };
+
     const clearSettle = () => {
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = null;
-      }
-      if (settlingCards.length) {
-        for (const c of settlingCards) {
-          c.style.willChange = "";
-        }
-        settlingCards = [];
-      }
+      clearTimeout(settleTimer);
+      settleTimer = null;
+      release(settling);
+      settling = [];
     };
 
     const resetPull = (animate) => {
       clearSettle();
-      if (!activeCards.length) { pulling = false; return; }
-      const stack = el("wallet-stack");
-      const isDragging = stack?.classList.contains("is-dragging-active");
-      if (!isDragging) {
-        for (const c of activeCards) {
-          if (animate) {
-            c.style.transition = "transform 420ms cubic-bezier(0.22, 1, 0.36, 1)";
-            c.style.transform = "translate3d(0, 0, 0)";
-          } else {
-            c.style.transition = "";
-            c.style.transform = "";
-            c.style.willChange = "";
-          }
+      if (animate && targets.length && rootEl.dataset.motion !== "off") {
+        settling = targets;
+        for (const { node } of settling) {
+          node.style.transition = "transform 420ms cubic-bezier(0.22, 1, 0.36, 1)";
+          node.style.transform = "translate3d(0, 0, 0)";
         }
-        if (animate) {
-          const snapshot = activeCards;
-          settlingCards = snapshot;
-          settleTimer = setTimeout(() => {
-            settleTimer = null;
-            settlingCards = [];
-            if (el("wallet-stack")?.classList.contains("is-dragging-active")) return;
-            for (const c of snapshot) {
-              c.style.transition = "";
-              c.style.transform = "";
-              c.style.willChange = "";
-            }
-          }, 440);
-        }
+        settleTimer = setTimeout(clearSettle, 440);
+      } else {
+        release(targets);
       }
-      activeCards = [];
+      targets = [];
       pulling = false;
     };
 
@@ -615,33 +600,29 @@ export function createWalletController(ctx) {
           detachPullMove();
           return;
         }
-        activeCards = [...stack.querySelectorAll(".wallet-card")].slice(0, 8);
-        if (!activeCards.length) {
+        if (!stack.childElementCount) {
           detachPullMove();
           return;
         }
-        for (const c of activeCards) {
-          c.style.willChange = "transform";
+        clearSettle();
+        // The stack carries the tail. Offset only its first seven cards relative to it.
+        const shift = i => 6 + 15 * (i <= 6 ? i : 6 + (i - 6) * 0.35);
+        const last = Math.min(7, stack.childElementCount - 1);
+        const tail = shift(last);
+        targets = [{ node: stack, distance: tail }];
+        for (let i = 0; i < last; i++) {
+          targets.push({ node: stack.children[i], distance: shift(i) - tail });
+        }
+        for (const { node } of targets) {
+          node.style.willChange = "transform";
+          node.style.transition = "none";
         }
         pulling = true;
       }
-      if (dy <= 0) {
-        for (const c of activeCards) {
-          c.style.transition = "none";
-          c.style.transform = "translate3d(0, 0, 0)";
-        }
-        return;
-      }
-      e.preventDefault();
-      const pull = Math.max(0, dy - 8);
-      const ratio = 1 - Math.exp(-pull / 155);
-      const baseShift = 6 * ratio;
-      const perGap = 15 * ratio;
-      for (let i = 0; i < activeCards.length; i++) {
-        const factor = i <= 6 ? i : 6 + (i - 6) * 0.35;
-        const y = baseShift + factor * perGap;
-        activeCards[i].style.transition = "none";
-        activeCards[i].style.transform = `translate3d(0, ${y.toFixed(1)}px, 0)`;
+      if (dy > 0 && e.cancelable) e.preventDefault();
+      const ratio = 1 - Math.exp(-Math.max(0, dy - 8) / 155);
+      for (const { node, distance } of targets) {
+        node.style.transform = `translate3d(0, ${(distance * ratio).toFixed(1)}px, 0)`;
       }
     };
 
@@ -651,8 +632,14 @@ export function createWalletController(ctx) {
       pane.addEventListener("touchmove", onPullTouchMove, { passive: false });
     };
 
+    clearPullBeforeDrag = () => {
+      detachPullMove();
+      resetPull(false);
+    };
+
     pane.addEventListener("touchstart", (e) => {
       detachPullMove();
+      if (pulling) resetPull(false);
       if (rootEl.dataset.layout && rootEl.dataset.layout !== "stack") return;
       if (e.touches.length !== 1) return;
       if (appState.focusCardId || appState.cardMenuOpen || appState.editSheetOpen || appState.bgEditorOpen || appState.settingsSheetOpen || panel.open || task.open) {
@@ -661,11 +648,8 @@ export function createWalletController(ctx) {
       if (anyCardArmed || el("wallet-stack")?.classList.contains("is-dragging-active")) return;
       scroller = getScrollContainer();
       if (scroller.scrollTop > 1) return;
-      clearSettle();
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
-      pulling = false;
-      activeCards = [];
       attachPullMove();
     }, { passive: true });
 

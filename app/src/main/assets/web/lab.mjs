@@ -12,6 +12,14 @@ import {
   hasExplicitDefaultCardColor,
 } from "./app_state.mjs";
 
+// Preserve a complete URI, including nested links and balanced punctuation.
+// Shared prose still uses the existing parser. The native encoder validates the URI.
+export function resolveCardUrl(input) {
+  const raw = String(input || "").trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+$/i.test(raw)) return raw;
+  return parseSharedLinkText(raw).url || raw;
+}
+
 export function parseSharedLinkText(rawInput) {
   const raw = String(rawInput || "").trim();
   if (!raw) return { url: "", title: "" };

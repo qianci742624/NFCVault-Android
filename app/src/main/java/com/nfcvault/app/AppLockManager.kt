@@ -106,8 +106,6 @@ class AppLockManager(context: Context) {
         return needsUnlockOnResume()
     }
 
-    fun isPromptShowing(): Boolean = promptShowing
-
     fun authenticateIfNeeded(
         activity: FragmentActivity,
         onUnlocked: () -> Unit = {},

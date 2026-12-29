@@ -191,6 +191,10 @@ export function createProScenesController(ctx) {
       return reportSceneError("请输入 12 位十六进制蓝牙 MAC 地址（如 AA:BB:CC:DD:EE:FF）");
     }
     const devName = (el("tpl-bt-devname")?.value || "").trim();
+    const devNameBytes = new TextEncoder().encode(devName).length;
+    if (devNameBytes > 60) {
+      return reportSceneError(`蓝牙设备名称过长（${devNameBytes}/60 字节），请缩短后再保存`);
+    }
     const b64 = bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "bluetooth", value1: clean, value2: devName }]), "") || "";
     if (!b64) {
       return reportSceneError("蓝牙 OOB 编码失败");

@@ -65,12 +65,22 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             val errBuf = StringBuilder()
             val tOut = Thread {
                 BufferedReader(InputStreamReader(process.inputStream)).useLines { lines ->
-                    lines.forEach { outBuf.append(it).append('\n') }
+                    lines.forEach { line ->
+                        if (outBuf.length < MAX_SU_OUTPUT_CHARS) {
+                            val remain = MAX_SU_OUTPUT_CHARS - outBuf.length
+                            outBuf.append(line.take(remain)).append('\n')
+                        }
+                    }
                 }
             }
             val tErr = Thread {
                 BufferedReader(InputStreamReader(process.errorStream)).useLines { lines ->
-                    lines.forEach { errBuf.append(it).append('\n') }
+                    lines.forEach { line ->
+                        if (errBuf.length < MAX_SU_OUTPUT_CHARS) {
+                            val remain = MAX_SU_OUTPUT_CHARS - errBuf.length
+                            errBuf.append(line.take(remain)).append('\n')
+                        }
+                    }
                 }
             }
             tOut.start()
@@ -262,22 +272,25 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         val localStage = File(context.cacheDir, "patched_libnfc.conf")
         localStage.writeText(patchedText, Charsets.UTF_8)
 
+        val wasNfcEnabled = NfcAdapter.getDefaultAdapter(context)?.isEnabled != false
         val quotedTarget = shellSingleQuote(targetPath)
         val quotedPrev = shellSingleQuote(if (prevMounted != targetPath) prevMounted else "")
         val quotedStage = shellSingleQuote(localStage.absolutePath)
-        val mountScript = buildApplyMountScript(quotedTarget, quotedPrev, quotedStage)
+        val mountScript = buildApplyMountScript(quotedTarget, quotedPrev, quotedStage, restoreNfcOnFail = wasNfcEnabled)
 
         val res = runSu(mountScript, 18)
         localStage.delete()
 
         if (res.exitCode != 0 || !res.stdout.contains("BIND_OK")) {
             invalidateCache()
-            // Previous mount was unmounted at script start and any new mount was rolled back by trap.
-            if (prevMounted.isNotEmpty()) {
+            val rollbackClean = res.stdout.contains("ROLLBACK_MOUNT_CLEAN")
+            if (rollbackClean) {
                 store.clearActiveRootState()
+                logs.add("挂载失败（已确认卸载回滚完成）: ${res.stderr.ifEmpty { res.stdout }}")
+                return failJson("Root 挂载或重启 NFC 失败，已自动回滚。\n" + logs.joinToString("\n"))
             }
-            logs.add("挂载失败（已自动回滚并恢复 NFC）: ${res.stderr.ifEmpty { res.stdout }}")
-            return failJson("Root 挂载或重启 NFC 失败，已自动回滚。\n" + logs.joinToString("\n"))
+            logs.add("挂载失败且无法确认挂载点已完全卸载，已保留活跃状态记录以便手动还原: ${res.stderr.ifEmpty { res.stdout }}")
+            return failJson("Root 挂载失败且挂载点回滚未确认，请点击「还原默认 NFC」重试。\n" + logs.joinToString("\n"))
         }
 
         store.setActiveRootState(cardId, uidFormatted, targetPath)
@@ -308,40 +321,18 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         if (target.isNotEmpty() && !isValidConfigPath(target)) {
             return failJson("非法的 NFC 配置文件路径，已拒绝还原。")
         }
+        val adapter = NfcAdapter.getDefaultAdapter(context)
+        val wasNfcEnabled = adapter?.isEnabled == true
         val quotedTarget = shellSingleQuote(target)
-        val script = """
-            TARGET=$quotedTarget
-            # Even an early exit must not strand the adapter in the off state.
-            trap 'svc nfc enable 2>/dev/null || true' EXIT
-            svc nfc disable 2>/dev/null || true
-            if [ -n "${'$'}TARGET" ]; then
-              umount -l "${'$'}TARGET" 2>/dev/null || true
-            fi
-            rm -rf /dev/.nfcvault 2>/dev/null || true
-            pkill -f 'android\.hardware\.nfc' 2>/dev/null || true
-            pkill -f 'vendor\.nxp\.hardware\.nfc' 2>/dev/null || true
-            pkill -f 'vendor\.nxp\.nfc' 2>/dev/null || true
-            killall com.android.nfc 2>/dev/null || true
-            sleep 1
-            svc nfc enable || exit 1
-            trap - EXIT
-            if [ ! -d /dev/.nfcvault ]; then
-              echo "WORKDIR_CLEAN"
-            fi
-            if ! grep -Fq "/dev/.nfcvault" /proc/mounts 2>/dev/null && { [ -z "${'$'}TARGET" ] || ! grep -Fq " ${'$'}TARGET " /proc/mounts 2>/dev/null; }; then
-              echo "MOUNT_CLEAN"
-            fi
-            echo "RESTORE_OK"
-        """.trimIndent()
+        val script = buildRestoreMountScript(quotedTarget, restoreNfcEnabled = wasNfcEnabled)
 
         val res = runSu(script, 18)
         val scriptOk = res.stdout.contains("RESTORE_OK")
         val workdirClean = res.stdout.contains("WORKDIR_CLEAN")
         val mountClean = res.stdout.contains("MOUNT_CLEAN")
 
-        val adapter = NfcAdapter.getDefaultAdapter(context)
-        var nfcReady = adapter == null || adapter.isEnabled
-        if (scriptOk && workdirClean && mountClean && adapter != null && !nfcReady) {
+        var nfcReady = !wasNfcEnabled || adapter == null || adapter.isEnabled
+        if (wasNfcEnabled && scriptOk && workdirClean && mountClean && adapter != null && !nfcReady) {
             for (attempt in 0 until 10) {
                 try { Thread.sleep(250) } catch (_: InterruptedException) { break }
                 if (adapter.isEnabled) {
@@ -392,6 +383,85 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
     }
 
     companion object {
+        private const val MAX_SU_OUTPUT_CHARS = 256 * 1024
+
+        private data class ConfBlockSpan(val headerStart: Int, val openBraceIdx: Int, val closeBraceIdx: Int)
+
+        /**
+         * Hand-written comment-aware scanner for `NXP_CORE_CONF = { ... }` that properly skips
+         * `# ...`, `// ...`, and `/* ... */` comments (including any `}` inside comments).
+         */
+        private fun findNxpCoreConfBlock(conf: String): ConfBlockSpan? {
+            val len = conf.length
+            var i = 0
+            while (i < len) {
+                val ch = conf[i]
+                if (ch == '#') {
+                    while (i < len && conf[i] != '\n') i++
+                    continue
+                }
+                if (ch == '/' && i + 1 < len && conf[i + 1] == '/') {
+                    i += 2
+                    while (i < len && conf[i] != '\n') i++
+                    continue
+                }
+                if (ch == '/' && i + 1 < len && conf[i + 1] == '*') {
+                    i += 2
+                    while (i + 1 < len && !(conf[i] == '*' && conf[i + 1] == '/')) i++
+                    i = minOf(len, i + 2)
+                    continue
+                }
+                val atLineStart = i == 0 || conf[i - 1] == '\n'
+                if (atLineStart) {
+                    var j = i
+                    while (j < len && (conf[j] == ' ' || conf[j] == '\t' || conf[j] == '\r')) j++
+                    if (conf.startsWith("NXP_CORE_CONF", j)) {
+                        var k = j + "NXP_CORE_CONF".length
+                        val nextBoundary = if (k < len) conf[k] else ' '
+                        if (!nextBoundary.isLetterOrDigit() && nextBoundary != '_') {
+                            while (k < len && (conf[k] == ' ' || conf[k] == '\t')) k++
+                            if (k < len && conf[k] == '=') {
+                                k++
+                                while (k < len && (conf[k] == ' ' || conf[k] == '\t' || conf[k] == '\r' || conf[k] == '\n')) k++
+                                if (k < len && conf[k] == '{') {
+                                    val openIdx = k
+                                    var p = openIdx + 1
+                                    var depth = 1
+                                    while (p < len && depth > 0) {
+                                        val c = conf[p]
+                                        if (c == '#') {
+                                            while (p < len && conf[p] != '\n') p++
+                                            continue
+                                        }
+                                        if (c == '/' && p + 1 < len && conf[p + 1] == '/') {
+                                            p += 2
+                                            while (p < len && conf[p] != '\n') p++
+                                            continue
+                                        }
+                                        if (c == '/' && p + 1 < len && conf[p + 1] == '*') {
+                                            p += 2
+                                            while (p + 1 < len && !(conf[p] == '*' && conf[p + 1] == '/')) p++
+                                            p = minOf(len, p + 2)
+                                            continue
+                                        }
+                                        if (c == '{') depth++
+                                        else if (c == '}') {
+                                            depth--
+                                            if (depth == 0) return ConfBlockSpan(i, openIdx, p)
+                                        }
+                                        p++
+                                    }
+                                    return null
+                                }
+                            }
+                        }
+                    }
+                }
+                i++
+            }
+            return null
+        }
+
         internal fun patchNxpCoreConf(
             conf: String,
             uidBytes: ByteArray,
@@ -400,10 +470,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             atsBytes: ByteArray?,
             logs: MutableList<String>
         ): String? {
-            val blockRegex = Regex("""(?m)^(\s*NXP_CORE_CONF\s*=\s*\{)([^}]*)(\})""")
-            val match = blockRegex.find(conf) ?: return null
-
-            val rawBody = match.groupValues[2]
+            val span = findNxpCoreConfBlock(conf) ?: return null
+            val rawBody = conf.substring(span.openBraceIdx + 1, span.closeBraceIdx)
             val strippedBody = rawBody
                 .replace(Regex("""/\*[\s\S]*?\*/"""), " ")
                 .replace(Regex("""(?m)(#|//).*$"""), " ")
@@ -412,10 +480,21 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                 logs.add("NXP_CORE_CONF 头部非标准 NCI CORE_SET_CONFIG (20 02)")
                 return null
             }
+            val declaredPayloadLen = hexTokens[2]
+            val actualPayloadLen = hexTokens.size - 3
+            if (declaredPayloadLen != actualPayloadLen) {
+                logs.add("NXP_CORE_CONF NCI 长度头不匹配或包含多条命令块（声明=${declaredPayloadLen}B，实际=${actualPayloadLen}B），已拒绝修改以防损坏配置")
+                return null
+            }
+            val declaredParamCount = hexTokens[3]
 
             val tlvs = mutableListOf<Pair<Int, List<Int>>>()
             var idx = 4
-            while (idx + 1 < hexTokens.size) {
+            while (idx < hexTokens.size) {
+                if (idx + 2 > hexTokens.size) {
+                    logs.add("NXP_CORE_CONF 存在截断的 TLV 头部 (offset=$idx)")
+                    return null
+                }
                 val tag = hexTokens[idx]
                 val len = hexTokens[idx + 1]
                 if (idx + 2 + len > hexTokens.size) {
@@ -425,6 +504,10 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                 val value = hexTokens.subList(idx + 2, idx + 2 + len)
                 tlvs.add(tag to value)
                 idx += 2 + len
+            }
+            if (tlvs.size != declaredParamCount) {
+                logs.add("NXP_CORE_CONF 参数计数不匹配（声明=$declaredParamCount，实际=${tlvs.size}），已拒绝修改")
+                return null
             }
 
             val uidIntList = uidBytes.map { it.toInt() and 0xFF }
@@ -497,7 +580,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                 }
             }
 
-            return conf.replaceRange(match.range, "${match.groupValues[1]}$formatted${match.groupValues[3]}")
+            val header = conf.substring(span.headerStart, span.openBraceIdx + 1)
+            return conf.replaceRange(span.headerStart..span.closeBraceIdx, "$header$formatted}")
         }
 
         private fun safeName(path: String): String = path.replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -508,11 +592,13 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             quotedTarget: String,
             quotedPrev: String,
             quotedStage: String,
+            restoreNfcOnFail: Boolean = true,
         ): String = """
             set -e
             TARGET=$quotedTarget
             PREV_TARGET=$quotedPrev
             STAGE=$quotedStage
+            RESTORE_NFC=${if (restoreNfcOnFail) "1" else "0"}
             WORKDIR="/dev/.nfcvault"
             OUT="${'$'}WORKDIR/libnfc-patched.conf"
             MOUNTED_NEW=0
@@ -522,9 +608,14 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                 umount -l "${'$'}TARGET" 2>/dev/null || true
                 rm -f "${'$'}OUT" 2>/dev/null || true
               fi
-              svc nfc enable 2>/dev/null || true
+              if ! grep -Fq "/dev/.nfcvault" /proc/mounts 2>/dev/null && { [ -z "${'$'}TARGET" ] || ! grep -Fq " ${'$'}TARGET " /proc/mounts 2>/dev/null; } && { [ -z "${'$'}PREV_TARGET" ] || ! grep -Fq " ${'$'}PREV_TARGET " /proc/mounts 2>/dev/null; }; then
+                echo "ROLLBACK_MOUNT_CLEAN"
+              fi
+              if [ "${'$'}RESTORE_NFC" = "1" ]; then
+                svc nfc enable 2>/dev/null || true
+              fi
             }
-            # Even an early exit must roll back any newly created bind mount and never strand NFC off.
+            # Roll back any newly created bind mount and preserve original NFC enabled state on failure.
             trap 'cleanup_on_fail' EXIT
             svc nfc disable 2>/dev/null || true
             if [ -n "${'$'}PREV_TARGET" ]; then
@@ -550,6 +641,38 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             svc nfc enable || exit 1
             trap - EXIT
             echo "BIND_OK"
+        """.trimIndent()
+
+        internal fun buildRestoreMountScript(
+            quotedTarget: String,
+            restoreNfcEnabled: Boolean,
+        ): String = """
+            TARGET=$quotedTarget
+            RESTORE_NFC=${if (restoreNfcEnabled) "1" else "0"}
+            if [ "${'$'}RESTORE_NFC" = "1" ]; then
+              trap 'svc nfc enable 2>/dev/null || true' EXIT
+            fi
+            svc nfc disable 2>/dev/null || true
+            if [ -n "${'$'}TARGET" ]; then
+              umount -l "${'$'}TARGET" 2>/dev/null || true
+            fi
+            rm -rf /dev/.nfcvault 2>/dev/null || true
+            pkill -f 'android\.hardware\.nfc' 2>/dev/null || true
+            pkill -f 'vendor\.nxp\.hardware\.nfc' 2>/dev/null || true
+            pkill -f 'vendor\.nxp\.nfc' 2>/dev/null || true
+            killall com.android.nfc 2>/dev/null || true
+            sleep 1
+            if [ "${'$'}RESTORE_NFC" = "1" ]; then
+              svc nfc enable || exit 1
+            fi
+            trap - EXIT
+            if [ ! -d /dev/.nfcvault ]; then
+              echo "WORKDIR_CLEAN"
+            fi
+            if ! grep -Fq "/dev/.nfcvault" /proc/mounts 2>/dev/null && { [ -z "${'$'}TARGET" ] || ! grep -Fq " ${'$'}TARGET " /proc/mounts 2>/dev/null; }; then
+              echo "MOUNT_CLEAN"
+            fi
+            echo "RESTORE_OK"
         """.trimIndent()
         private val VALID_CONF_PATH = Regex(
             "^/(odm|vendor|product|system_ext|system)/etc/[a-zA-Z0-9._/-]*libnfc[a-zA-Z0-9._-]*\\.conf$"

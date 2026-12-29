@@ -120,44 +120,17 @@ object LocalTriggerEngine {
         }
     }
 
-    private val DANGEROUS_SCHEMES = setOf("file", "content", "intent", "javascript", "data", "vbscript", "blob", "about")
-    private val HOST_PORT_REGEX = Regex("""^(?:localhost|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+):\d{1,5}(?:[/?#].*)?$""", RegexOption.IGNORE_CASE)
-    private val BARE_DOMAIN_REGEX = Regex("""^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:[/?#][^\s"'<>]*)?$""", RegexOption.IGNORE_CASE)
-
     internal fun matchesHostDomain(host: String, domain: String): Boolean {
         val h = host.lowercase().trimEnd('.')
         val d = domain.lowercase().trimEnd('.')
         return h == d || h.endsWith(".$d")
     }
 
-    internal fun validateTriggerUriString(raw: String): String? {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-        val hasWhitespace = trimmed.any { it.isWhitespace() }
-        val candidate = when {
-            !hasWhitespace && HOST_PORT_REGEX.matches(trimmed) -> "https://$trimmed"
-            !hasWhitespace && Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:.+""").matches(trimmed) -> trimmed
-            !hasWhitespace && BARE_DOMAIN_REGEX.matches(trimmed) -> "https://$trimmed"
-            else -> {
-                val embedded = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE).find(trimmed)?.value
-                    ?: return null
-                embedded.trimEnd(')', ']', '}', '。', '，', ',', ';', '！', '!')
-            }
-        }
-        val scheme = Regex("""^([a-zA-Z][a-zA-Z0-9+.-]*):""").find(candidate)?.groupValues?.get(1)?.lowercase()
-            ?: return null
-        if (scheme in DANGEROUS_SCHEMES) return null
-        return candidate
-    }
+    internal fun validateTriggerUriString(raw: String): String? =
+        UriSafetyPolicy.extractAndValidateTriggerUri(raw, allowInternal = true)
 
-    internal fun validateEmbeddedSchemeParam(rawSchemeParam: String?): String? {
-        val candidate = rawSchemeParam?.trim().orEmpty()
-        if (candidate.isEmpty()) return null
-        val scheme = Regex("""^([a-zA-Z][a-zA-Z0-9+.-]*):""").find(candidate)?.groupValues?.get(1)?.lowercase()
-            ?: return null
-        if (scheme == "http" || scheme == "https" || scheme in DANGEROUS_SCHEMES) return null
-        return candidate
-    }
+    internal fun validateEmbeddedSchemeParam(rawSchemeParam: String?): String? =
+        UriSafetyPolicy.validateEmbeddedAppScheme(rawSchemeParam)
 
     private fun extractCleanUri(raw: String): Uri? {
         val candidate = validateTriggerUriString(raw) ?: return null

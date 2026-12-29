@@ -178,6 +178,6 @@ class ShortcutTriggerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_CARD_ID = "shortcut_card_id"
         const val EXTRA_MODE = "shortcut_mode"
-        private val shortcutExecutor get() = TrampolineExecutors.shared
+        private val shortcutExecutor get() = TrampolineExecutors.automation
     }
 }

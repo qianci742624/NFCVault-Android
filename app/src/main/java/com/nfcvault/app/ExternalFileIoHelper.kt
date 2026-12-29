@@ -19,36 +19,12 @@ internal object ExternalFileIoHelper {
     private const val NTAG_BIN_MAX_BYTES = 1024
 
     internal fun readUtf8Bounded(stream: InputStream, maxBytes: Int = TEXT_MAX_BYTES): String {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
-        while (total < maxBytes) {
-            val toRead = minOf(buf.size, maxBytes - total)
-            val n = stream.read(buf, 0, toRead)
-            if (n < 0) break
-            if (n > 0) {
-                out.write(buf, 0, n)
-                total += n
-            }
-        }
-        val bytes = out.toByteArray()
-        var validLen = bytes.size
-        if (total >= maxBytes && validLen > 0) {
-            var tailStart = validLen - 1
-            while (tailStart > 0 && tailStart >= validLen - 4 && (bytes[tailStart].toInt() and 0xC0) == 0x80) {
-                tailStart -= 1
-            }
-            val lead = bytes[tailStart].toInt() and 0xFF
-            val expectedLen = when {
-                (lead and 0x80) == 0 -> 1
-                (lead and 0xE0) == 0xC0 -> 2
-                (lead and 0xF0) == 0xE0 -> 3
-                (lead and 0xF8) == 0xF0 -> 4
-                else -> 1
-            }
-            if (validLen - tailStart < expectedLen) validLen = tailStart
-        }
-        return String(bytes, 0, validLen, Charsets.UTF_8)
+        val bytes = readBytesStrictLimit(
+            stream,
+            maxBytes,
+            "文件体积超过 ${if (maxBytes >= 1024) "${maxBytes / 1024} KB" else "$maxBytes B"} 上限，已拒绝导入"
+        )
+        return String(bytes, Charsets.UTF_8)
     }
 
     internal fun readBytesStrictLimit(stream: InputStream, maxBytes: Int, overflowMessage: String): ByteArray {

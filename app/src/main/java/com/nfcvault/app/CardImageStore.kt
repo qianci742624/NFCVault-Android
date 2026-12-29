@@ -99,17 +99,21 @@ class CardImageStore(private val context: Context) {
             BitmapFactory.decodeStream(stream, null, decodeOpts)
         } ?: return null
 
-        // 3. Apply EXIF rotation
-        if (rotationDeg != 0f) {
-            val matrix = Matrix().apply { postRotate(rotationDeg) }
-            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            if (rotated !== decoded) {
-                decoded.recycle()
-                decoded = rotated
+        // 3. Apply EXIF rotation with guaranteed recycle on any exception
+        return try {
+            if (rotationDeg != 0f) {
+                val matrix = Matrix().apply { postRotate(rotationDeg) }
+                val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                if (rotated !== decoded) {
+                    decoded.recycle()
+                    decoded = rotated
+                }
             }
+            cropScaleAndSaveBitmap(decoded)
+        } catch (_: Throwable) {
+            if (!decoded.isRecycled) decoded.recycle()
+            null
         }
-
-        return cropScaleAndSaveBitmap(decoded)
     }
 
     private fun cropScaleAndSaveBitmap(decoded: Bitmap): String? {
@@ -134,15 +138,25 @@ class CardImageStore(private val context: Context) {
             cropY = (srcH - cropH) / 2
         }
 
-        val cropped = Bitmap.createBitmap(decoded, cropX, cropY, max(1, cropW), max(1, cropH))
-        if (cropped !== decoded) decoded.recycle()
+        val cropped = try {
+            Bitmap.createBitmap(decoded, cropX, cropY, max(1, cropW), max(1, cropH))
+        } catch (t: Throwable) {
+            if (!decoded.isRecycled) decoded.recycle()
+            throw t
+        }
+        if (cropped !== decoded && !decoded.isRecycled) decoded.recycle()
 
-        val finalBmp = if (cropped.width > TARGET_WIDTH || cropped.height > TARGET_HEIGHT) {
-            val scaled = Bitmap.createScaledBitmap(cropped, TARGET_WIDTH, TARGET_HEIGHT, true)
-            if (scaled !== cropped) cropped.recycle()
-            scaled
-        } else {
-            cropped
+        val finalBmp = try {
+            if (cropped.width > TARGET_WIDTH || cropped.height > TARGET_HEIGHT) {
+                val scaled = Bitmap.createScaledBitmap(cropped, TARGET_WIDTH, TARGET_HEIGHT, true)
+                if (scaled !== cropped && !cropped.isRecycled) cropped.recycle()
+                scaled
+            } else {
+                cropped
+            }
+        } catch (t: Throwable) {
+            if (!cropped.isRecycled) cropped.recycle()
+            throw t
         }
 
         val fileName = "bg_${System.currentTimeMillis()}_${(1000..9999).random()}.jpg"
@@ -167,7 +181,7 @@ class CardImageStore(private val context: Context) {
             return null to "仅支持 HTTPS 网址抓取封面"
         }
         return try {
-            val (htmlBytes, contentType) = downloadBounded(trimmed, maxBytes = 1024 * 1024)
+            val (htmlBytes, contentType, finalPageUrl) = downloadBounded(trimmed, maxBytes = 1024 * 1024)
                 ?: return null to "无法连接音乐平台页面"
             if (contentType.startsWith("image/", ignoreCase = true)) {
                 val saved = importFromBytes(htmlBytes)
@@ -175,12 +189,9 @@ class CardImageStore(private val context: Context) {
             }
             val html = String(htmlBytes, Charsets.UTF_8)
             val imgUrl = extractOgImageUrl(html) ?: return null to "页面未提供可公开读取的封面图"
-            val resolvedUrl = when {
-                imgUrl.startsWith("//") -> "https:$imgUrl"
-                imgUrl.startsWith("https://", ignoreCase = true) -> imgUrl
-                else -> return null to "仅支持 HTTPS 封面图地址"
-            }
-            val (imgBytes, _) = downloadBounded(resolvedUrl, maxBytes = 4 * 1024 * 1024)
+            val resolvedUrl = resolveOgImageUrl(finalPageUrl, imgUrl)
+                ?: return null to "仅支持 HTTPS 封面图地址"
+            val (imgBytes, _, _) = downloadBounded(resolvedUrl, maxBytes = 4 * 1024 * 1024)
                 ?: return null to "封面图下载失败或超时"
             val saved = importFromBytes(imgBytes)
             if (saved != null) saved to "" else null to "封面图格式不支持"
@@ -206,11 +217,10 @@ class CardImageStore(private val context: Context) {
         return null
     }
 
-    private fun downloadBounded(urlStr: String, maxBytes: Int): Pair<ByteArray, String>? {
-        var current = urlStr
+    private fun downloadBounded(urlStr: String, maxBytes: Int): Triple<ByteArray, String, URL>? {
+        var target = resolveSafeTarget(urlStr) ?: return null
         for (hop in 0 until 4) {
-            val target = resolveSafeTarget(current) ?: return null
-            var redirectUrl: String? = null
+            var nextTarget: ValidatedHttpsTarget? = null
             var lastConnectError: IOException? = null
             for (pinnedIp in target.addresses.take(3)) {
                 val conn = openPinnedHttpsConnection(target, pinnedIp)
@@ -219,8 +229,8 @@ class CardImageStore(private val context: Context) {
                     if (code in setOf(301, 302, 303, 307, 308)) {
                         val loc = conn.getHeaderField("Location")?.trim() ?: return null
                         val nextUrl = URL(target.url, loc).toString()
-                        if (resolveSafeTarget(nextUrl) == null) return null
-                        redirectUrl = nextUrl
+                        // Resolve and validate once per redirect hop and reuse directly in next hop (no duplicate DNS lookup)
+                        nextTarget = resolveSafeTarget(nextUrl) ?: return null
                         break
                     }
                     if (code !in 200..299) return null
@@ -230,7 +240,7 @@ class CardImageStore(private val context: Context) {
                     }
                     val ctype = conn.contentType ?: ""
                     val payload = conn.inputStream.use { input -> readBoundedExactly(input, maxBytes) }
-                    return payload to ctype
+                    return Triple(payload, ctype, target.url)
                 } catch (e: OversizedPayloadException) {
                     throw e
                 } catch (e: SecurityException) {
@@ -241,8 +251,8 @@ class CardImageStore(private val context: Context) {
                     conn.disconnect()
                 }
             }
-            if (redirectUrl != null) {
-                current = redirectUrl
+            if (nextTarget != null) {
+                target = nextTarget
                 continue
             }
             if (lastConnectError != null) return null
@@ -282,15 +292,20 @@ class CardImageStore(private val context: Context) {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
         ) ?: return null
-        if (rotationDeg != 0f) {
-            val matrix = Matrix().apply { postRotate(rotationDeg) }
-            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            if (rotated !== decoded) {
-                decoded.recycle()
-                decoded = rotated
+        return try {
+            if (rotationDeg != 0f) {
+                val matrix = Matrix().apply { postRotate(rotationDeg) }
+                val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                if (rotated !== decoded) {
+                    decoded.recycle()
+                    decoded = rotated
+                }
             }
+            cropScaleAndSaveBitmap(decoded)
+        } catch (_: Throwable) {
+            if (!decoded.isRecycled) decoded.recycle()
+            null
         }
-        return cropScaleAndSaveBitmap(decoded)
     }
 
     companion object {
@@ -420,7 +435,25 @@ class CardImageStore(private val context: Context) {
             }
         }
 
-        internal fun configurePinnedSslParameters(params: SSLParameters, expectedHost: String) {
+        internal fun resolveOgImageUrl(pageUrl: URL, rawImgUrl: String): String? {
+            val trimmed = rawImgUrl.trim()
+            if (trimmed.isEmpty()) return null
+            val resolved = try {
+                when {
+                    trimmed.startsWith("//") -> URL("https:$trimmed")
+                    else -> URL(pageUrl, trimmed)
+                }
+            } catch (_: Exception) {
+                return null
+            }
+            return if (resolved.protocol.equals("https", ignoreCase = true)) resolved.toString() else null
+        }
+
+        internal fun configurePinnedSslParameters(
+            params: SSLParameters,
+            expectedHost: String,
+            sdkInt: Int = android.os.Build.VERSION.SDK_INT,
+        ) {
             val asciiHost = try { IDN.toASCII(expectedHost.trim()) } catch (_: Exception) { "" }
             val isIpLiteral = asciiHost.contains(':') || asciiHost.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$"))
             if (asciiHost.isNotEmpty() && !isIpLiteral) {
@@ -431,8 +464,7 @@ class CardImageStore(private val context: Context) {
                 }
             }
             params.endpointIdentificationAlgorithm = "HTTPS"
-            val sdk = android.os.Build.VERSION.SDK_INT
-            if (sdk == 0 || sdk >= android.os.Build.VERSION_CODES.Q) {
+            if (sdkInt >= android.os.Build.VERSION_CODES.Q) {
                 params.applicationProtocols = arrayOf("http/1.1")
             }
         }
@@ -473,33 +505,38 @@ class CardImageStore(private val context: Context) {
             override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket {
                 return try {
                     wrapConnected(s, port, autoClose)
-                } catch (e: SecurityException) {
+                } catch (t: Throwable) {
                     try { s.close() } catch (_: Exception) { /* socket close cleanup */ }
-                    throw e
+                    throw t
+                }
+            }
+
+            private fun connectAndWrap(port: Int, localBind: InetSocketAddress? = null): Socket {
+                val raw = Socket()
+                return try {
+                    if (localBind != null) raw.bind(localBind)
+                    raw.connect(InetSocketAddress(pinnedIp, port), 5000)
+                    createSocket(raw, expectedHost, port, true)
+                } catch (t: Throwable) {
+                    try { raw.close() } catch (_: Exception) { /* socket close cleanup */ }
+                    throw t
                 }
             }
 
             override fun createSocket(host: String, port: Int): Socket {
                 verifyRemoteIp(pinnedIp)
-                val raw = Socket()
-                raw.connect(InetSocketAddress(pinnedIp, port), 5000)
-                return createSocket(raw, expectedHost, port, true)
+                return connectAndWrap(port)
             }
 
             override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket {
                 verifyRemoteIp(pinnedIp)
-                val raw = Socket()
-                raw.bind(InetSocketAddress(localHost, localPort))
-                raw.connect(InetSocketAddress(pinnedIp, port), 5000)
-                return createSocket(raw, expectedHost, port, true)
+                return connectAndWrap(port, InetSocketAddress(localHost, localPort))
             }
 
             override fun createSocket(host: InetAddress, port: Int): Socket {
                 verifyRemoteIp(host)
                 verifyRemoteIp(pinnedIp)
-                val raw = Socket()
-                raw.connect(InetSocketAddress(pinnedIp, port), 5000)
-                return createSocket(raw, expectedHost, port, true)
+                return connectAndWrap(port)
             }
 
             override fun createSocket(
@@ -510,10 +547,7 @@ class CardImageStore(private val context: Context) {
             ): Socket {
                 verifyRemoteIp(address)
                 verifyRemoteIp(pinnedIp)
-                val raw = Socket()
-                raw.bind(InetSocketAddress(localAddress, localPort))
-                raw.connect(InetSocketAddress(pinnedIp, port), 5000)
-                return createSocket(raw, expectedHost, port, true)
+                return connectAndWrap(port, InetSocketAddress(localAddress, localPort))
             }
         }
 
@@ -590,24 +624,21 @@ class CardImageStore(private val context: Context) {
                 base.setPerformancePreferences(connectionTime, latency, bandwidth)
 
             override fun <T : Any?> setOption(name: SocketOption<T>?, value: T): Socket {
-                val sdk = android.os.Build.VERSION.SDK_INT
-                if (sdk == 0 || sdk >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                     base.setOption(name, value)
                 }
                 return this
             }
 
             override fun <T : Any?> getOption(name: SocketOption<T>?): T {
-                val sdk = android.os.Build.VERSION.SDK_INT
-                if (sdk == 0 || sdk >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                     return base.getOption(name)
                 }
                 throw UnsupportedOperationException("Socket.getOption requires API 33+")
             }
 
             override fun supportedOptions(): MutableSet<SocketOption<*>> {
-                val sdk = android.os.Build.VERSION.SDK_INT
-                return if (sdk == 0 || sdk >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                     base.supportedOptions()
                 } else {
                     mutableSetOf()
@@ -644,30 +675,26 @@ class CardImageStore(private val context: Context) {
                 configurePinnedSslParameters(params, expectedHost)
                 base.sslParameters = params
             }
-            override fun getApplicationProtocol(): String? {
-                val sdk = android.os.Build.VERSION.SDK_INT
-                return if (sdk == 0 || sdk >= android.os.Build.VERSION_CODES.Q) base.applicationProtocol else null
-            }
-            override fun getHandshakeApplicationProtocol(): String? {
-                val sdk = android.os.Build.VERSION.SDK_INT
-                return if (sdk == 0 || sdk >= android.os.Build.VERSION_CODES.Q) base.handshakeApplicationProtocol else null
-            }
+            override fun getApplicationProtocol(): String? =
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) base.applicationProtocol else null
+
+            override fun getHandshakeApplicationProtocol(): String? =
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) base.handshakeApplicationProtocol else null
+
             override fun setHandshakeApplicationProtocolSelector(
                 selector: BiFunction<SSLSocket, MutableList<String>, String>?
             ) {
-                val sdk = android.os.Build.VERSION.SDK_INT
-                if (sdk == 0 || sdk >= android.os.Build.VERSION_CODES.Q) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                     base.handshakeApplicationProtocolSelector = selector
                 }
             }
-            override fun getHandshakeApplicationProtocolSelector(): BiFunction<SSLSocket, MutableList<String>, String>? {
-                val sdk = android.os.Build.VERSION.SDK_INT
-                return if (sdk == 0 || sdk >= android.os.Build.VERSION_CODES.Q) {
+
+            override fun getHandshakeApplicationProtocolSelector(): BiFunction<SSLSocket, MutableList<String>, String>? =
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                     base.handshakeApplicationProtocolSelector
                 } else {
                     null
                 }
-            }
         }
     }
 }

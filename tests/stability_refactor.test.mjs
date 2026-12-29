@@ -804,7 +804,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 360"), true);
+  assert.equal(gradle.includes("versionCode = 361"), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);
@@ -833,7 +833,19 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(readme.includes("com.nfcvault.labnext.v30"), false);
   const secTestKt = readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt");
   assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
-  assert.ok((secTestKt.match(/@Test/g) || []).length >= 35, "SecurityHardeningTest must have at least 35 JVM unit tests");
+  assert.ok((secTestKt.match(/@Test/g) || []).length >= 43, "SecurityHardeningTest must have at least 43 JVM unit tests");
+  // v361 P0/P1 structural & security guardrails
+  assert.equal(readKt("UriSafetyPolicy.kt").includes("object UriSafetyPolicy"), true);
+  assert.equal(readKt("LocalTriggerEngine.kt").includes("DANGEROUS_SCHEMES"), false, "LocalTriggerEngine must use UriSafetyPolicy allowlist");
+  assert.equal(readKt("NdefCodec.kt").includes("BLOCKED_URI_SCHEMES"), false, "NdefCodec must use UriSafetyPolicy allowlist");
+  assert.equal(readKt("AutomationEngine.kt").includes("ALLOWED_URL_SCHEMES"), false, "AutomationEngine must use UriSafetyPolicy allowlist");
+  assert.equal(readKt("MainActivity.kt").includes("verifyShortcutCardSnapshot("), true, "External shortcut confirm must verify TOCTOU snapshot");
+  assert.equal(readKt("MainActivity.kt").includes("private val hapticExecutor"), true, "hapticTick must run off nfcExecutor");
+  assert.equal(readKt("WalletWidgetProvider.kt").includes("goAsync()"), true, "Widget onUpdate must decrypt off main thread via goAsync");
+  assert.equal(readKt("CardImageStore.kt").includes("sdk == 0"), false, "CardImageStore must remove sdk == 0 test backdoor");
+  assert.equal(readKt("AppLockManager.kt").includes("fun isPromptShowing("), false, "Dead isPromptShowing must be removed");
+  assert.equal(readKt("VaultWebBridge.kt").includes("internal val LOCK_EXEMPT_WHITELIST"), true);
+  assert.equal(readKt("TrampolineExecutors.kt").includes("val automation: ExecutorService"), true);
 });
 
 test("12. Default card color helpers & in-app color picker HSV/RGB/Hex conversion roundtrip", async () => {

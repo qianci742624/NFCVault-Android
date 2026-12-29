@@ -6,6 +6,7 @@ import android.nfc.Tag
 import android.nfc.tech.NfcA
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.SecureRandom
 
 /**
  * NTAG213 / NTAG215 / NTAG216 底层硬件引擎：
@@ -15,7 +16,7 @@ import org.json.JSONObject
  */
 object NtagHardwareEngine {
 
-    private data class NtagSpec(
+    internal data class NtagSpec(
         val model: String,
         val totalPages: Int,
         val userStart: Int,
@@ -27,26 +28,39 @@ object NtagHardwareEngine {
         val packPage: Int,
     )
 
-    private val SPEC_213 = NtagSpec("NTAG213", 45, 4, 39, 40, 41, 42, 43, 44)
-    private val SPEC_215 = NtagSpec("NTAG215", 135, 4, 129, 130, 131, 132, 133, 134)
-    private val SPEC_216 = NtagSpec("NTAG216", 231, 4, 225, 226, 227, 228, 229, 230)
-    private val SPEC_UL  = NtagSpec("MIFARE Ultralight / 兼容", 16, 4, 15, -1, -1, -1, -1, -1)
+    internal data class SpecDetectResult(val spec: NtagSpec?, val error: String = "")
 
-    private fun detectSpec(nfcA: NfcA): NtagSpec {
+    internal val SPEC_213 = NtagSpec("NTAG213", 45, 4, 39, 40, 41, 42, 43, 44)
+    internal val SPEC_215 = NtagSpec("NTAG215", 135, 4, 129, 130, 131, 132, 133, 134)
+    internal val SPEC_216 = NtagSpec("NTAG216", 231, 4, 225, 226, 227, 228, 229, 230)
+    internal val SPEC_UL  = NtagSpec("MIFARE Ultralight / 兼容", 16, 4, 15, -1, -1, -1, -1, -1)
+
+    private val secureRandom = SecureRandom()
+
+    internal fun resolveSpecFromGetVersion(ver: ByteArray?): SpecDetectResult {
+        if (ver != null && ver.size >= 8 && (ver[2].toInt() and 0xFF) == 0x04) {
+            val storageCode = ver[6].toInt() and 0xFF
+            return when (storageCode) {
+                0x0F -> SpecDetectResult(SPEC_213)
+                0x11 -> SpecDetectResult(SPEC_215)
+                0x13 -> SpecDetectResult(SPEC_216)
+                else -> SpecDetectResult(
+                    null,
+                    "无法识别该 NTAG 芯片存储容量码（0x${String.format("%02X", storageCode)}），已中止操作以防越界损坏"
+                )
+            }
+        }
+        return SpecDetectResult(SPEC_UL)
+    }
+
+    private fun detectSpec(nfcA: NfcA): SpecDetectResult {
         return try {
             val ver = nfcA.transceive(byteArrayOf(0x60))
-            if (ver != null && ver.size >= 8 && (ver[2].toInt() and 0xFF) == 0x04) {
-                when (ver[6].toInt() and 0xFF) {
-                    0x0F -> SPEC_213
-                    0x11 -> SPEC_215
-                    0x13 -> SPEC_216
-                    else -> SPEC_213
-                }
-            } else {
-                SPEC_UL
-            }
+            resolveSpecFromGetVersion(ver)
+        } catch (e: TagLostException) {
+            throw e
         } catch (_: Exception) {
-            SPEC_UL
+            SpecDetectResult(SPEC_UL)
         }
     }
 
@@ -94,7 +108,8 @@ object NtagHardwareEngine {
         return try {
             nfcA.connect()
             nfcA.timeout = 1200
-            val spec = detectSpec(nfcA)
+            val det = detectSpec(nfcA)
+            val spec = det.spec ?: return fail(det.error)
             val (authOk, packHex) = authIfProvided(nfcA, passwordHex)
             if (!authOk) return fail(packHex)
 
@@ -184,7 +199,8 @@ object NtagHardwareEngine {
         return try {
             nfcA.connect()
             nfcA.timeout = 1200
-            val spec = detectSpec(nfcA)
+            val det = detectSpec(nfcA)
+            val spec = det.spec ?: return fail(det.error)
             if (pageIndex > spec.userEnd) {
                 return fail("第 $pageIndex 页属于配置/锁定区（${spec.model} 用户区为 4..${spec.userEnd}），已拦截防误锁")
             }
@@ -220,7 +236,8 @@ object NtagHardwareEngine {
         return try {
             nfcA.connect()
             nfcA.timeout = 1400
-            val spec = detectSpec(nfcA)
+            val det = detectSpec(nfcA)
+            val spec = det.spec ?: return fail(det.error)
             val (authOk, authMsg) = authIfProvided(nfcA, passwordHex)
             if (!authOk) return fail(authMsg)
 
@@ -280,7 +297,8 @@ object NtagHardwareEngine {
         return try {
             nfcA.connect()
             nfcA.timeout = 1400
-            val spec = detectSpec(nfcA)
+            val det = detectSpec(nfcA)
+            val spec = det.spec ?: return fail(det.error)
             if (spec.pwdPage < 0) return fail("仅 NTAG213 / 215 / 216 支持硬件密码保护（当前：${spec.model}）")
 
             val (authOk, authMsg) = authIfProvided(nfcA, currentPwdHex)
@@ -291,10 +309,13 @@ object NtagHardwareEngine {
             val cfg0 = cfgRead.copyOfRange(0, 4)
             val cfg1 = cfgRead.copyOfRange(4, 8)
 
+            // Generate random 2-byte PACK per tag and echo it back to the user
+            val packBytes = ByteArray(2).also { secureRandom.nextBytes(it) }
+            val packHex = NdefCodec.bytesToHex(packBytes, "")
             // 1. Write PWD (4 bytes) with 0x0A ACK check
             writePageChecked(nfcA, spec.pwdPage, newPwd[0], newPwd[1], newPwd[2], newPwd[3], "PWD")
-            // 2. Write PACK ('V','L', 0, 0) with 0x0A ACK check
-            writePageChecked(nfcA, spec.packPage, 0x56, 0x4C, 0x00, 0x00, "PACK")
+            // 2. Write randomized PACK (2 bytes + 2 RFU zero bytes) with 0x0A ACK check
+            writePageChecked(nfcA, spec.packPage, packBytes[0], packBytes[1], 0x00, 0x00, "PACK")
             // 3. Write ACCESS: preserve lower 7 bits (NFC_CNT_EN / AUTHLIM etc.) and set bit7 = PROT
             val accessByte = ((cfg1[0].toInt() and 0x7F) or (if (protectRead) 0x80 else 0x00)).toByte()
             writePageChecked(nfcA, spec.cfg1Page, accessByte, cfg1[1], cfg1[2], cfg1[3], "ACCESS")
@@ -305,9 +326,10 @@ object NtagHardwareEngine {
                 put("ok", true)
                 put("tool", "ntag_set_pwd")
                 put("model", spec.model)
+                put("pack", packHex)
                 put("uid", NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":"))
                 put("protectRead", protectRead)
-                put("message", "${spec.model} 已开启${if (protectRead) "读写" else "防篡改写"}密码保护")
+                put("message", "${spec.model} 已开启${if (protectRead) "读写" else "防篡改写"}密码保护（随机 PACK=$packHex）")
             }
         } catch (e: Exception) {
             fail("设置密码失败：${e.message ?: "若此前已有密码请先填写原密码"}")
@@ -321,7 +343,8 @@ object NtagHardwareEngine {
         return try {
             nfcA.connect()
             nfcA.timeout = 1400
-            val spec = detectSpec(nfcA)
+            val det = detectSpec(nfcA)
+            val spec = det.spec ?: return fail(det.error)
             if (spec.pwdPage < 0) return fail("仅 NTAG213 / 215 / 216 支持硬件密码操作")
 
             val (authOk, authMsg) = authIfProvided(nfcA, currentPwdHex)
@@ -332,10 +355,13 @@ object NtagHardwareEngine {
             val cfg0 = cfgRead.copyOfRange(0, 4)
             val cfg1 = cfgRead.copyOfRange(4, 8)
 
-            // Disable AUTH0 (0xFF) & clear PROT bit while preserving lower 7 ACCESS bits
+            // 1. Disable AUTH0 (0xFF) & clear PROT bit while preserving lower 7 ACCESS bits
             writePageChecked(nfcA, spec.cfg0Page, cfg0[0], cfg0[1], cfg0[2], 0xFF.toByte(), "AUTH0")
             val clearedAccess = (cfg1[0].toInt() and 0x7F).toByte()
             writePageChecked(nfcA, spec.cfg1Page, clearedAccess, cfg1[1], cfg1[2], cfg1[3], "ACCESS")
+            // 2. Truly clear PWD (factory default FF FF FF FF) and PACK (00 00 00 00) pages
+            writePageChecked(nfcA, spec.pwdPage, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), "PWD")
+            writePageChecked(nfcA, spec.packPage, 0x00, 0x00, 0x00, 0x00, "PACK")
 
             JSONObject().apply {
                 put("ok", true)
@@ -356,7 +382,8 @@ object NtagHardwareEngine {
         return try {
             nfcA.connect()
             nfcA.timeout = 1200
-            val spec = detectSpec(nfcA)
+            val det = detectSpec(nfcA)
+            val spec = det.spec ?: return fail(det.error)
             val (ok, packOrErr) = authIfProvided(nfcA, pwdHex)
             if (!ok) return fail(packOrErr)
             JSONObject().apply {
@@ -402,11 +429,9 @@ object NtagHardwareEngine {
     }
 
     internal fun hasOverflowNonZeroData(dumpBytes: ByteArray, userEnd: Int): Boolean {
-        val dumpPages = dumpBytes.size / 4
-        if (dumpPages - 1 <= userEnd) return false
         val overflowStart = (userEnd + 1) * 4
-        val overflowEnd = minOf(dumpBytes.size, (dumpPages - 5).coerceAtLeast(userEnd + 1) * 4)
-        return (overflowStart until overflowEnd).any { dumpBytes[it].toInt() != 0 }
+        if (overflowStart >= dumpBytes.size) return false
+        return (overflowStart until dumpBytes.size).any { dumpBytes[it].toInt() != 0 }
     }
 
     private fun fail(msg: String): JSONObject = JSONObject().apply {

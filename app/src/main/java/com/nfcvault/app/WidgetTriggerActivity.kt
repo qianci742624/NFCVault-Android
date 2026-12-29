@@ -137,6 +137,6 @@ class WidgetTriggerActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_CARD_ID = "widget_card_id"
-        private val widgetExecutor get() = TrampolineExecutors.shared
+        private val widgetExecutor get() = TrampolineExecutors.automation
     }
 }
