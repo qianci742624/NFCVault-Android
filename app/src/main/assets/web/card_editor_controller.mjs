@@ -12,8 +12,7 @@ import {
   applyCardBgStyle,
   applyCardThemeVisual,
   bgUrlFor,
-  extractAarFromNdefBase64,
-  extractVcardFromNdefBase64,
+  ndefChangeWarning,
   generateCardId,
   isHexColor,
   isLightHex,
@@ -597,17 +596,17 @@ export function createCardEditorController(ctx) {
       const vcPhone = (el("edit-vc-phone")?.value || "").trim();
       const vcEmail = (el("edit-vc-email")?.value || "").trim();
       const vcUrl = (el("edit-vc-url")?.value || "").trim();
-      if (!vcName && !vcPhone && !vcEmail && !vcUrl) { setEditStatus("请至少填写一项名片信息", true); return; }
       const unchanged = editInitialVcard && vcName === editInitialVcard.name && vcPhone === editInitialVcard.phone && vcEmail === editInitialVcard.email && vcUrl === editInitialVcard.url;
       if (!unchanged || !newNdef) {
+        if (!vcName && !vcPhone && !vcEmail && !vcUrl) { setEditStatus("请至少填写一项名片信息", true); return; }
         const encoded = bridge?.encodeVcard?.(vcName, vcPhone, vcEmail, vcUrl) || "";
         if (!encoded) { setEditStatus("电子名片编码失败", true); return; }
         newNdef = encoded;
+        newKind = "vcard";
+        newVc = { name: vcName, phone: vcPhone, email: vcEmail, url: vcUrl };
+        newPayload = [vcName, vcPhone, vcEmail, vcUrl].filter(Boolean).join(" / ");
+        newSummary = newPayload;
       }
-      newKind = "vcard";
-      newVc = { name: vcName, phone: vcPhone, email: vcEmail, url: vcUrl };
-      newPayload = [vcName, vcPhone, vcEmail, vcUrl].filter(Boolean).join(" / ");
-      newSummary = newPayload;
     } else if (editModeType === "uid") {
       if (!uidRes.uid) { setEditStatus("纯 UID 卡需要保留卡号", true); return; }
       newSummary = `静态卡号 · ${uidRes.uid}`;
@@ -618,54 +617,66 @@ export function createCardEditorController(ctx) {
       return;
     }
 
-    const prevBg = card.bgImage || "";
-    const finalBg = editBgFile || "";
-    const candidateCleanup = [
-      ...editTempBgFiles.filter((tmp) => tmp !== finalBg),
-      ...(prevBg && prevBg !== finalBg ? [prevBg] : []),
-    ];
-    const editedId = card.id;
-    const patternTextVal = editPattern === "glyph" ? [...el("edit-pattern-text").value.trim()].slice(0, 2).join("") : "";
-    const normalizedBgStyle = finalBg ? normalizeBgStyle(editBgStyle) : null;
+    const before = card.ndefBase64;
+    const warning = ndefChangeWarning(before, newNdef);
+    if (warning) confirmTask("确认修改卡片", warning, "继续保存", applyEdit, true);
+    else applyEdit();
 
-    const ok = commitCards(
-      (draft) => {
-        const target = draft.find((c) => c.id === editedId);
-        if (!target) return draft;
-        target.updatedAt = Date.now();
-        target.kind = newKind;
-        target.name = newName;
-        target.uid = uidRes.uid;
-        target.group = (el("edit-group")?.value || "").trim().slice(0, 12);
-        target.theme = editSwatch;
-        target.pattern = editPattern;
-        target.patternText = patternTextVal;
-        target.bgImage = finalBg;
-        target.bgStyle = normalizedBgStyle;
-        target.ndefBase64 = newNdef;
-        target.summary = newSummary;
-        target.payloadText = newPayload;
-        target.wifiPass = newWifiPass;
-        target.aarPkg = newAarPkg;
-        target.btMac = newBtMac;
-        target.btName = newBtName;
-        target.vcName = newVc.name;
-        target.vcPhone = newVc.phone;
-        target.vcEmail = newVc.email;
-        target.vcUrl = newVc.url;
-        return draft;
-      },
-      { candidateImagesToClean: candidateCleanup, errorMsg: "保存卡片修改失败，已回滚" }
-    );
-    if (!ok) return;
+    function applyEdit() {
+      if (appState.editingCardId !== card.id ||
+          appState.cards.find(c => c.id === card.id)?.ndefBase64 !== before) {
+        setEditStatus("卡片已变化，请重新打开编辑页", true);
+        return;
+      }
+      const prevBg = card.bgImage || "";
+      const finalBg = editBgFile || "";
+      const candidateCleanup = [
+        ...editTempBgFiles.filter((tmp) => tmp !== finalBg),
+        ...(prevBg && prevBg !== finalBg ? [prevBg] : []),
+      ];
+      const editedId = card.id;
+      const patternTextVal = editPattern === "glyph" ? [...el("edit-pattern-text").value.trim()].slice(0, 2).join("") : "";
+      const normalizedBgStyle = finalBg ? normalizeBgStyle(editBgStyle) : null;
 
-    const updated = appState.cards.find((c) => c.id === editedId);
-    if (updated && updated.id === hwState.activeHceId && updated.ndefBase64) {
-      bridge?.activateHceCard(updated.id, updated.name || "NFC 贴纸", updated.ndefBase64);
+      const ok = commitCards(
+        (draft) => {
+          const target = draft.find((c) => c.id === editedId);
+          if (!target) return draft;
+          target.updatedAt = Date.now();
+          target.kind = newKind;
+          target.name = newName;
+          target.uid = uidRes.uid;
+          target.group = (el("edit-group")?.value || "").trim().slice(0, 12);
+          target.theme = editSwatch;
+          target.pattern = editPattern;
+          target.patternText = patternTextVal;
+          target.bgImage = finalBg;
+          target.bgStyle = normalizedBgStyle;
+          target.ndefBase64 = newNdef;
+          target.summary = newSummary;
+          target.payloadText = newPayload;
+          target.wifiPass = newWifiPass;
+          target.aarPkg = newAarPkg;
+          target.btMac = newBtMac;
+          target.btName = newBtName;
+          target.vcName = newVc.name;
+          target.vcPhone = newVc.phone;
+          target.vcEmail = newVc.email;
+          target.vcUrl = newVc.url;
+          return draft;
+        },
+        { candidateImagesToClean: candidateCleanup, errorMsg: "保存卡片修改失败，已回滚" }
+      );
+      if (!ok) return;
+
+      const updated = appState.cards.find((c) => c.id === editedId);
+      if (updated && updated.id === hwState.activeHceId && updated.ndefBase64) {
+        bridge?.activateHceCard(updated.id, updated.name || "NFC 贴纸", updated.ndefBase64);
+      }
+      renderWallet();
+      renderWriteSources();
+      closeEditSheet(true);
     }
-    renderWallet();
-    renderWriteSources();
-    closeEditSheet(true);
   });
 
   function triggerCardLocal(card) {

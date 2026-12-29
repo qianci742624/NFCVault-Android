@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ExecutorService
 import android.annotation.SuppressLint
+import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -204,9 +205,9 @@ class MainActivity : AppCompatActivity() {
         val savedBgHex = launchPrefs.getString("last_bg", null)
         val initialBg = try {
             if (!savedBgHex.isNullOrBlank()) Color.parseColor(savedBgHex)
-            else if (savedDark) Color.parseColor("#111113") else Color.parseColor("#F1F2F6")
+            else if (savedDark) Color.parseColor("#111113") else Color.parseColor("#F6F5F7")
         } catch (_: Exception) {
-            if (savedDark) Color.parseColor("#111113") else Color.parseColor("#F1F2F6")
+            if (savedDark) Color.parseColor("#111113") else Color.parseColor("#F6F5F7")
         }
         applySystemBars(savedDark)
         window.decorView.setBackgroundColor(initialBg)
@@ -692,6 +693,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncAppNightMode(mode: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val target = when (mode) {
+            "light" -> UiModeManager.MODE_NIGHT_NO
+            "dark" -> UiModeManager.MODE_NIGHT_YES
+            else -> UiModeManager.MODE_NIGHT_AUTO
+        }
+        val launchPrefs = getSharedPreferences("nfcvault_launch", Context.MODE_PRIVATE)
+        if (launchPrefs.getInt("last_app_night_mode", Int.MIN_VALUE) == target) return
+        try {
+            val uiModeManager = getSystemService(UiModeManager::class.java) ?: return
+            uiModeManager.setApplicationNightMode(target)
+            launchPrefs.edit().putInt("last_app_night_mode", target).apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "setApplicationNightMode($mode) failed", e)
+        }
+    }
+
     internal fun handleThemeChanged(mode: String, isDark: Boolean, bgHex: String) {
         currentThemeMode = mode
         getSharedPreferences("nfcvault_launch", Context.MODE_PRIVATE).edit()
@@ -701,6 +720,7 @@ class MainActivity : AppCompatActivity() {
             }
             .apply()
         runOnUiThread {
+            syncAppNightMode(mode)
             val hasExplicitBg = bgHex.startsWith("#")
             applySystemBars(isDark, keepWebBg = hasExplicitBg)
             if (hasExplicitBg) {
@@ -1059,7 +1079,7 @@ class MainActivity : AppCompatActivity() {
         }
         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
         if (!keepWebBg && ::webView.isInitialized) {
-            webView.setBackgroundColor(if (dark) Color.parseColor("#111113") else Color.parseColor("#F1F2F6"))
+            webView.setBackgroundColor(if (dark) Color.parseColor("#111113") else Color.parseColor("#F6F5F7"))
         }
     }
 

@@ -59,6 +59,8 @@ import {
   pickNextCardTheme,
   resolveCardGlyph,
   resolveShortcutActionOutcome,
+  computeUidMeta, normalizeUidInput, ndefChangeWarning,
+  extractVcardFromNdefBase64, extractAarFromNdefBase64,
 } from "../app/src/main/assets/web/app_state.mjs";
 import { resolveMusicCardTarget } from "../app/src/main/assets/web/lab.mjs";
 import {
@@ -825,7 +827,10 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(layoutsCss.includes('[data-panel="read"] > .panel-masthead'), true, "portrait read masthead must be unified sticky");
   assert.equal(layoutsCss.includes('[data-panel="write"] > .panel-masthead'), true, "portrait write masthead must be unified sticky");
   assert.equal(stylesCss.includes(".sheet-head.tool-detail-head::before"), true, "tool detail header must use 7-stop gradient fade");
-  assert.equal(layoutsCss.includes("padding: calc(var(--safe-top) + 6px) 2px 8px;"), true, "portrait 4-tab headers must share compact safe-top + 6px padding");
+  assert.equal(layoutsCss.includes("padding: calc(var(--safe-top) + 12px) 2px 8px;"), true, "portrait 4-tab headers must align to cards safe-top + 12px padding");
+  assert.equal(readKt("MainActivity.kt").includes("setApplicationNightMode("), true, "MainActivity must persist per-app night mode via UiModeManager");
+  assert.equal(readWeb("boot.js").includes('setProperty("--accent", accent)'), true, "boot.js must pre-write --accent before first paint");
+  assert.equal(readCached("app/src/main/res/values/colors.xml").includes("#F6F5F7"), true, "Light launch background must match web #F6F5F7 seed");
   assert.equal(layoutsCss.includes("min-height: 44px;"), true, "portrait 4-tab headers must share unified 44px row height");
   assert.match(layoutsCss, /\.pane-primary\s*\{\s*gap:\s*0;/, "portrait cards pane must zero flex gap so collapsed filter bar adds no blank space");
   const ci = readCached(".github/workflows/build-apk.yml");
@@ -886,3 +891,38 @@ test("12. Default card color helpers & in-app color picker HSV/RGB/Hex conversio
   }
 });
 
+test("UID entry and preview reject invalid characters instead of silently removing them", () => {
+  for (const uid of ["04:01:02:03Z", "04:01/02:03", "04010203!"]) {
+    assert.equal(normalizeUidInput(uid).ok, false);
+    assert.equal(computeUidMeta(uid).valid, false);
+  }
+  for (const length of [4, 7, 10]) {
+    const id = Array(length).fill("af");
+    assert.equal(normalizeUidInput(id.join("-")).uid, id.join(":").toUpperCase());
+    assert.equal(computeUidMeta(id.join(" ")).len, length);
+  }
+});
+
+test("Only declared NDEF types determine vCard and AAR, including long records with IDs", () => {
+  const data = Buffer.from("BEGIN:VCARD\r\nFN:Alice\r\nNOTE:" + "x".repeat(300) + "\r\nEND:VCARD");
+  const size = Buffer.alloc(4);
+  size.writeUInt32BE(data.length);
+  const card = Buffer.concat([Buffer.from([0xca, 10]), size, Buffer.from([2]), Buffer.from("text/vcardID"), data]);
+  assert.equal(extractVcardFromNdefBase64(card.toString("base64")).name, "Alice");
+  assert.equal(extractVcardFromNdefBase64(card.subarray(0, -1).toString("base64")), null);
+  const text = Buffer.from("\u0002enBEGIN:VCARD\r\nFN:Not a card\r\nandroid.com:pkgorg.example.demo");
+  const raw = Buffer.concat([Buffer.from([0xd1, 1, text.length, 84]), text]).toString("base64");
+  assert.equal(extractVcardFromNdefBase64(raw), null);
+  assert.equal(extractAarFromNdefBase64(raw), "");
+});
+
+test("Unchanged trailing records stay silent, loss of AAR requires a decision", () => {
+  const link = (letter, withApp) => Buffer.concat([
+    Buffer.from([withApp ? 0x91 : 0xd1, 1, 2, 85, 4, letter]),
+    withApp ? Buffer.concat([Buffer.from([0x5c, 15, 16, 2]), Buffer.from("android.com:pkgIDorg.example.demo")]) : Buffer.alloc(0),
+  ]).toString("base64");
+  const old = link(97, true);
+  assert.equal(extractAarFromNdefBase64(old), "org.example.demo");
+  assert.equal(ndefChangeWarning(old, link(98, true)), "");
+  assert.match(ndefChangeWarning(old, link(98, false)), /应用启动记录/);
+});

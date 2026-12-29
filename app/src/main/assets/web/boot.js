@@ -89,10 +89,27 @@
   var dark = themeMode === "dark" || (themeMode === "auto" && sysDark);
   var black = dark && look.black === "black";
 
+  var luminance = function (c) {
+    var vals = [1, 3, 5].map(function (i) {
+      var x = parseInt(c.slice(i, i + 2), 16) / 255;
+      return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * vals[0] + 0.7152 * vals[1] + 0.0722 * vals[2];
+  };
+  var legible = function (c, isDark) {
+    for (var i = 0; i < 30 && (isDark ? luminance(c) < 0.37 : luminance(c) > 0.143); i++) {
+      c = mix(c, isDark ? "#ffffff" : "#000000", 0.08);
+    }
+    return c;
+  };
+
   var color = isHex(look.color) ? look.color : (isHex(sys.accent) ? sys.accent : colors[0]);
   var seed = look.style === "mono" ? "#626266" : (look.style === "soft" ? mix(color, "#81818d", 0.48) : color);
+  var accent = legible(seed, dark);
   var bg = black ? "#000000" : mix(dark ? "#111113" : "#f6f5f7", seed, look.style === "tinted" ? 0.135 : 0.052);
   var surface = mix(dark ? (black ? "#101011" : "#212124") : "#fffdfe", seed, look.style === "tinted" ? 0.07 : 0.018);
+  var well = mix(surface, seed, dark ? 0.14 : 0.105);
+  var tone = mix(surface, accent, dark ? 0.19 : 0.14);
   var text = dark ? "#f6f5fa" : "#1c1c20";
 
   root.setAttribute("data-theme", themeMode);
@@ -103,5 +120,18 @@
   root.style.setProperty("--focus-bg", bg);
   root.style.setProperty("--surface", surface);
   root.style.setProperty("--dock-bg", surface);
+  root.style.setProperty("--well", well);
+  root.style.setProperty("--well-focus", dark ? (black ? "#1d1d21" : mix(surface, "#ffffff", 0.08)) : surface);
   root.style.setProperty("--text", text);
+  root.style.setProperty("--accent", accent);
+  root.style.setProperty("--accent-soft", tone);
+  root.style.setProperty("--soft-bg", tone);
+  root.style.setProperty("--soft-fg", accent);
+  root.style.setProperty("--ghost-bg", well);
+  root.style.setProperty("--ghost-fg", text);
+  root.style.setProperty("--cta-bg", accent);
+  root.style.setProperty("--cta-fg", dark ? "#141417" : "#ffffff");
+  root.style.setProperty("--ring", tone);
+  root.style.setProperty("--on-primary", dark ? "#17171a" : "#ffffff");
+  root.style.setProperty("--preview-color", color);
 })();

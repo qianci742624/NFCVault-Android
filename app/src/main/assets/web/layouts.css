@@ -117,8 +117,8 @@ html:not([data-motion="off"]) #layout-bar button.soft-down {
     position: sticky;
     top: 0;
     z-index: 25;
-    margin-bottom: 8px;
-    padding: calc(var(--safe-top) + 6px) 2px 8px;
+    margin-bottom: 6px;
+    padding: calc(var(--safe-top) + 12px) 2px 8px;
     align-items: center;
     background: transparent;
     backdrop-filter: none;

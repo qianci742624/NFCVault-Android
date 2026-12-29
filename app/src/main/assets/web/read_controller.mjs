@@ -21,6 +21,7 @@ import {
   kindLabel,
   nextAutoCardName,
   normalizeBgStyle,
+  ndefChangeWarning,
   normalizeUidInput,
   utf8ByteLength,
 } from "./app_state.mjs";
@@ -686,6 +687,17 @@ export function createReadController(ctx) {
     };
   }
 
+  function withScanCheck(card, label, proceed) {
+    if (isInlineSceneKind(appState.currentKind) && appState.currentKind !== "vcard") return proceed();
+    const source = appState.scannedData;
+    const warn = ndefChangeWarning(source?.ndefBase64, card.ndefBase64);
+    if (!warn) return proceed();
+    confirmTask("确认更改贴纸内容", warn, label, () => {
+      if (appState.scannedData !== source) return setFormStatus("读取内容已变化，请重新确认", true);
+      proceed();
+    }, true);
+  }
+
   el("card-form").addEventListener("submit", (e) => {
     e.preventDefault();
     setFormStatus("", false);
@@ -693,12 +705,12 @@ export function createReadController(ctx) {
     if (!card) return;
     const fromMusic = appState.currentKind === "music-tpl";
     const fromScene = isInlineSceneKind(appState.currentKind);
-    saveCandidate(card, {
+    withScanCheck(card, "继续保存", () => saveCandidate(card, {
       onSaved(savedCard) {
         if (fromMusic && savedCard) getLabCtrl()?.maybeFetchMusicCover?.(savedCard);
       },
       keepDraftIfRemember: fromScene,
-    });
+    }));
   });
 
   el("write-direct-btn")?.addEventListener("click", () => {
@@ -719,7 +731,10 @@ export function createReadController(ctx) {
 
     const card = buildCurrentFormCard();
     if (!card || !card.ndefBase64) return;
+    withScanCheck(card, "继续写入", () => writePreparedCard(card));
+  });
 
+  function writePreparedCard(card) {
     if (appState.currentKind === "auto-task") {
       const ok = commitCards((list) => {
         list.unshift(card);
@@ -753,7 +768,7 @@ export function createReadController(ctx) {
     if (landscapeMedia.matches) selectSplitTab("write", true, true);
     else selectTab("write", true, true);
     showToast(`已载入临时卡片「${appState.writeDraft.name}」，将标签靠近设备背面即可写入`, false);
-  });
+  }
 
   const historyStore = createHistoryStore();
   function paintCount() {

@@ -413,9 +413,12 @@ export function kindLabel(kind) {
 export function normalizeUidInput(raw) {
   const trimmed = raw.trim().toUpperCase();
   if (!trimmed) return { ok: true, uid: "" };
-  const clean = trimmed.replace(/[^0-9A-F]/g, "");
+  if (!/^[0-9A-F]{2}(?:[ :\-]?[0-9A-F]{2})*$/.test(trimmed)) {
+    return { ok: false, error: "UID 只能填写十六进制字节，可用空格、冒号或短横线分隔" };
+  }
+  const clean = trimmed.replace(/[ :\-]/g, "");
   if (![8, 14, 20].includes(clean.length)) {
-    return { ok: false, error: "UID 须为 4 字节（8 位）或 7 字节（14 位）十六进制" };
+    return { ok: false, error: "UID 须为 4、7 或 10 字节（8、14 或 20 位十六进制）" };
   }
   return { ok: true, uid: clean.match(/.{2}/g).join(":") };
 }
@@ -457,48 +460,84 @@ export function normalizeTargetTagSnapshot(raw) {
   return snap;
 }
 
-export function extractAarFromNdefBase64(b64) {
-  if (!b64) return "";
+// Inspect complete, unchunked NDEF messages from Android. Never search payloads for type markers.
+function readRecords(b64) {
+  if (!b64) return [];
   try {
     const bin = atob(b64);
-    const marker = "android.com:pkg";
-    const idx = bin.indexOf(marker);
-    if (idx < 0) return "";
-    const after = bin.slice(idx + marker.length);
-    const m = after.match(/^[a-zA-Z0-9._-]+/);
-    return (m && m[0].includes(".")) ? m[0] : "";
+    const records = [];
+    let p = 0;
+    const byte = () => {
+      if (p >= bin.length) throw new RangeError("Truncated NDEF");
+      return bin.charCodeAt(p++);
+    };
+    while (p < bin.length) {
+      const start = p;
+      const flags = byte(), tnf = flags & 7;
+      if (Boolean(flags & 0x80) !== (start === 0) || (flags & 0x20) || tnf >= 6) return [];
+      const typeLen = byte();
+      const size = flags & 0x10 ? byte() : byte() * 16777216 + byte() * 65536 + byte() * 256 + byte();
+      const idLen = flags & 8 ? byte() : 0;
+      const type = bin.slice(p, p + typeLen).toLowerCase();
+      p += typeLen + idLen;
+      if (size > bin.length - p) return [];
+      const payload = bin.slice(p, p + size);
+      p += size;
+      if (Boolean(flags & 0x40) !== (p === bin.length)) return [];
+      records.push({ tnf, type, payload, wire: bin.slice(start, p) });
+    }
+    return records;
   } catch {
-    return "";
+    return [];
   }
 }
 
-export function extractVcardFromNdefBase64(b64) {
-  if (!b64) return null;
-  try {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-    if (!text.includes("BEGIN:VCARD")) return null;
-    const getField = (prefix) => {
-      const m = text.match(new RegExp(`^${prefix}[^:\r\n]*:([^\r\n]+)`, "mi"));
-      return m ? m[1].trim() : "";
-    };
-    return {
-      name: getField("FN") || getField("N").replace(/;/g, "").trim(),
-      phone: getField("TEL"),
-      email: getField("EMAIL"),
-      url: getField("URL"),
-    };
-  } catch {
-    return null;
+const isVcard = r => r?.tnf === 2 && (r.type === "text/vcard" || r.type === "text/x-vcard");
+const isAar = r => r?.tnf === 4 && r.type === "android.com:pkg";
+const decodeText = bin => new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
+
+function readAar(records) {
+  const value = records.find(isAar)?.payload || "";
+  return /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)+$/i.test(value) ? value : "";
+}
+
+function readVcard(first) {
+  if (!isVcard(first)) return null;
+  const text = decodeText(first.payload);
+  const field = key => (text.match(new RegExp("^" + key + "(?:;[^:\\r\\n]*)?:([^\\r\\n]+)", "mi"))?.[1] || "").trim();
+  return {
+    name: field("FN") || field("N").replace(/;/g, "").trim(),
+    phone: field("TEL"),
+    email: field("EMAIL"),
+    url: field("URL"),
+  };
+}
+
+export function extractAarFromNdefBase64(b64) { return readAar(readRecords(b64)); }
+export function extractVcardFromNdefBase64(b64) { return readVcard(readRecords(b64)[0]); }
+
+export function ndefChangeWarning(before, after) {
+  if (!before || before === after) return "";
+  const old = readRecords(before);
+  const notes = [];
+  if (old.length > 1) {
+    const next = readRecords(after);
+    if (old.length !== next.length || old.slice(1).some((r, i) => r.wire !== next[i + 1]?.wire)) {
+      const extra = old.slice(1).some(isAar) ? "（含应用启动记录）" : "";
+      notes.push(`原卡有 ${old.length} 条记录${extra}，继续会替换或丢弃附加记录。`);
+    }
   }
+  if (isVcard(old[0])) {
+    notes.push("名片将按表单重新生成，只保留姓名、一个电话、邮箱和网址。公司、其他电话等信息会丢失。");
+  }
+  return notes.join(" ");
 }
 
 export function resolveEditableCardModel(card) {
   const sum = String(card.summary || "");
   const pay = String(card.payloadText || "");
-  const ndefAar = extractAarFromNdefBase64(card.ndefBase64);
+  const records = readRecords(card.ndefBase64);
+  const ndefAar = readAar(records);
 
   if (card.kind === "multi" || (Array.isArray(card.multiRecords) && card.multiRecords.length > 0)) {
     return { mode: "multi" };
@@ -518,7 +557,7 @@ export function resolveEditableCardModel(card) {
     return { mode: "bluetooth", btMac: mac, btName: devName };
   }
 
-  const parsedVc = extractVcardFromNdefBase64(card.ndefBase64);
+  const parsedVc = readVcard(records[0]);
   if (card.kind === "vcard" || parsedVc) {
     return {
       mode: "vcard",
@@ -560,9 +599,10 @@ export function resolveEditableCardModel(card) {
 }
 
 export function computeUidMeta(raw) {
-  const clean = String(raw || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
-  if (!clean) return null;
-  if (clean.length % 2 !== 0) return { valid: false, text: "UID 长度需为偶数位十六进制" };
+  const parsed = normalizeUidInput(String(raw || ""));
+  if (!parsed.ok) return { valid: false, text: parsed.error };
+  if (!parsed.uid) return null;
+  const clean = parsed.uid.replace(/:/g, "");
   const bytes = [];
   for (let i = 0; i < clean.length; i += 2) bytes.push(parseInt(clean.slice(i, i + 2), 16));
   const len = bytes.length;
