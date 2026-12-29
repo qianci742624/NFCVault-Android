@@ -5,6 +5,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.atomic.AtomicLong
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
@@ -17,9 +20,17 @@ import org.json.JSONArray
  */
 class NfcQuickTileService : TileService() {
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val refreshSeq = AtomicLong(0L)
+
     override fun onStartListening() {
         super.onStartListening()
         refreshTile()
+    }
+
+    override fun onStopListening() {
+        refreshSeq.incrementAndGet()
+        super.onStopListening()
     }
 
     override fun onClick() {
@@ -31,7 +42,7 @@ class NfcQuickTileService : TileService() {
             store.clearActiveHce()
             HceKeepAliveService.stop(applicationContext)
             HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
-            WalletWidgetProvider.requestUpdate(applicationContext)
+            HceKeepAliveService.onStoppedFromNotification?.invoke()
             refreshTile()
             return
         }
@@ -100,12 +111,36 @@ class NfcQuickTileService : TileService() {
                 tile.subtitle = "已锁定 · 验证后开启"
             }
         } else {
-            val target = resolveTargetCard(store)
+            val token = refreshSeq.incrementAndGet()
             tile.state = Tile.STATE_INACTIVE
             tile.label = "NFC 卡包"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                tile.subtitle = target?.second?.ifBlank { "点击开启模拟" } ?: "暂无可模拟卡"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && tile.subtitle.isNullOrBlank()) {
+                tile.subtitle = "点击开启模拟"
             }
+            tile.updateTile()
+            val appCtx = applicationContext
+            try {
+                TrampolineExecutors.shared.execute {
+                    val target = resolveTargetCard(VaultStore(appCtx))
+                    val sub = target?.second?.ifBlank { "点击开启模拟" } ?: "暂无可模拟卡"
+                    mainHandler.post {
+                        if (refreshSeq.get() != token) return@post
+                        val liveTile = qsTile ?: return@post
+                        val liveStore = VaultStore(appCtx)
+                        if (liveStore.getActiveHceCardId().isNotEmpty()) return@post
+                        if (AppLockManager(appCtx).requiresUnlockForAction(isSafeDeactivation = false)) return@post
+                        liveTile.state = Tile.STATE_INACTIVE
+                        liveTile.label = "NFC 卡包"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            liveTile.subtitle = sub
+                        }
+                        liveTile.updateTile()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Async tile subtitle lookup failed", e)
+            }
+            return
         }
         tile.updateTile()
     }

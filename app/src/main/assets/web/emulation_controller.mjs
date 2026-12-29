@@ -106,7 +106,21 @@ export function createEmulationController(ctx) {
   function getDesiredCard() {
     const id = appState.desiredEmulation.cardId;
     if (!id) return null;
-    if (id === "__custom_rf__") return customRfCard;
+    if (id === "__custom_rf__") {
+      if (customRfCard) return customRfCard;
+      if (hwState.activeRootUid) {
+        return {
+          id: "__custom_rf__",
+          name: "自定义射频参数",
+          kind: "uid",
+          uid: hwState.activeRootUid,
+          sak: "",
+          atqa: "",
+          ats: "",
+        };
+      }
+      return null;
+    }
     return appState.cards.find((c) => c.id === id) || null;
   }
 

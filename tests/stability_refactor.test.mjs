@@ -531,6 +531,12 @@ test("8. Web ES module DAG (0 cycles), zero duplicate top-level declarations, 10
   assert.equal(html.includes("style="), false, "index.html must contain zero inline style attributes");
   assert.equal(html.includes("app-toast"), false, "#app-toast DOM must remain removed");
   assert.equal(html.includes('id="detail-5"'), false, "Dead empty #detail-5 placeholder must be removed");
+  assert.equal(html.includes('id="cmenu-bg"'), false, "Dead hidden #cmenu-bg must be removed");
+  assert.equal(html.includes('id="bg-editor-replace"'), false, "Dead #bg-editor-replace must be removed");
+  assert.equal(html.includes('id="bg-editor-remove"'), false, "Dead #bg-editor-remove must be removed");
+  assert.equal(readWeb("share_qr.mjs").includes("onQrCardScanned"), false, "Unused window.onQrCardScanned must be removed");
+  assert.equal(readWeb("app.mjs").includes("onSystemAppearanceChanged: () => window.refreshAppearance?.()"), true, "Foreground system theme toggle must refresh WebView appearance");
+  assert.equal(readWeb("sync.mjs").includes("} else if (!ok && isDownloadOp) {"), true, "Failed WebDAV upload must not dismiss active download preview panel");
   assert.equal(fs.existsSync(path.join(WEB_DIR, "editor.mjs")), false, "Single-function editor.mjs should be consolidated into storage.mjs");
   assert.equal(readWeb("styles.css").includes("app-toast"), false);
   assert.equal(readWeb("styles.css").includes("var(--ink)"), false, "Undefined var(--ink) must not exist");
@@ -600,6 +606,7 @@ test("9. Fullscreen UX & scan/write session ownership: zero stack-close flash, S
   assert.equal(sfc.includes("if (!appState.focusAutoEmulate)"), true);
   assert.equal(emuSrc.includes("focusSpringTimer"), false, "Dead focusSpringTimer variable must be removed");
   assert.equal(emuSrc.includes("function applyCustomRootRf("), true, "Manual Root RF override must route through emulation_controller state machine");
+  assert.equal(extractBraceBlock(emuSrc, "function getDesiredCard(").includes("hwState.activeRootUid"), true, "Cold restart with active __custom_rf__ must reconstruct desired card from hwState.activeRootUid");
   assert.equal(readWeb("pro_hardware.mjs").includes("applyCustomRootRf?.("), true, "pro_hardware must delegate Root RF override to emulation_controller");
   assert.equal(readWeb("pro_hardware.mjs").includes("applyRootUidFullAsync"), false, "pro_hardware must not bypass emulation_controller directly");
   assert.equal(emuSrc.includes("samples.length > 2 && nowT - samples[0].t > 100"), true);
@@ -671,12 +678,14 @@ test("10. AppLock defense-in-depth: VaultWebBridge whitelist matrix, MainActivit
   }
   const wtKt = readKt("WidgetTriggerActivity.kt");
   const wtExec = extractBraceBlock(wtKt, "private fun executeProtectedAction(");
-  assertBefore(wtExec, "if (unlockedByTrampoline) appLock.relockNow()", "HceKeepAliveService.sync(applicationContext, store)", "Widget trampoline must relock before emitting HCE surfaces", wtExec.indexOf("val kind ="));
+  assertBefore(wtExec, "if (unlockedByTrampoline) appLock.relockNow()", "HceKeepAliveService.sync(applicationContext, store)", "Widget trampoline must relock before emitting HCE surfaces", wtExec.indexOf("finishCleanly()") + 10);
   assert.equal(wtExec.includes("unlockedByTrampoline || appLock.requiresUnlockForAction(isSafeDeactivation = false)"), true);
   const scKt = readKt("ShortcutTriggerActivity.kt");
   assertBefore(extractBraceBlock(scKt, "private fun runTileStartOnce("), "if (unlockedByTrampoline) appLock.relockNow()", "NfcQuickTileService.activateCardForTile(", "Shortcut tile start must relock before activating");
   assert.equal(readKt("AppLockManager.kt").includes("internal fun transitionOnBackground("), true);
   assert.equal(readKt("WalletWidgetProvider.kt").includes("internal fun resolvePresentation("), true);
+  assert.equal(readKt("WalletWidgetProvider.kt").includes("HceKeepAliveService.onStoppedFromNotification?.invoke()"), true, "Notification/widget StopHceReceiver must notify foreground UI");
+  assert.equal(readKt("NfcQuickTileService.kt").includes("TrampolineExecutors.shared.execute"), true, "Quick Settings tile refresh must not decrypt vault on main thread");
   assert.equal(readKt("HceKeepAliveService.kt").includes("PendingIntent.getBroadcast(this, 102"), true);
   assert.equal(readKt("HceKeepAliveService.kt").includes("PendingIntent.getService("), false);
 });
@@ -688,6 +697,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(vsKt.includes("internal val vaultFileLock = Any()"), true);
   assert.equal(vsKt.includes("cipher.updateAAD(header)"), true);
   assert.equal(readKt("VaultArchive.kt").includes("synchronized(VaultCardStorage.vaultFileLock)"), true);
+  assert.equal(readKt("VaultArchive.kt").includes("private fun embedCardImages("), true, "VaultArchive export & WebDAV snapshot must share unified image embedding");
 
   // WebDAV: no auto-redirects, NFV2 600k PBKDF2, fixed-length streaming, locked discard
   const wdKt = readKt("WebDavSyncManager.kt");
@@ -723,7 +733,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 355"), true);
+  assert.equal(gradle.includes("versionCode = 356"), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);

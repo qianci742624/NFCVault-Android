@@ -5,7 +5,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.Executors
 
 /**
  * Dedicated non-exported trampoline Activity for:

@@ -59,11 +59,8 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
         if (n > limit) throw IllegalArgumentException("备份超过 16 MiB 上限")
     }
 
-    fun export(uri: Uri, pass: CharArray): ExportResult {
-        val source = store.snapshot()
-        val cards = JSONArray(source)
-        require(cards.length() in 1..5000)
-        var budget = source.toByteArray().size
+    private fun embedCardImages(cards: JSONArray, initialBudget: Int): Int {
+        var budget = initialBudget
         var skippedImages = 0
         checkSize(budget)
         for (i in 0 until cards.length()) {
@@ -77,13 +74,21 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
                     checkSize(budget)
                     item.put("_jpg", jpg)
                 } else {
-                    Log.w(TAG, "Export skipped missing or invalid bgImage: $name")
+                    Log.w(TAG, "Backup skipped missing or invalid bgImage: $name")
                     item.remove("bgImage")
                     skippedImages += 1
                 }
             }
         }
-        val plain = cards.toString().toByteArray()
+        return skippedImages
+    }
+
+    fun export(uri: Uri, pass: CharArray): ExportResult {
+        val source = store.snapshot()
+        val cards = JSONArray(source)
+        require(cards.length() in 1..5000)
+        val skippedImages = embedCardImages(cards, source.toByteArray(Charsets.UTF_8).size)
+        val plain = cards.toString().toByteArray(Charsets.UTF_8)
         checkSize(plain.size + 49)
         val data = Envelope.seal(pass, plain)
         requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(data) }
@@ -115,21 +120,7 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
         val cards = JSONArray(source)
         if (cards.length() == 0) return "[]"
         require(cards.length() <= 5000) { "卡片数量超过上限" }
-        var budget = source.toByteArray(Charsets.UTF_8).size
-        checkSize(budget)
-        for (i in 0 until cards.length()) {
-            val item = cards.getJSONObject(i)
-            val name = item.optString("bgImage")
-            if (name.isNotEmpty()) {
-                val file = images.resolveSafeFile(name)
-                if (file != null && file.isFile && file.length() in 1L..2097152L) {
-                    val jpg = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-                    budget += jpg.length
-                    checkSize(budget)
-                    item.put("_jpg", jpg)
-                }
-            }
-        }
+        embedCardImages(cards, source.toByteArray(Charsets.UTF_8).size)
         val out = cards.toString()
         checkSize(out.toByteArray(Charsets.UTF_8).size + 49)
         return out

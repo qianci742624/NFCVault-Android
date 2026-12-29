@@ -367,7 +367,6 @@ export function createShareQrController(ctx) {
     const imported = await importShareCode(val);
     if (imported && ta) ta.value = "";
   });
-  window.onQrCardScanned = (raw) => importShareCode(raw);
 
   return {
     buildCardShareCode,

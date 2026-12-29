@@ -38,7 +38,7 @@ class WalletWidgetProvider : AppWidgetProvider() {
             store.clearActiveHce()
             HceKeepAliveService.stop(appCtx)
             HceKeepAliveService.notifyExternalHceStateChanged(appCtx)
-            requestUpdate(appCtx)
+            HceKeepAliveService.onStoppedFromNotification?.invoke()
         }
     }
 

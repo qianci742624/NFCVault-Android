@@ -5,7 +5,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.Executors
 
 /**
  * Invisible zero-chrome trampoline Activity for desktop widget card clicks:
@@ -33,7 +32,6 @@ class WidgetTriggerActivity : AppCompatActivity() {
             store.clearActiveHce()
             HceKeepAliveService.stop(applicationContext)
             HceKeepAliveService.notifyExternalHceStateChanged(applicationContext)
-            WalletWidgetProvider.requestUpdate(applicationContext)
             Toast.makeText(applicationContext, "已停止 HCE 模拟", Toast.LENGTH_SHORT).show()
             finishCleanly()
             return

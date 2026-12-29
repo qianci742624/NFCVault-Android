@@ -664,6 +664,7 @@ ctrls.cardEditor = runBootStep("createCardEditor", () => createCardEditorControl
 // ---------------------------------------------------------------------------
 window.__vaultEvents = {
   onArchive: (info) => ctrls.settings?.archiveResult?.(info),
+  onSystemAppearanceChanged: () => window.refreshAppearance?.(),
   onBackPressed() {
     handleNativeBack();
   },

@@ -474,7 +474,7 @@ class CardImageStore(private val context: Context) {
                 return try {
                     wrapConnected(s, port, autoClose)
                 } catch (e: SecurityException) {
-                    try { s.close() } catch (_: Exception) {}
+                    try { s.close() } catch (_: Exception) { /* socket close cleanup */ }
                     throw e
                 }
             }
@@ -543,7 +543,7 @@ class CardImageStore(private val context: Context) {
             private fun verifyConnectedAddress() {
                 val remote = base.inetAddress
                 if (remote == null || isBlockedNetworkAddress(remote) || !remote.address.contentEquals(pinnedIp.address)) {
-                    try { base.close() } catch (_: Exception) {}
+                    try { base.close() } catch (_: Exception) { /* socket close cleanup */ }
                     throw SecurityException("Connected remote IP mismatch: ${remote?.hostAddress}")
                 }
             }

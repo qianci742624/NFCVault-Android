@@ -3,7 +3,7 @@
  * Unidirectional DAG Level 2.
  */
 import { bridge, hwState } from "./nfc.mjs";
-import { deleteImageIfUnused, logError, validateCardEncoding } from "./storage.mjs";
+import { logError, validateCardEncoding } from "./storage.mjs";
 import { cleanupOrphanBgImages } from "./storage.mjs";
 import { parseSharedLinkText } from "./lab.mjs";
 import {
@@ -65,8 +65,6 @@ export function createCardEditorController(ctx) {
   let editBgStyle = { ...DEFAULT_BG_STYLE };
   let editTempBgFiles = [];
   let bgEditorTarget = null;
-  let bgEditorCardId = "";
-  let pendingDirectBgCardId = "";
   let bgEditorDraft = { ...DEFAULT_BG_STYLE };
   let cardMenuCardId = "";
   let cardMenuOpenedAt = 0;
@@ -163,29 +161,13 @@ export function createCardEditorController(ctx) {
     applyCardBgStyle(el("bg-editor-card"), el("bg-editor-img"), el("bg-editor-scrim"), st, true);
   }
 
-  function openBgEditor(target, cardId = "") {
-    let file = "";
-    let theme = "copper";
-    let name = "卡片名称";
-    if (target === "card") {
-      const card = appState.cards.find((c) => c.id === cardId);
-      if (!card || !card.bgImage) return;
-      file = card.bgImage;
-      bgEditorCardId = card.id;
-      bgEditorDraft = normalizeBgStyle(card.bgStyle);
-      theme = card.theme || "copper";
-      name = (card.name || "").trim() || "卡片名称";
-    } else {
-      file = target === "edit" ? editBgFile : appState.createBgFile;
-      if (!file) return;
-      bgEditorCardId = "";
-      bgEditorDraft = normalizeBgStyle(target === "edit" ? editBgStyle : appState.createBgStyle);
-      theme = target === "edit" ? editSwatch : appState.selectedSwatch;
-      name = (target === "edit" ? el("edit-name").value : el("card-name").value).trim() || "卡片名称";
-    }
+  function openBgEditor(target) {
+    const file = target === "edit" ? editBgFile : appState.createBgFile;
+    if (!file) return;
+    bgEditorDraft = normalizeBgStyle(target === "edit" ? editBgStyle : appState.createBgStyle);
+    const theme = target === "edit" ? editSwatch : appState.selectedSwatch;
+    const name = (target === "edit" ? el("edit-name").value : el("card-name").value).trim() || "卡片名称";
     bgEditorTarget = target;
-    el("bg-editor-replace").hidden = target !== "card";
-    el("bg-editor-remove").hidden = target !== "card";
     applyCardThemeVisual(el("bg-editor-card"), theme || "copper");
     el("bg-editor-name").textContent = name;
     el("bg-editor-img").src = bgUrlFor(file);
@@ -198,27 +180,11 @@ export function createCardEditorController(ctx) {
     syncBackInterceptor();
   }
 
-  function openBgEditorForCard(cardId) {
-    openBgEditor("card", cardId);
-  }
-
   function closeBgEditor(commit = true) {
     if (!appState.bgEditorOpen) return;
     if (commit) {
       const clean = normalizeBgStyle(bgEditorDraft);
-      if (bgEditorTarget === "card" && bgEditorCardId) {
-        const targetId = bgEditorCardId;
-        const ok = commitCards((draft) => {
-          const c = draft.find((item) => item.id === targetId);
-          if (c) c.bgStyle = clean;
-          return draft;
-        }, { errorMsg: "背景样式保存失败，已回滚" });
-        if (ok) {
-          renderWallet();
-          renderWriteSources();
-          if (appState.focusCardId === targetId) renderFocusStage();
-        }
-      } else if (bgEditorTarget === "edit") {
+      if (bgEditorTarget === "edit") {
         editBgStyle = clean;
         renderEditBgPreview();
       } else if (bgEditorTarget === "create") {
@@ -228,46 +194,12 @@ export function createCardEditorController(ctx) {
     }
     appState.bgEditorOpen = false;
     bgEditorTarget = null;
-    bgEditorCardId = "";
-    el("bg-editor-replace").hidden = true;
-    el("bg-editor-remove").hidden = true;
     el("bg-editor-backdrop").classList.remove("is-open");
     el("bg-editor-backdrop").setAttribute("aria-hidden", "true");
     el("bg-editor-sheet").classList.remove("is-open");
     el("bg-editor-sheet").setAttribute("aria-hidden", "true");
     syncBackInterceptor();
   }
-
-  el("bg-editor-replace").addEventListener("click", () => {
-    const cid = bgEditorCardId;
-    if (!cid) return;
-    pendingDirectBgCardId = cid;
-    bridge?.pickCardImage("create");
-  });
-  el("bg-editor-remove").addEventListener("click", () => {
-    const cid = bgEditorCardId;
-    if (!cid) return;
-    const existing = appState.cards.find((c) => c.id === cid);
-    if (!existing) return closeBgEditor(false);
-    const oldImg = existing.bgImage || "";
-    const ok = commitCards(
-      (draft) => {
-        const c = draft.find((item) => item.id === cid);
-        if (c) {
-          c.bgImage = "";
-          c.bgStyle = null;
-        }
-        return draft;
-      },
-      { candidateImagesToClean: oldImg ? [oldImg] : [], errorMsg: "移除背景图失败，已回滚" }
-    );
-    if (!ok) return;
-    renderWallet();
-    renderWriteSources();
-    if (appState.focusCardId === cid) renderFocusStage();
-    closeBgEditor(false);
-    showToast("已移除背景图");
-  });
   el("bg-editor-backdrop").addEventListener("click", () => closeBgEditor(true));
   el("bg-editor-close").addEventListener("click", () => closeBgEditor(true));
   el("bg-editor-done").addEventListener("click", () => closeBgEditor(true));
@@ -886,19 +818,6 @@ export function createCardEditorController(ctx) {
     if (cid) openEditSheet(cid);
   });
 
-  el("cmenu-bg").addEventListener("click", () => {
-    if (Date.now() - cardMenuOpenedAt < 160) return;
-    const card = appState.cards.find((c) => c.id === cardMenuCardId);
-    closeCardMenu();
-    if (!card) return;
-    if (card.bgImage) {
-      openBgEditorForCard(card.id);
-    } else {
-      pendingDirectBgCardId = card.id;
-      bridge?.pickCardImage("create");
-    }
-  });
-
   function toggleCardPinned(cardId) {
     const card = appState.cards.find((c) => c.id === cardId);
     if (!card) return;
@@ -1052,50 +971,6 @@ export function createCardEditorController(ctx) {
   });
 
   function handleCardImagePicked(info) {
-      if (pendingDirectBgCardId) {
-        const cid = pendingDirectBgCardId;
-        pendingDirectBgCardId = "";
-        if (!info || info.cancelled) return;
-        if (!info.ok || !info.fileName) {
-          showToast("图片读取失败，请重试", true);
-          return;
-        }
-        const existing = appState.cards.find((c) => c.id === cid);
-        if (!existing) {
-          deleteImageIfUnused(info.fileName, appState.cards, (f) => bridge?.deleteCardImage?.(f));
-          return;
-        }
-        const prevImg = existing.bgImage && existing.bgImage !== info.fileName ? existing.bgImage : "";
-        const ok = commitCards(
-          (draft) => {
-            const c = draft.find((item) => item.id === cid);
-            if (!c) return draft;
-            c.bgImage = info.fileName;
-            if (!c.bgStyle) c.bgStyle = { ...DEFAULT_BG_STYLE };
-            return draft;
-          },
-          { candidateImagesToClean: prevImg ? [prevImg] : [], errorMsg: "保存新背景图失败，已回滚" }
-        );
-        if (!ok) {
-          cleanupOrphanBgImages({
-            candidateFiles: [info.fileName],
-            cards: appState.cards,
-            deleteFn: (f) => bridge?.deleteCardImage?.(f),
-          });
-          return;
-        }
-        const updated = appState.cards.find((c) => c.id === cid);
-        renderWallet();
-        renderWriteSources();
-        if (updated && appState.focusCardId === updated.id) renderFocusStage();
-        if (updated && appState.bgEditorOpen && bgEditorTarget === "card" && bgEditorCardId === updated.id) {
-          el("bg-editor-img").src = bgUrlFor(updated.bgImage);
-          syncBgEditorUi();
-        } else if (updated) {
-          openBgEditorForCard(updated.id);
-        }
-        return;
-      }
       if (!info || info.cancelled) return;
       if (!info.ok || !info.fileName) {
         if (info.target === "edit") setEditStatus("图片读取失败，请重试", true);
@@ -1127,7 +1002,6 @@ export function createCardEditorController(ctx) {
     setSliderProgress,
     syncBgEditorUi,
     openBgEditor,
-    openBgEditorForCard,
     closeBgEditor,
     handleCardImagePicked,
     setEditStatus,

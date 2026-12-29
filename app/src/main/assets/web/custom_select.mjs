@@ -185,7 +185,10 @@ export function createCustomSelectController(ctx) {
     const domSelObserver = new MutationObserver((muts) => {
       for (const m of muts) {
         for (const n of m.addedNodes) {
-          if (n.nodeType === 1) upgradeAllSelects(n);
+          if (n.nodeType !== 1) continue;
+          if (n.tagName === "SELECT" || (typeof n.getElementsByTagName === "function" && n.getElementsByTagName("select").length > 0)) {
+            upgradeAllSelects(n);
+          }
         }
       }
     });

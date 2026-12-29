@@ -387,7 +387,7 @@ export function initSyncAndSecurity(ctx) {
         reloadCards();
         renderWallet();
         renderWriteSources();
-      } else if (!ok) {
+      } else if (!ok && isDownloadOp) {
         const wasRestoring = webdavRestoring;
         webdavRestoring = false;
         if (wasRestoring) {

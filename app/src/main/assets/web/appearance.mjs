@@ -149,7 +149,7 @@ export function setupAppearance({ onEffectiveChange, onHaptic } = {}) {
     preview(scale);
     onEffectiveChange?.(root.dataset.theme||"auto",dark,bg);
   }
-  window.refreshAppearance=()=>{readSystem();refresh();onEffectiveChange?.(root.dataset.theme||"auto",root.dataset.effective==="dark",root.style.getPropertyValue("--bg").trim());};
+  window.refreshAppearance=()=>{readSystem();refresh();};
   document.addEventListener("visibilitychange",()=>{if (!document.hidden) window.refreshAppearance();});
   return {refresh};
 }
