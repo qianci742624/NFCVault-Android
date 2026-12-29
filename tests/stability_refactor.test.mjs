@@ -814,6 +814,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
   assert.equal(gradle.includes("versionCode = 362"), true);
+  assert.equal(gradle.includes('versionName = "3.2.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);
@@ -848,7 +849,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(readme.includes("com.nfcvault.labnext.v30"), false);
   const secTestKt = readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt");
   assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
-  assert.ok((secTestKt.match(/@Test/g) || []).length >= 55, "SecurityHardeningTest must have at least 55 JVM unit tests");
+  assert.ok((secTestKt.match(/@Test/g) || []).length >= 59, "SecurityHardeningTest must have at least 59 JVM unit tests");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");

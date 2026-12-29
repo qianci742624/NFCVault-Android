@@ -287,6 +287,8 @@ export function initSyncAndSecurity(ctx) {
       webdavCredentialError = String(cfg.credentialError || "").trim();
       if (webdavCredentialError && wStat) {
         wStat.textContent = webdavCredentialError;
+      } else if (cfg.legacyCleanupPending && wStat) {
+        wStat.textContent = "旧版明文凭据尚未完全清理，请点击保存以完成迁移";
       }
       updateWebDavFoldHint();
     } catch (err) {

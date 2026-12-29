@@ -220,7 +220,11 @@ class WebDavSyncManager(context: Context) {
                 .remove("username")
                 .remove("password")
                 .remove("passphrase")
-            editor.commit()
+            val committed = editor.commit()
+            if (committed) {
+                legacyPlaintextCleanupPending = false
+            }
+            committed
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save encrypted WebDAV config", e)
             false
@@ -236,6 +240,7 @@ class WebDavSyncManager(context: Context) {
             put("hasPassphrase", c.passphrase.isNotEmpty())
             put("autoSync", c.autoSync)
             if (c.credentialError.isNotEmpty()) put("credentialError", c.credentialError)
+            if (legacyPlaintextCleanupPending) put("legacyCleanupPending", true)
         }.toString()
     }
 

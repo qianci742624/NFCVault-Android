@@ -162,11 +162,17 @@ class CardImageStore(private val context: Context) {
         val fileName = "bg_${System.currentTimeMillis()}_${(1000..9999).random()}.jpg"
         val outFile = File(bgDir, fileName)
         return try {
+            var compressed = false
             FileOutputStream(outFile).use { fos ->
-                finalBmp.compress(Bitmap.CompressFormat.JPEG, 86, fos)
+                compressed = finalBmp.compress(Bitmap.CompressFormat.JPEG, 86, fos)
                 fos.flush()
             }
-            fileName
+            if (!compressed || outFile.length() <= 0L) {
+                outFile.delete()
+                null
+            } else {
+                fileName
+            }
         } catch (_: Exception) {
             outFile.delete()
             null

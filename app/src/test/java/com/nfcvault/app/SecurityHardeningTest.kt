@@ -1886,4 +1886,143 @@ class SecurityHardeningTest {
         assertTrue(registeredList.contains("F00102030405"))
         assertEquals("""["F00102030405"]""", persisted)
     }
+
+    @Test
+    fun vaultCardStorageRecoversFromInterruptedBackupAndCleansStaleBackup() {
+        val keyGen = KeyGenerator.getInstance("AES").apply { init(256) }
+        val secretKey = keyGen.generateKey()
+        val cipherFactory: () -> VaultCipher = { AesGcmRawVaultCipher(secretKey) }
+        val dir = Files.createTempDirectory("nfcvault_bak_recover").toFile()
+        try {
+            val sample = """[{"id":"c_bak","name":"RecoveredCard"}]"""
+            val encBytes = cipherFactory().encrypt(sample.toByteArray(Charsets.UTF_8))
+            val storage = VaultCardStorage(dir, cipherFactory)
+            // Simulate crash window: cards_v1.enc moved to cards_v1.enc.bak before tmp -> dst completed
+            storage.encBackupFile.writeBytes(encBytes)
+            assertFalse(storage.encFile.exists())
+            assertTrue("hasAnyVaultFile must detect recoverable backup", storage.hasAnyVaultFile())
+            assertTrue("recoverBackupIfNeeded must restore cards_v1.enc", storage.encFile.isFile)
+            assertFalse("Restored backup file must no longer linger", storage.encBackupFile.exists())
+            assertEquals(sample, storage.readCardsJsonOrError(initialized = true))
+
+            // Simulate leftover stale .bak alongside valid cards_v1.enc -> cleaned after successful decrypt
+            storage.encBackupFile.writeBytes(byteArrayOf(1, 2, 3))
+            assertEquals(sample, storage.readCardsRawStrict())
+            assertFalse("Stale .bak must be cleaned after verified decrypt", storage.encBackupFile.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun vaultArchiveStripsUntrustedBgImageAndHceAidsRejectsNonStringElements() {
+        // Backup card carrying bgImage without embedded _jpg must have bgImage/bgStyle stripped
+        val tampered = JSONObject()
+            .put("id", "c_bad_bg")
+            .put("name", "Tampered")
+            .put("bgImage", "bg_victim_card.jpg")
+            .put("bgStyle", JSONObject().put("scale", 1.2))
+        VaultArchive.stripUntrustedBgImage(tampered)
+        assertFalse(tampered.has("bgImage"))
+        assertFalse(tampered.has("bgStyle"))
+        assertFalse(tampered.has("_jpg"))
+
+        // Non-string JSONArray elements (null, number) in custom HCE AIDs must be rejected cleanly
+        var persisted: String? = null
+        val nullElem = NfcSessionController.applyCustomHceAidsWith(
+            aidsJson = """[null, "F00102030405"]""",
+            hasHce = true,
+            registerAids = { true },
+            removeAids = { true },
+            persistAids = { persisted = it },
+        )
+        assertFalse(nullElem.getBoolean("ok"))
+        assertNull(persisted)
+
+        val numElem = NfcSessionController.applyCustomHceAidsWith(
+            aidsJson = """[1234567890]""",
+            hasHce = true,
+            registerAids = { true },
+            removeAids = { true },
+            persistAids = { persisted = it },
+        )
+        assertFalse(numElem.getBoolean("ok"))
+        assertNull(persisted)
+    }
+
+    @Test
+    fun ndefHceReadCompletionRequiresStartFromOffsetZeroAndDoesNotDoubleFire() {
+        // 1. Tail-only read without reading offset 0 must NOT trigger completion
+        val (s0, c0) = NdefHceService.evaluateNdefReadCompletion(startedBefore = false, offset = 18, toRead = 2, fileSize = 20)
+        assertFalse(s0)
+        assertFalse(c0)
+
+        // 2. Standard Type 4 2-step read (NLEN at offset 0..2, then payload offset 2..20) triggers once
+        val (s1, c1) = NdefHceService.evaluateNdefReadCompletion(startedBefore = false, offset = 0, toRead = 2, fileSize = 20)
+        assertTrue(s1)
+        assertFalse(c1)
+        val (s2, c2) = NdefHceService.evaluateNdefReadCompletion(startedBefore = s1, offset = 2, toRead = 18, fileSize = 20)
+        assertFalse(s2)
+        assertTrue(c2)
+
+        // 3. Repeated tail read immediately after completion must NOT double-fire
+        val (s3, c3) = NdefHceService.evaluateNdefReadCompletion(startedBefore = s2, offset = 18, toRead = 2, fileSize = 20)
+        assertFalse(s3)
+        assertFalse(c3)
+
+        // 4. Single-shot read covering offset 0..fileSize triggers immediately and resets
+        val (s4, c4) = NdefHceService.evaluateNdefReadCompletion(startedBefore = false, offset = 0, toRead = 20, fileSize = 20)
+        assertFalse(s4)
+        assertTrue(c4)
+    }
+
+    @Test
+    fun vaultArchiveImageCapAndTagDiagnosticsVendorVersionProbe() {
+        // 1. VaultArchive.decodeValidatedBackupImageBase64 enforces strict Base64 + 2 MiB limit symmetrically with export
+        val okBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val okB64 = java.util.Base64.getEncoder().encodeToString(okBytes)
+        assertArrayEquals(okBytes, VaultArchive.decodeValidatedBackupImageBase64("  $okB64\r\n"))
+        try {
+            VaultArchive.decodeValidatedBackupImageBase64("AAAA!@#\$")
+            fail("Non-Base64 garbage characters must be rejected strictly")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        // 1b. AppLockManager.evaluateNeedsUnlock fails closed on negative clock delta
+        assertTrue(
+            "Negative monotonic delta must fail closed and require unlock",
+            AppLockManager.evaluateNeedsUnlock(
+                enabled = true,
+                unlockedOnce = true,
+                backgroundSinceMs = 10_000L,
+                nowMs = 9_999L,
+                isSafeDeactivation = false,
+            )
+        )
+
+        val tooBigBytes = ByteArray(VaultArchive.MAX_SINGLE_IMAGE_BYTES + 1)
+        val tooBigB64 = java.util.Base64.getEncoder().encodeToString(tooBigBytes)
+        try {
+            VaultArchive.decodeValidatedBackupImageBase64(tooBigB64)
+            fail("Single backup image > 2 MiB must be rejected")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        // 2. TagDiagnosticsEngine.resolveVersionProbe checks NXP vendor ID & product type (NTAG21x + Ultralight EV1)
+        val ntag213 = TagDiagnosticsEngine.resolveVersionProbe(byteArrayOf(0, 4, 4, 2, 1, 0, 0x0F, 3))
+        assertEquals("NXP NTAG213 (144 B)", ntag213?.chipFamily)
+        assertEquals(41, ntag213?.cfgPage)
+
+        val ulEv1 = TagDiagnosticsEngine.resolveVersionProbe(byteArrayOf(0, 4, 3, 1, 1, 0, 0x0E, 3))
+        assertEquals("NXP Ultralight EV1 (128 B)", ulEv1?.chipFamily)
+        assertEquals(37, ulEv1?.cfgPage)
+
+        val nonNxp = TagDiagnosticsEngine.resolveVersionProbe(byteArrayOf(0, 2, 4, 2, 1, 0, 0x0F, 3))
+        assertNotNull(nonNxp)
+        assertTrue("Non-NXP vendor ID must not be mislabeled as NXP NTAG213", nonNxp!!.chipFamily.contains("非 NXP"))
+        assertEquals(-1, nonNxp.cfgPage)
+        assertNull(TagDiagnosticsEngine.resolveVersionProbe(byteArrayOf(0, 4, 4)))
+    }
 }

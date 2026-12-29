@@ -770,7 +770,7 @@ internal class VaultWebBridge(
             try {
                 val arr = JSONArray(keysJson)
                 for (i in 0 until arr.length()) {
-                    val k = arr.optString(i, "").trim()
+                    val k = (arr.opt(i) as? String)?.trim().orEmpty()
                     if (k.isNotEmpty()) list.add(k)
                 }
             } catch (_: Exception) {

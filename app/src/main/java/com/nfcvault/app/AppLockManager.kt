@@ -238,7 +238,8 @@ class AppLockManager(context: Context) {
             if (!enabled || isSafeDeactivation) return false
             if (!unlockedOnce) return true
             if (backgroundSinceMs == 0L) return false
-            return (nowMs - backgroundSinceMs) >= LOCK_TIMEOUT_MS
+            val elapsed = nowMs - backgroundSinceMs
+            return elapsed < 0L || elapsed >= LOCK_TIMEOUT_MS
         }
     }
 }

@@ -524,8 +524,8 @@ internal class NfcSessionController(
         return applyCustomHceAidsWith(
             aidsJson = aidsJson,
             hasHce = ce != null,
-            registerAids = { merged -> ce!!.registerAidsForService(component, CardEmulation.CATEGORY_OTHER, merged) },
-            removeAids = { ce!!.removeAidsForService(component, CardEmulation.CATEGORY_OTHER) },
+            registerAids = { merged -> ce?.registerAidsForService(component, CardEmulation.CATEGORY_OTHER, merged) == true },
+            removeAids = { ce?.removeAidsForService(component, CardEmulation.CATEGORY_OTHER) == true },
             persistAids = { json -> store.setCustomHceAidsJson(json) },
         )
     }
@@ -652,6 +652,7 @@ internal class NfcSessionController(
         synchronized(this) {
             cancelWrite()
             clearProToolInternal()
+            clearReadSessionInternal()
             nfcMode = MODE_IDLE
         }
         store.setTileKeepAliveActive(false)
@@ -872,7 +873,11 @@ internal class NfcSessionController(
             }
             val cleanAids = linkedSetOf<String>()
             for (i in 0 until arr.length()) {
-                val rawItem = arr.optString(i, "").trim()
+                val elem = arr.opt(i)
+                if (elem !is String) {
+                    return JSONObject().put("ok", false).put("message", "第 ${i + 1} 条 AID 格式无效（须为字符串），原配置未改动")
+                }
+                val rawItem = elem.trim()
                 if (rawItem.isEmpty()) continue
                 val clean = NdefHceService.parseStrictHexBytesString(rawItem)
                     ?: return JSONObject().put("ok", false).put("message", "第 ${i + 1} 条 AID 包含非法字符或奇数位，原配置未改动")

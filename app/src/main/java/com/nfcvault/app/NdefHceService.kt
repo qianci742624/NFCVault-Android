@@ -20,11 +20,39 @@ class NdefHceService : HostApduService() {
         val label: String,
     )
 
+    private data class CachedNdefPayload(
+        val base64: String,
+        val ndefSize: Int,
+        val fileBytes: ByteArray?,
+    )
+
     @Volatile
     private var selectedFile: Int = FILE_NONE
+    @Volatile
+    private var ndefReadStarted: Boolean = false
     private val store by lazy { VaultStore(applicationContext) }
     @Volatile
     private var cachedRulesSnapshot: Pair<String, List<CompiledApduRule>> = "" to emptyList()
+    @Volatile
+    private var cachedNdefSnapshot: CachedNdefPayload? = null
+
+    private fun getCachedNdefPayload(store: VaultStore): CachedNdefPayload? {
+        val b64 = store.getActiveHceNdefBase64()
+        if (b64.isEmpty()) {
+            if (cachedNdefSnapshot != null) cachedNdefSnapshot = null
+            return null
+        }
+        val snap = cachedNdefSnapshot
+        if (snap != null && snap.base64 == b64) return snap
+        val decoded = store.getActiveHceNdefBytes()
+        if (decoded == null || decoded.isEmpty()) {
+            cachedNdefSnapshot = null
+            return null
+        }
+        val fresh = CachedNdefPayload(b64, decoded.size, buildNdefFileOrNull(decoded))
+        cachedNdefSnapshot = fresh
+        return fresh
+    }
 
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
         val t0 = SystemClock.elapsedRealtime()
@@ -55,8 +83,8 @@ class NdefHceService : HostApduService() {
             }
         }
 
-        val ndefBytes = store.getActiveHceNdefBytes()
-        if (ndefBytes == null || ndefBytes.isEmpty()) {
+        val ndefPayload = getCachedNdefPayload(store)
+        if (ndefPayload == null) {
             onApduStatus?.invoke("收到读卡请求，但当前无激活 NDEF 数据")
             return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
         }
@@ -76,6 +104,7 @@ class NdefHceService : HostApduService() {
 
             if (p1 == 0x04 && (data.contentEquals(NDEF_APP_AID) || data.contentEquals(NDEF_APP_AID_V1))) {
                 selectedFile = FILE_NONE
+                ndefReadStarted = false
                 onApduStatus?.invoke("已握手 · 读卡器选中 NDEF 应用")
                 return logAndReturn(commandApdu, SW_OK, t0, "SELECT NDEF")
             }
@@ -85,14 +114,17 @@ class NdefHceService : HostApduService() {
                 return when (fid) {
                     0xE103 -> {
                         selectedFile = FILE_CC
+                        ndefReadStarted = false
                         logAndReturn(commandApdu, SW_OK, t0, "SELECT CC")
                     }
                     0xE104 -> {
                         selectedFile = FILE_NDEF
+                        ndefReadStarted = false
                         logAndReturn(commandApdu, SW_OK, t0, "SELECT NDEF FILE")
                     }
                     else -> {
                         selectedFile = FILE_NONE
+                        ndefReadStarted = false
                         logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
                     }
                 }
@@ -107,7 +139,7 @@ class NdefHceService : HostApduService() {
 
             val fileBytes = when (selectedFile) {
                 FILE_CC -> CC_FILE
-                FILE_NDEF -> buildNdefFile(ndefBytes) ?: return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
+                FILE_NDEF -> ndefPayload.fileBytes ?: return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
                 else -> return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
             }
 
@@ -122,9 +154,13 @@ class NdefHceService : HostApduService() {
             response[toRead + 1] = 0x00.toByte()
 
             val tagName = if (selectedFile == FILE_CC) "READ CC" else "READ NDEF @${offset}"
-            if (selectedFile == FILE_NDEF && offset + toRead >= fileBytes.size) {
-                onApduStatus?.invoke("已发送 NDEF (${ndefBytes.size} B)")
-                onTapCompleted?.invoke()
+            if (selectedFile == FILE_NDEF) {
+                val (nextStarted, completed) = evaluateNdefReadCompletion(ndefReadStarted, offset, toRead, fileBytes.size)
+                ndefReadStarted = nextStarted
+                if (completed) {
+                    onApduStatus?.invoke("已发送 NDEF (${ndefPayload.ndefSize} B)")
+                    onTapCompleted?.invoke()
+                }
             }
             return logAndReturn(commandApdu, response, t0, tagName)
         }
@@ -202,9 +238,8 @@ class NdefHceService : HostApduService() {
 
     override fun onDeactivated(reason: Int) {
         selectedFile = FILE_NONE
+        ndefReadStarted = false
     }
-
-    private fun buildNdefFile(ndefBytes: ByteArray): ByteArray? = buildNdefFileOrNull(ndefBytes)
 
     companion object {
         private val STRICT_HEX_INPUT_REGEX = Regex("^[0-9A-Fa-f :-]+$")
@@ -216,6 +251,21 @@ class NdefHceService : HostApduService() {
             if (trimmed.isEmpty() || !STRICT_HEX_INPUT_REGEX.matches(trimmed)) return null
             val cleaned = trimmed.replace(HEX_SEP_REGEX, "").uppercase()
             return if (cleaned.isNotEmpty() && cleaned.length % 2 == 0) cleaned else null
+        }
+
+        /**
+         * Tracks whether a Type 4 NDEF read started from offset 0 before reaching the final byte,
+         * preventing tail-only probes from falsely triggering tap completion or double-firing.
+         */
+        internal fun evaluateNdefReadCompletion(
+            startedBefore: Boolean,
+            offset: Int,
+            toRead: Int,
+            fileSize: Int,
+        ): Pair<Boolean, Boolean> {
+            val startedNow = startedBefore || (offset == 0 && toRead > 0)
+            val completed = startedNow && toRead > 0 && offset + toRead >= fileSize
+            return (if (completed) false else startedNow) to completed
         }
 
         internal fun buildNdefFileOrNull(ndefBytes: ByteArray): ByteArray? {

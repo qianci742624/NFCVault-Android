@@ -204,7 +204,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         atsHex: String = ""
     ): JSONObject {
         val uidBytes = NdefCodec.parseHexUid(uidInput)
-            ?: return failJson("UID 格式无效，请输入 4 字节（8 位）或 7 字节（14 位）十六进制卡号。")
+            ?: return failJson("UID 格式无效，请输入 4、7 或 10 字节（8、14 或 20 位）十六进制卡号。")
 
         val uidFormatted = NdefCodec.bytesToHex(uidBytes, ":")
         val logs = mutableListOf<String>()

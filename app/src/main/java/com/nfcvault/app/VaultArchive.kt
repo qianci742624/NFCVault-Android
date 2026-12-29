@@ -110,7 +110,7 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
             val name = item.optString("bgImage")
             if (name.isNotEmpty()) {
                 val file = images.resolveSafeFile(name)
-                if (file != null && file.isFile && file.length() in 1L..2097152L) {
+                if (file != null && file.isFile && file.length() in 1L..MAX_SINGLE_IMAGE_BYTES.toLong()) {
                     val jpg = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
                     budget += jpg.length
                     checkSize(budget)
@@ -230,8 +230,9 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
         try {
             for (i in 0 until add.length()) {
                 val c = add.getJSONObject(i)
-                if (c.has("_jpg")) {
-                    val data = Base64.decode(c.getString("_jpg"), Base64.DEFAULT)
+                val rawJpg = if (c.has("_jpg") && !c.isNull("_jpg")) (c.opt("_jpg") as? String)?.trim().orEmpty() else ""
+                if (rawJpg.isNotEmpty()) {
+                    val data = decodeValidatedBackupImageBase64(rawJpg)
                     val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, opts)
                     require(opts.outMimeType == "image/jpeg" && opts.outWidth in 1..1920 && opts.outHeight in 1..1920)
@@ -242,6 +243,8 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
                     file.writeBytes(data)
                     c.put("bgImage", file.name)
                     c.remove("_jpg")
+                } else {
+                    stripUntrustedBgImage(c)
                 }
                 result.put(c)
             }
@@ -262,6 +265,27 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
 
     companion object {
         private const val TAG = "VaultArchive"
+        internal const val MAX_SINGLE_IMAGE_BYTES = 2 * 1024 * 1024
+        private const val MAX_SINGLE_IMAGE_B64_CHARS = 3 * 1024 * 1024
+
+        internal fun decodeValidatedBackupImageBase64(rawJpg: String): ByteArray {
+            require(rawJpg.length <= MAX_SINGLE_IMAGE_B64_CHARS) { "单张备份背景图体积超过 2 MiB 上限" }
+            val normalized = rawJpg.replace(Regex("\\s+"), "")
+            require(normalized.isNotEmpty()) { "备份背景图数据为空" }
+            val data = java.util.Base64.getDecoder().decode(normalized)
+            require(data.size in 1..MAX_SINGLE_IMAGE_BYTES) { "单张备份背景图体积超过 2 MiB 上限" }
+            return data
+        }
+
+        /**
+         * Backup cards without embedded `_jpg` bytes must never inject arbitrary local `bgImage`
+         * filenames (which could reference or cause GC deletion of another local card's background).
+         */
+        internal fun stripUntrustedBgImage(card: JSONObject) {
+            card.remove("_jpg")
+            card.remove("bgImage")
+            card.remove("bgStyle")
+        }
         const val SOURCE_LOCAL = "local"
         const val SOURCE_WEBDAV = "webdav"
 

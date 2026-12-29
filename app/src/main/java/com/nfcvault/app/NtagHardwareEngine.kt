@@ -470,7 +470,7 @@ object NtagHardwareEngine {
         unreadUserPages: Int = unreadPages,
     ): JSONObject {
         val complete = unreadPages == 0
-        val dumpB64 = if (complete) Base64.encodeToString(rawDumpBytes, Base64.NO_WRAP) else ""
+        val dumpB64 = if (complete) java.util.Base64.getEncoder().encodeToString(rawDumpBytes) else ""
         val msg = if (complete) {
             "已读取 ${spec.model} 共 ${pagesArr.length()} 页"
         } else {

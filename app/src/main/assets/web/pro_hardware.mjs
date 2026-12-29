@@ -188,11 +188,12 @@ export function createProHardwareController(ctx) {
   });
 
   el("m1-cuid-btn")?.addEventListener("click", () => {
-    const uid = (el("m1-cuid-input")?.value || "").trim();
-    const clean = parseStrictHexBytes(uid);
+    const rawUid = (el("m1-cuid-input")?.value || "").trim();
+    const clean = parseStrictHexBytes(rawUid);
     if (!clean || clean.length !== 8) { setStatus("m1-status", "CUID 0 块需要 4 字节（8 位十六进制）UID", "error"); return; }
+    const formattedUid = clean.match(/.{2}/g).join(":");
     const keys = el("m1-extra-keys")?.value || "";
-    armProTool("m1_write_cuid", { uid, keys }, "m1-status", `已就绪：请将 CUID/FUID 空白卡贴近背面写入 UID ${uid}…`);
+    armProTool("m1_write_cuid", { uid: formattedUid, keys }, "m1-status", `已就绪：请将 CUID/FUID 空白卡贴近背面写入 UID ${formattedUid}…`);
   });
 
   el("m1-export-mfd")?.addEventListener("click", () => {
@@ -371,16 +372,17 @@ export function createProHardwareController(ctx) {
       setStatus("root-status", "ATS 须为偶数位十六进制（最多 15 字节）", "error");
       return;
     }
+    const formattedUid = cleanUid.match(/.{2}/g).join(":");
     confirmTask(
       "应用全量射频参数？",
-      `将通过无痕 mount --bind 挂载 UID=${uid}${atqa ? ` · ATQA=${atqa}` : ""}${sak ? ` · SAK=${sak}` : ""}${ats ? ` · ATS=${ats}` : ""}，期间 NFC 会重启约 2 秒。`,
+      `将通过无痕 mount --bind 挂载 UID=${formattedUid}${atqa ? ` · ATQA=${atqa}` : ""}${sak ? ` · SAK=${sak}` : ""}${ats ? ` · ATS=${ats}` : ""}，期间 NFC 会重启约 2 秒。`,
       "立即应用",
       () => {
         if (el("sync-full-rf") && !el("sync-full-rf").checked) {
           el("sync-full-rf").checked = true;
           bridge?.setSyncFullRf?.(true);
         }
-        const ok = applyCustomRootRf?.({ uid, sak, atqa, ats });
+        const ok = applyCustomRootRf?.({ uid: formattedUid, sak, atqa, ats });
         if (ok === false) {
           setStatus("root-status", "无法挂载射频参数，请检查系统 NFC 与 Root 权限", "error");
         } else {

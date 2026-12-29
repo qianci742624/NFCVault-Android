@@ -15,6 +15,38 @@ object TagDiagnosticsEngine {
 
     private const val TAG = "TagDiagnosticsEngine"
 
+    internal data class VersionProbeInfo(val chipFamily: String, val cfgPage: Int)
+
+    internal fun resolveVersionProbe(ver: ByteArray?): VersionProbeInfo? {
+        if (ver == null || ver.size < 8) return null
+        val vendorId = ver[1].toInt() and 0xFF
+        val prodType = ver[2].toInt() and 0xFF
+        val storageCode = ver[6].toInt() and 0xFF
+        if (vendorId != 0x04) {
+            return VersionProbeInfo(
+                chipFamily = "非 NXP Type 2 (厂商 0x${String.format("%02X", vendorId)})",
+                cfgPage = -1,
+            )
+        }
+        return when (prodType) {
+            0x04 -> when (storageCode) {
+                0x0F -> VersionProbeInfo("NXP NTAG213 (144 B)", 41)
+                0x11 -> VersionProbeInfo("NXP NTAG215 (504 B)", 131)
+                0x13 -> VersionProbeInfo("NXP NTAG216 (888 B)", 227)
+                else -> VersionProbeInfo("NXP NTAG 未知容量 (0x${String.format("%02X", storageCode)})", -1)
+            }
+            0x03 -> when (storageCode) {
+                0x0B -> VersionProbeInfo("NXP Ultralight EV1 (48 B)", 16)
+                0x0E -> VersionProbeInfo("NXP Ultralight EV1 (128 B)", 37)
+                else -> VersionProbeInfo("NXP Ultralight EV1 (0x${String.format("%02X", storageCode)})", -1)
+            }
+            else -> VersionProbeInfo(
+                "NXP Type 2 (0x${String.format("%02X", prodType)}/0x${String.format("%02X", storageCode)})",
+                -1,
+            )
+        }
+    }
+
     fun inspectHealth(
         tag: Tag,
         ndefSize: Int,
@@ -50,31 +82,22 @@ object TagDiagnosticsEngine {
                     nfcA.timeout = 450
                     try {
                         val ver = try { nfcA.transceive(byteArrayOf(0x60)) } catch (_: Exception) { null }
-                        if (ver != null && ver.size == 8) {
-                            val storageCode = ver[6].toInt() and 0xFF
-                            val exact = when (storageCode) {
-                                0x0F -> "NXP NTAG213 (144 B)"
-                                0x11 -> "NXP NTAG215 (504 B)"
-                                0x13 -> "NXP NTAG216 (888 B)"
-                                else -> "NXP Type 2 (0x${String.format("%02X", storageCode)})"
-                            }
-                            chipFamily = exact
-                            versionInfo = NdefCodec.bytesToHex(ver, " ")
+                        if (ver != null) {
+                            val probed = resolveVersionProbe(ver)
+                            if (probed != null) {
+                                chipFamily = probed.chipFamily
+                                versionInfo = NdefCodec.bytesToHex(ver, " ")
 
-                            val cfgPage = when (storageCode) {
-                                0x0F -> 41
-                                0x11 -> 131
-                                0x13 -> 227
-                                else -> -1
-                            }
-                            if (cfgPage > 0) {
-                                val cfg = try { nfcA.transceive(byteArrayOf(0x30, cfgPage.toByte())) } catch (_: Exception) { null }
-                                if (cfg != null && cfg.size >= 4) {
-                                    val a0 = cfg[3].toInt() and 0xFF
-                                    auth0Page = a0
-                                    if (a0 < cfgPage) {
-                                        passwordProtected = true
-                                        warnings.put("已启用 NTAG 密码保护（起始页 $a0）")
+                                val cfgPage = probed.cfgPage
+                                if (cfgPage > 0) {
+                                    val cfg = try { nfcA.transceive(byteArrayOf(0x30, cfgPage.toByte())) } catch (_: Exception) { null }
+                                    if (cfg != null && cfg.size >= 4) {
+                                        val a0 = cfg[3].toInt() and 0xFF
+                                        auth0Page = a0
+                                        if (a0 < cfgPage) {
+                                            passwordProtected = true
+                                            warnings.put("已启用 NTAG 密码保护（起始页 $a0）")
+                                        }
                                     }
                                 }
                             }

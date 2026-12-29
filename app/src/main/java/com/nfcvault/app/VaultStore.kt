@@ -155,6 +155,7 @@ internal class VaultCardStorage(
     }
 
     internal val encFile = File(dir, "cards_v1.enc")
+    internal val encBackupFile = File(dir, "cards_v1.enc.bak")
     internal val legacyPlainFile = File(dir, "cards_v1.json")
 
     @Volatile
@@ -202,7 +203,25 @@ internal class VaultCardStorage(
         return gone
     }
 
+    internal fun recoverBackupIfNeeded(): Boolean = synchronized(vaultFileLock) {
+        if (encFile.isFile || !encBackupFile.isFile) return@synchronized false
+        try {
+            try {
+                android.system.Os.rename(encBackupFile.path, encFile.path)
+            } catch (_: Throwable) {
+                if (!encBackupFile.renameTo(encFile)) {
+                    throw java.io.IOException("无法从备份恢复卡库文件")
+                }
+            }
+            encFile.isFile
+        } catch (e: Throwable) {
+            safeLogWarn("Failed to recover cards_v1.enc from backup", e)
+            false
+        }
+    }
+
     internal fun migrateLegacyPlaintextIfNeeded(): Boolean = synchronized(vaultFileLock) {
+        recoverBackupIfNeeded()
         // Retry cleanup if encrypted vault already exists while legacy plaintext still lingers on disk.
         if (encFile.isFile) {
             if (legacyPlainFile.isFile) {
@@ -250,16 +269,19 @@ internal class VaultCardStorage(
     }
 
     internal fun hasAnyVaultFile(): Boolean = synchronized(vaultFileLock) {
-        encFile.isFile || legacyPlainFile.isFile
+        recoverBackupIfNeeded()
+        encFile.isFile || encBackupFile.isFile || legacyPlainFile.isFile
     }
 
     internal fun readCardsRawStrict(): String = synchronized(vaultFileLock) {
+        recoverBackupIfNeeded()
         migrateLegacyPlaintextIfNeeded()
         if (encFile.isFile) {
             val cipher = cipherFactory()
             val text = String(cipher.decrypt(encFile.readBytes()), Charsets.UTF_8)
             if (text.isBlank()) throw IllegalStateException("卡库文件为空")
             JSONArray(text)
+            if (encBackupFile.isFile) runCatching { deleteFile(encBackupFile) }
             return@synchronized text
         }
         if (legacyPlainFile.isFile) {
@@ -272,6 +294,7 @@ internal class VaultCardStorage(
     }
 
     internal fun readCardsJsonOrError(initialized: Boolean): String = synchronized(vaultFileLock) {
+        recoverBackupIfNeeded()
         migrateLegacyPlaintextIfNeeded()
         if (!hasAnyVaultFile()) {
             return@synchronized if (initialized) {
@@ -283,7 +306,9 @@ internal class VaultCardStorage(
         try {
             if (encFile.isFile) {
                 val cipher = cipherFactory()
-                String(cipher.decrypt(encFile.readBytes()), Charsets.UTF_8)
+                val text = String(cipher.decrypt(encFile.readBytes()), Charsets.UTF_8)
+                if (encBackupFile.isFile) runCatching { deleteFile(encBackupFile) }
+                text
             } else {
                 legacyPlainFile.readText(Charsets.UTF_8)
             }
@@ -293,6 +318,7 @@ internal class VaultCardStorage(
     }
 
     internal fun writeCardsJson(json: String): Boolean = synchronized(vaultFileLock) {
+        recoverBackupIfNeeded()
         val normalized = try {
             JSONArray(json).toString()
         } catch (_: Exception) {
@@ -340,7 +366,10 @@ internal class VaultCardStorage(
                 }
                 return
             }
-            val backup = File(dst.parentFile, "${dst.name}.${UUID.randomUUID()}.bak")
+            val backup = File(dst.parentFile, "${dst.name}.bak")
+            if (backup.exists() && !deleteOp(backup)) {
+                throw java.io.IOException("无法清理旧卡库备份，已中止替换以保护原数据")
+            }
             if (!renameOp(dst, backup)) {
                 throw java.io.IOException("无法备份旧卡库文件，已中止替换以保护原数据")
             }
@@ -374,7 +403,7 @@ class VaultStore(context: Context) {
 
     private fun markVaultInitialized() {
         if (!prefs.getBoolean(KEY_VAULT_INITIALIZED, false)) {
-            prefs.edit().putBoolean(KEY_VAULT_INITIALIZED, true).apply()
+            prefs.edit().putBoolean(KEY_VAULT_INITIALIZED, true).commit()
         }
     }
 
@@ -457,8 +486,10 @@ class VaultStore(context: Context) {
         prefs.edit().putBoolean(KEY_HAPTIC_ENABLED, enabled).apply()
     }
 
+    fun getActiveHceNdefBase64(): String = prefs.getString(KEY_ACTIVE_HCE_NDEF, "") ?: ""
+
     fun getActiveHceNdefBytes(): ByteArray? {
-        val b64 = prefs.getString(KEY_ACTIVE_HCE_NDEF, "") ?: ""
+        val b64 = getActiveHceNdefBase64()
         if (b64.isEmpty()) return null
         return try {
             Base64.decode(b64, Base64.DEFAULT)
@@ -533,7 +564,8 @@ class VaultStore(context: Context) {
         val arr = try { JSONArray(getM1CustomKeysJson()) } catch (_: Exception) { return emptyList() }
         val out = mutableListOf<String>()
         for (i in 0 until arr.length()) {
-            val k = NdefHceService.parseStrictHexBytesString(arr.optString(i, "")) ?: continue
+            val raw = arr.opt(i) as? String ?: continue
+            val k = NdefHceService.parseStrictHexBytesString(raw) ?: continue
             if (k.length == 12) out.add(k)
         }
         return out.distinct()

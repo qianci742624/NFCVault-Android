@@ -96,7 +96,7 @@ object MifareClassicEngine {
         dumpBytes: ByteArray,
     ): JSONObject {
         val complete = unreadBlocks == 0
-        val dumpB64 = if (complete) Base64.encodeToString(dumpBytes, Base64.NO_WRAP) else ""
+        val dumpB64 = if (complete) java.util.Base64.getEncoder().encodeToString(dumpBytes) else ""
         val limitSuffix = if (limitedSectors > 0) "（$limitedSectors 个扇区已达单扇区试错上限）" else ""
         val msg = if (complete) {
             "已读取 M1 ${sizeBytes}B：成功解密 $unlockedSectors / $sectorCount 个扇区$limitSuffix"
