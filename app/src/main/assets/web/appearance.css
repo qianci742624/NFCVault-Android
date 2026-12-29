@@ -145,8 +145,8 @@ button { -webkit-tap-highlight-color:transparent; }
 #edit-sheet .sheet-head h3 { order:-1; margin:0; font-size:1.0625rem; }
 #edit-sheet .sheet-head { align-items:center; }
 #edit-sheet .sheet-handle { width:36px; height:4px; background:var(--hairline-strong); }
-#edit-sheet input:not([type=checkbox]),#edit-sheet textarea { border-color:transparent; box-shadow:none; border-radius:16px; }
-#edit-sheet input:focus-visible,#edit-sheet textarea:focus-visible { outline:2px solid var(--accent); }
+#edit-sheet input:not([type=checkbox]):not(#edit-pattern-text),#edit-sheet textarea { border-color:transparent; box-shadow:none; border-radius:16px; }
+#edit-sheet input:not(#edit-pattern-text):focus-visible,#edit-sheet textarea:focus-visible { outline:2px solid var(--accent); }
 #edit-sheet :is(.btn-soft,.btn-primary,.btn-ghost,.btn-danger) { border-radius:24px; box-shadow:none; }
 #edit-backdrop { background:rgba(15,18,26,.24); }
 .wallet-card.same-tone:not(.has-custom-bg) { background: color-mix(in srgb, var(--card-color, #32618c) 91%, #000000); }
@@ -570,14 +570,14 @@ html, body {
    ========================================================================== */
 #edit-sheet #edit-pattern-text {
   width: 100%;
-  min-height: 44px;
-  padding: 10px 14px;
-  border-radius: 14px;
-  background: var(--surface);
-  border: 1.5px solid color-mix(in srgb, var(--text) 20%, transparent);
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 16px;
+  background: var(--well);
+  border: 1px solid var(--hairline-strong);
   color: var(--text);
-  font-size: 0.90625rem;
-  box-shadow: inset 0 1px 2px rgba(15, 20, 32, 0.04);
+  font-size: 0.84375rem;
+  box-shadow: none;
   transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
 }
 #edit-sheet #edit-pattern-text::placeholder {
@@ -586,13 +586,9 @@ html, body {
 #edit-sheet #edit-pattern-text:focus,
 #edit-sheet #edit-pattern-text:focus-visible {
   outline: none;
+  background: var(--well-focus);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
-}
-:root[data-effective="dark"] #edit-sheet #edit-pattern-text {
-  background: color-mix(in srgb, var(--surface) 78%, #000000);
-  border-color: rgba(255, 255, 255, 0.24);
-  box-shadow: none;
 }
 
 /* ==========================================================================

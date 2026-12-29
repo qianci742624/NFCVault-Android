@@ -5,6 +5,13 @@
 import { bridge } from "./nfc.mjs";
 import { escapeHtml, logError } from "./storage.mjs";
 
+export function parseStrictHexBytes(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  if (!/^[0-9a-fA-F :-]+$/.test(trimmed)) return null;
+  return trimmed.replace(/[ :-]/g, "").toUpperCase();
+}
+
 export function createProHardwareController(ctx) {
   const {
     el,
@@ -31,31 +38,42 @@ export function createProHardwareController(ctx) {
     const newPassword = (el("ntag-pwd-new")?.value || "").trim();
     const currentPassword = (el("ntag-pwd-cur")?.value || "").trim();
     const protectRead = Boolean(el("ntag-pwd-protect-read")?.checked);
-    if (!/^[0-9a-fA-F]{8}$/.test(newPassword.replace(/[^0-9a-fA-F]/g, ""))) {
-      { setStatus("ntag-pwd-status", "请输入 8 位十六进制密码（如 1234ABCD）", "error"); return; }
+    const cleanNew = parseStrictHexBytes(newPassword);
+    if (!cleanNew || cleanNew.length !== 8) {
+      setStatus("ntag-pwd-status", "请输入 8 位十六进制密码（如 1234ABCD）", "error"); return;
     }
-    armProTool("ntag_set_pwd", { newPassword, currentPassword, protectRead }, "ntag-pwd-status", "已就绪：请将 NTAG213/215/216 贴纸贴近手机背面写入密码保护…");
+    const cleanCur = parseStrictHexBytes(currentPassword);
+    if (cleanCur === null || (cleanCur && cleanCur.length !== 8)) {
+      setStatus("ntag-pwd-status", "当前密码须为 8 位十六进制或留空", "error"); return;
+    }
+    armProTool("ntag_set_pwd", { newPassword: cleanNew, currentPassword: cleanCur, protectRead }, "ntag-pwd-status", "已就绪：请将 NTAG213/215/216 贴纸贴近手机背面写入密码保护…");
   });
 
   el("ntag-pwd-verify-btn")?.addEventListener("click", () => {
     const password = (el("ntag-pwd-cur")?.value || el("ntag-pwd-new")?.value || "").trim();
-    if (!/^[0-9a-fA-F]{8}$/.test(password.replace(/[^0-9a-fA-F]/g, ""))) {
-      { setStatus("ntag-pwd-status", "请输入要校验的 8 位十六进制密码", "error"); return; }
+    const cleanPwd = parseStrictHexBytes(password);
+    if (!cleanPwd || cleanPwd.length !== 8) {
+      setStatus("ntag-pwd-status", "请输入要校验的 8 位十六进制密码", "error"); return;
     }
-    armProTool("ntag_verify_pwd", { password }, "ntag-pwd-status", "已就绪：请贴近贴纸验证硬件密码…");
+    armProTool("ntag_verify_pwd", { password: cleanPwd }, "ntag-pwd-status", "已就绪：请贴近贴纸验证硬件密码…");
   });
 
   el("ntag-pwd-clear-btn")?.addEventListener("click", () => {
     const currentPassword = (el("ntag-pwd-cur")?.value || el("ntag-pwd-new")?.value || "").trim();
-    if (!/^[0-9a-fA-F]{8}$/.test(currentPassword.replace(/[^0-9a-fA-F]/g, ""))) {
-      { setStatus("ntag-pwd-status", "请先输入当前 8 位十六进制密码以解除保护", "error"); return; }
+    const cleanCur = parseStrictHexBytes(currentPassword);
+    if (!cleanCur || cleanCur.length !== 8) {
+      setStatus("ntag-pwd-status", "请先输入当前 8 位十六进制密码以解除保护", "error"); return;
     }
-    armProTool("ntag_clear_pwd", { currentPassword }, "ntag-pwd-status", "已就绪：请贴近贴纸解除硬件密码保护…");
+    armProTool("ntag_clear_pwd", { currentPassword: cleanCur }, "ntag-pwd-status", "已就绪：请贴近贴纸解除硬件密码保护…");
   });
 
   el("ntag-dump-btn")?.addEventListener("click", () => {
     const password = (el("ntag-page-pwd")?.value || "").trim();
-    armProTool("ntag_dump", { password }, "ntag-page-status", "请贴近 NTAG 贴纸读取底层内存页…");
+    const cleanPwd = parseStrictHexBytes(password);
+    if (cleanPwd === null || (cleanPwd && cleanPwd.length !== 8)) {
+      setStatus("ntag-page-status", "读取密码须为 8 位十六进制或留空", "error"); return;
+    }
+    armProTool("ntag_dump", { password: cleanPwd }, "ntag-page-status", "请贴近 NTAG 贴纸读取底层内存页…");
   });
 
   el("ntag-write-page-btn")?.addEventListener("click", () => {
@@ -63,12 +81,17 @@ export function createProHardwareController(ctx) {
     const hex = (el("ntag-write-page-hex")?.value || "").trim();
     const password = (el("ntag-page-pwd")?.value || "").trim();
     if (!Number.isInteger(page) || page < 4) {
-      { setStatus("ntag-page-status", "安全保护：页号必须 >= 4（禁止改写 UID/静态锁定位）", "error"); return; }
+      setStatus("ntag-page-status", "安全保护：页号必须 >= 4（禁止改写 UID/静态锁定位）", "error"); return;
     }
-    if (!/^[0-9a-fA-F]{8}$/.test(hex.replace(/[^0-9a-fA-F]/g, ""))) {
-      { setStatus("ntag-page-status", "页数据必须为 4 字节（8 位十六进制，如 00 00 00 00）", "error"); return; }
+    const cleanHex = parseStrictHexBytes(hex);
+    if (!cleanHex || cleanHex.length !== 8) {
+      setStatus("ntag-page-status", "页数据必须为 4 字节（8 位十六进制，如 00 00 00 00）", "error"); return;
     }
-    armProTool("ntag_write_page", { page, hex, password }, "ntag-page-status", `已就绪：请贴近贴纸写入第 ${page} 页…`);
+    const cleanPwd = parseStrictHexBytes(password);
+    if (cleanPwd === null || (cleanPwd && cleanPwd.length !== 8)) {
+      setStatus("ntag-page-status", "写入密码须为 8 位十六进制或留空", "error"); return;
+    }
+    armProTool("ntag_write_page", { page, hex: cleanHex, password: cleanPwd }, "ntag-page-status", `已就绪：请贴近贴纸写入第 ${page} 页…`);
   });
 
   el("ntag-export-bin")?.addEventListener("click", () => {
@@ -146,8 +169,8 @@ export function createProHardwareController(ctx) {
 
   el("m1-cuid-btn")?.addEventListener("click", () => {
     const uid = (el("m1-cuid-input")?.value || "").trim();
-    const clean = uid.replace(/[^0-9a-fA-F]/g, "");
-    if (clean.length !== 8) { setStatus("m1-status", "CUID 0 块需要 4 字节（8 位十六进制）UID", "error"); return; }
+    const clean = parseStrictHexBytes(uid);
+    if (!clean || clean.length !== 8) { setStatus("m1-status", "CUID 0 块需要 4 字节（8 位十六进制）UID", "error"); return; }
     const keys = el("m1-extra-keys")?.value || "";
     armProTool("m1_write_cuid", { uid, keys }, "m1-status", `已就绪：请将 CUID/FUID 空白卡贴近背面写入 UID ${uid}…`);
   });
@@ -162,8 +185,8 @@ export function createProHardwareController(ctx) {
 
   el("m1-save-card")?.addEventListener("click", () => {
     const uid = lastM1Uid || (el("m1-cuid-input")?.value || "").trim();
-    const uidHexLen = uid.replace(/[^0-9a-fA-F]/g, "").length;
-    if (uidHexLen !== 8 && uidHexLen !== 14) {
+    const cleanUid = parseStrictHexBytes(uid);
+    if (!cleanUid || (cleanUid.length !== 8 && cleanUid.length !== 14)) {
       setStatus("m1-status", "请输入或读取有效的 4 字节（8 位）或 7 字节（14 位）M1 卡号", "error");
       return;
     }
@@ -298,24 +321,24 @@ export function createProHardwareController(ctx) {
 
   el("root-rf-apply-btn")?.addEventListener("click", () => {
     const uid = (el("root-rf-uid")?.value || "").trim();
-    const atqa = (el("root-rf-atqa")?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
-    const sak = (el("root-rf-sak")?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
-    const ats = (el("root-rf-ats")?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
-    const hexLen = uid.replace(/[^0-9a-fA-F]/g, "").length;
-    if (hexLen !== 8 && hexLen !== 14) {
+    const cleanUid = parseStrictHexBytes(uid);
+    const atqa = parseStrictHexBytes(el("root-rf-atqa")?.value || "");
+    const sak = parseStrictHexBytes(el("root-rf-sak")?.value || "");
+    const ats = parseStrictHexBytes(el("root-rf-ats")?.value || "");
+    if (!cleanUid || (cleanUid.length !== 8 && cleanUid.length !== 14)) {
       setStatus("root-status", "请输入 4 字节（8位）或 7 字节（14位）十六进制 UID", "error");
       return;
     }
-    if (atqa && atqa.length !== 4) {
+    if (atqa === null || (atqa && atqa.length !== 4)) {
       setStatus("root-status", "ATQA 须为 2 字节（4 位十六进制，如 0400）", "error");
       return;
     }
-    if (sak && sak.length !== 2) {
+    if (sak === null || (sak && sak.length !== 2)) {
       setStatus("root-status", "SAK 须为 1 字节（2 位十六进制，如 08）", "error");
       return;
     }
-    if (ats && (ats.length % 2 !== 0 || ats.length > 64)) {
-      setStatus("root-status", "ATS 须为偶数位十六进制（最多 32 字节）", "error");
+    if (ats === null || (ats && (ats.length % 2 !== 0 || ats.length > 30))) {
+      setStatus("root-status", "ATS 须为偶数位十六进制（最多 15 字节）", "error");
       return;
     }
     confirmTask(
@@ -492,8 +515,8 @@ export function createProHardwareController(ctx) {
 
   el("m1-dict-add-btn")?.addEventListener("click", () => {
     const inp = el("m1-dict-add-input");
-    const clean = (inp?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
-    if (clean.length !== 12) { setStatus("m1-status", "请输入 12 位十六进制 M1 密钥（6 字节）", "error"); return; }
+    const clean = parseStrictHexBytes(inp?.value || "");
+    if (!clean || clean.length !== 12) { setStatus("m1-status", "请输入 12 位十六进制 M1 密钥（6 字节）", "error"); return; }
     if (!m1DictKeys.includes(clean)) {
       m1DictKeys = [clean, ...m1DictKeys];
       persistM1Dict();

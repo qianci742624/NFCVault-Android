@@ -318,6 +318,8 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
             }
             if (c.has("multiRecords") && !c.isNull("multiRecords")) {
                 val mr = c.get("multiRecords")
+                // Import intentionally permits up to 16 legacy/external records for preservation;
+                // the interactive editor caps editing at 6 rows without truncating larger cards.
                 require(mr is JSONArray && mr.length() <= 16) { "multiRecords 必须为不超过 16 项的数组" }
             }
             if (c.has("autoSteps") && !c.isNull("autoSteps")) {

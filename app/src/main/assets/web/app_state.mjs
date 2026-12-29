@@ -376,7 +376,8 @@ export function repairCardPayloadFromNdef(card) {
   if (!badPayload && !badSummary && !missingWifiPass) return changed;
   const info = describeCardNdef(card);
   if (!info) return changed;
-  const infoPayload = String(info.payloadText || "").trim();
+  const rawPayload = String(info.payloadText || "");
+  const infoPayload = ["wifi", "text"].includes(card.kind) ? rawPayload : rawPayload.trim();
   if (badPayload && infoPayload && infoPayload.toLowerCase() !== "android.com:pkg") {
     card.payloadText = infoPayload;
     changed = true;
@@ -408,6 +409,35 @@ export function kindLabel(kind) {
     case "raw": return "NDEF";
     default: return "UID";
   }
+}
+
+export function normalizeBluetoothMac(raw) {
+  const value = String(raw || "").trim();
+  if (!/^[0-9a-fA-F]{2}(?:[ :-]?[0-9a-fA-F]{2}){5}$/.test(value)) return "";
+  return value.replace(/[ :-]/g, "").toUpperCase();
+}
+
+export const ANDROID_PACKAGE_RE = /^[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+$/;
+
+export function isValidAndroidPackage(raw) {
+  const value = String(raw || "").trim();
+  return Boolean(value) && ANDROID_PACKAGE_RE.test(value);
+}
+
+export const BT_NAME_MAX_BYTES = 60;
+
+export function validateBluetoothDeviceName(raw) {
+  const name = String(raw || "").trim();
+  const bytes = new TextEncoder().encode(name).length;
+  if (bytes > BT_NAME_MAX_BYTES) {
+    return {
+      ok: false,
+      name,
+      bytes,
+      error: `蓝牙设备名称过长（${bytes}/${BT_NAME_MAX_BYTES} 字节），请缩短后再保存`,
+    };
+  }
+  return { ok: true, name, bytes, error: "" };
 }
 
 export function normalizeUidInput(raw) {
@@ -498,19 +528,30 @@ const decodeText = bin => new TextDecoder().decode(Uint8Array.from(bin, c => c.c
 
 function readAar(records) {
   const value = records.find(isAar)?.payload || "";
+  // Read-side tolerance allows hyphens and numeric-leading segments for legacy non-standard tags;
+  // write-side forms enforce stricter ANDROID_PACKAGE_RE validation via isValidAndroidPackage.
   return /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)+$/i.test(value) ? value : "";
 }
 
 function readVcard(first) {
   if (!isVcard(first)) return null;
-  const text = decodeText(first.payload);
+  return parseVcardFields(decodeText(first.payload));
+}
+
+// Only decode text escapes at the form boundary. Keep URI and NDEF bytes intact.
+export function parseVcardFields(text) {
+  const unescapeText = value => value.replace(/\\([\\,;])/g, "$1");
   const field = key => (text.match(new RegExp("^" + key + "(?:;[^:\\r\\n]*)?:([^\\r\\n]+)", "mi"))?.[1] || "").trim();
   return {
-    name: field("FN") || field("N").replace(/;/g, "").trim(),
-    phone: field("TEL"),
-    email: field("EMAIL"),
-    url: field("URL"),
+    name: unescapeText(field("FN")) || field("N").replace(/\\([\\,;])|;/g, "$1").trim(),
+    phone: unescapeText(field("TEL")), email: unescapeText(field("EMAIL")), url: field("URL"),
   };
+}
+
+export function hasOnlyApplicationRecord(b64, pkg) {
+  const cleanPkg = String(pkg || "").trim();
+  const records = readRecords(b64);
+  return Boolean(cleanPkg) && records.length === 1 && readAar(records) === cleanPkg;
 }
 
 export function extractAarFromNdefBase64(b64) { return readAar(readRecords(b64)); }
@@ -571,12 +612,14 @@ export function resolveEditableCardModel(card) {
   const isLegacyAppRaw = card.kind === "raw" && (
     sum.startsWith("启动应用") ||
     Boolean(ndefAar) ||
+    // Intentionally require 3+ segments here to avoid misclassifying two-label text like "foo.bar" as an Android package.
     /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+){2,}$/.test(pay.trim())
   );
   if (card.kind === "url" || isLegacyAppRaw) {
     let aar = card.aarPkg || ndefAar || "";
-    if (!aar) {
-      const am = sum.match(/AAR:([a-zA-Z0-9._-]+)/);
+    if (!aar && !card.ndefBase64) {
+      // Legacy metadata-only cards used a standalone summary suffix.
+      const am = sum.match(/(?:^|\s+·\s+)AAR:([a-zA-Z0-9._-]+)$/);
       if (am) aar = am[1];
       else if (sum.startsWith("启动应用")) {
         const pm = sum.match(/启动应用\s*·\s*([a-zA-Z0-9._-]+)/);

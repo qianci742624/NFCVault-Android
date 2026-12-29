@@ -263,8 +263,8 @@ function initSmoothDetailsAccordions() {
     const st = animStateMap.get(details);
     if (!st) return;
     st.token += 1;
-    if (st.boxAnim) { try { st.boxAnim.cancel(); } catch {} st.boxAnim = null; }
-    if (st.bodyAnim) { try { st.bodyAnim.cancel(); } catch {} st.bodyAnim = null; }
+    if (st.boxAnim) { try { st.boxAnim.cancel(); } catch { /* already finished */ } st.boxAnim = null; }
+    if (st.bodyAnim) { try { st.bodyAnim.cancel(); } catch { /* already finished */ } st.bodyAnim = null; }
     st.closing = false;
     details.style.height = "";
     details.style.overflow = "";

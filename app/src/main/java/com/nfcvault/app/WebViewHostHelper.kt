@@ -54,14 +54,23 @@ internal object WebViewHostHelper {
         }
     }
 
+    internal fun sanitizeConsoleSource(sourceId: String?): String =
+        sourceId.orEmpty().substringAfterLast('/').substringBefore('?').ifEmpty { "unknown" }
+
     fun createConsoleLoggingChromeClient(appContext: Context, logTag: String): WebChromeClient {
         val isDebugBuild = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         return object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-                val loc = "${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}"
+                val loc = "${sanitizeConsoleSource(consoleMessage.sourceId())}:${consoleMessage.lineNumber()}"
                 when (consoleMessage.messageLevel()) {
-                    ConsoleMessage.MessageLevel.ERROR -> Log.e(logTag, "[WebView] ${consoleMessage.message()} ($loc)")
-                    ConsoleMessage.MessageLevel.WARNING -> Log.w(logTag, "[WebView] ${consoleMessage.message()} ($loc)")
+                    ConsoleMessage.MessageLevel.ERROR -> {
+                        if (isDebugBuild) Log.e(logTag, "[WebView] ${consoleMessage.message()} ($loc)")
+                        else Log.e(logTag, "[WebView] console error ($loc)")
+                    }
+                    ConsoleMessage.MessageLevel.WARNING -> {
+                        if (isDebugBuild) Log.w(logTag, "[WebView] ${consoleMessage.message()} ($loc)")
+                        else Log.w(logTag, "[WebView] console warning ($loc)")
+                    }
                     else -> if (isDebugBuild) Log.d(logTag, "[WebView] ${consoleMessage.message()} ($loc)")
                 }
                 return super.onConsoleMessage(consoleMessage)

@@ -59,10 +59,12 @@ import {
   pickNextCardTheme,
   resolveCardGlyph,
   resolveShortcutActionOutcome,
-  computeUidMeta, normalizeUidInput, ndefChangeWarning,
+  normalizeBluetoothMac, computeUidMeta, normalizeUidInput, ndefChangeWarning, parseVcardFields,
   extractVcardFromNdefBase64, extractAarFromNdefBase64,
+  isValidAndroidPackage, validateBluetoothDeviceName, BT_NAME_MAX_BYTES, hasOnlyApplicationRecord,
 } from "../app/src/main/assets/web/app_state.mjs";
 import { resolveMusicCardTarget } from "../app/src/main/assets/web/lab.mjs";
+import { parseStrictHexBytes } from "../app/src/main/assets/web/pro_hardware.mjs";
 import {
   bytesToBase64Url,
   deflateRaw,
@@ -352,6 +354,11 @@ test("5. Batch serial queue FSM, CSV roundtrip, payment/quicklink/ICE/3D filamen
   const csvText = serializeCsvBatchLines(["https://a.io/1", 'hello, "world"']);
   const parsedCsv = parseCsvBatchLines(csvText, SERIAL_MAX_ITEMS);
   assert.deepEqual(parsedCsv.items, ["https://a.io/1", 'hello, "world"']);
+  const formulaInputs = ['=HYPERLINK("https://evil.example")', "+8613800", "-1", "@SUM(A1)"];
+  const formulaCsv = serializeCsvBatchLines(formulaInputs);
+  assert.ok(formulaCsv.includes(`"'=HYPERLINK(""https://evil.example"")"`));
+  assert.ok(formulaCsv.includes("\r\n'+8613800\r\n'-1\r\n'@SUM(A1)"));
+  assert.deepEqual(parseCsvBatchLines(formulaCsv, SERIAL_MAX_ITEMS).items, formulaInputs);
 
   const startedText = transitionSerialQueue(createSerialQueueState(), { type: "START", items: ["t1", "t2"], batchId: "b_txt", kind: "text" }).state;
   assert.equal(startedText.kind, "text", "Batch queue must freeze encoding kind on START");
@@ -535,7 +542,7 @@ test("7. App state helpers, CSPRNG card IDs, shortcut outcome honesty, music HTT
 // =============================================================================
 test("8. Web ES module DAG (0 cycles), zero duplicate top-level declarations, 100% Bridge parity & DOM/CSS guardrails", () => {
   const webFiles = assertWebModuleDag(WEB_DIR);
-  for (const mod of ["pro_pure.mjs", "pro_transit.mjs", "pro_scenes.mjs", "pro_hardware.mjs", "pro_batch.mjs", "pro_automation.mjs", "pro_tools.mjs"]) {
+  for (const mod of ["pro_pure.mjs", "pro_transit.mjs", "pro_scenes.mjs", "pro_hardware.mjs", "pro_batch.mjs", "composite_editor.mjs", "pro_automation.mjs", "pro_tools.mjs"]) {
     assert.ok(webFiles.includes(mod), `Expected split pro module ${mod}`);
   }
   assert.ok(readWeb("pro_tools.mjs").split("\n").length < 650, "pro_tools.mjs coordinator must remain lean");
@@ -925,4 +932,79 @@ test("Unchanged trailing records stay silent, loss of AAR requires a decision", 
   assert.equal(extractAarFromNdefBase64(old), "org.example.demo");
   assert.equal(ndefChangeWarning(old, link(98, true)), "");
   assert.match(ndefChangeWarning(old, link(98, false)), /应用启动记录/);
+});
+
+test("vCard text escapes are decoded once and URLs stay intact", () => {
+  assert.deepEqual(parseVcardFields("FN:A\\,B\\;C\\\\D\r\nTEL:1\\;2\r\nEMAIL:a\\,b\r\nURL:https://x.org/a;b"), {
+    name: "A,B;C\\D", phone: "1;2", email: "a,b", url: "https://x.org/a;b",
+  });
+  assert.equal(parseVcardFields("N:;A\\;B;;;").name, "A;B");
+});
+
+test("Bluetooth MAC validation never removes unknown characters", () => {
+  for (const v of ["ab-cd-01-23-45-67", "AB CD 01 23 45 67", "AB:CD:01:23:45:67", "ABCD01234567"]) {
+    assert.equal(normalizeBluetoothMac(v), "ABCD01234567");
+  }
+  for (const v of ["AB/CD/01/23/45/67", "AB:CD:01:23:45:67Z", "A:BCD01234567", "ABCD01"]) {
+    assert.equal(normalizeBluetoothMac(v), "");
+  }
+});
+
+test("Shared Android package, Bluetooth device name, and pure-AAR validators stay consistent", () => {
+  for (const ok of ["com.tencent.mm", "org.example.demo", "a.b", " com.eg.android.AlipayGphone "]) {
+    assert.equal(isValidAndroidPackage(ok), true, `expected valid package: ${ok}`);
+  }
+  for (const bad of ["", "a", "1.2.3", "a..b", ".com.foo", "com.", "com.example-app"]) {
+    assert.equal(isValidAndroidPackage(bad), false, `expected invalid package: ${bad}`);
+  }
+
+  const ok60 = validateBluetoothDeviceName("a".repeat(BT_NAME_MAX_BYTES));
+  assert.equal(ok60.ok, true);
+  assert.equal(ok60.bytes, BT_NAME_MAX_BYTES);
+
+  const tooLong = validateBluetoothDeviceName("音".repeat(21)); // 63 UTF-8 bytes
+  assert.equal(tooLong.ok, false);
+  assert.equal(tooLong.bytes, 63);
+  assert.match(tooLong.error, /63\/60/);
+
+  const aarType = Buffer.from("android.com:pkg");
+  const aarPayload = Buffer.from("org.example.demo");
+  const pureAar = Buffer.concat([Buffer.from([0xd4, aarType.length, aarPayload.length]), aarType, aarPayload]).toString("base64");
+  assert.equal(hasOnlyApplicationRecord(pureAar, "org.example.demo"), true);
+  assert.equal(hasOnlyApplicationRecord(pureAar, " org.example.demo "), true);
+  assert.equal(hasOnlyApplicationRecord(pureAar, "org.example.other"), false);
+  const urlOnly = Buffer.from([0xd1, 1, 2, 85, 4, 97]).toString("base64");
+  assert.equal(hasOnlyApplicationRecord(urlOnly, "org.example.demo"), false);
+});
+
+test("QR share import enforces strict UID, AAR, Bluetooth MAC/UTF-8 name, and record type rules", async () => {
+  const dirty = {
+    n: "分享测试",
+    k: "multi",
+    u: "04:AA:BB:CCZ",
+    p: "1.2.3",
+    b: ["AA/BB/CC/DD/EE/FF", "音".repeat(30)], // 90 UTF-8 bytes
+    r: [
+      { type: "bogus", value1: "x" },
+      { type: "TEXT", value1: "Hello" },
+    ],
+    d: "AAAA",
+  };
+  const code = "nfcvault://c1/" + bytesToBase64Url(new TextEncoder().encode(JSON.stringify(dirty)));
+  const parsed = await parseCardShareCodeRaw(code, { describeNdefFn: () => null });
+  assert.equal(parsed.uid, "");
+  assert.equal(parsed.aarPkg, "");
+  assert.equal(parsed.btMac, "");
+  assert.ok(new TextEncoder().encode(parsed.btName).length <= BT_NAME_MAX_BYTES);
+  assert.equal(parsed.btName, "音".repeat(20)); // exactly 60 UTF-8 bytes, no broken code point
+  assert.deepEqual(parsed.multiRecords, [{ type: "text", value1: "Hello", value2: "", value3: "", value4: "" }]);
+});
+
+test("parseStrictHexBytes accepts standard separators and rejects dirty characters", () => {
+  assert.equal(parseStrictHexBytes(""), "");
+  assert.equal(parseStrictHexBytes("00 a4:04-00"), "00A40400");
+  assert.equal(parseStrictHexBytes("aabbccddeeff"), "AABBCCDDEEFF");
+  assert.equal(parseStrictHexBytes("08Z"), null);
+  assert.equal(parseStrictHexBytes("44/00"), null);
+  assert.equal(parseStrictHexBytes("AABBCCDDEEFFZ"), null);
 });

@@ -20,10 +20,11 @@ class NdefHceService : HostApduService() {
         val label: String,
     )
 
+    @Volatile
     private var selectedFile: Int = FILE_NONE
     private val store by lazy { VaultStore(applicationContext) }
-    private var cachedRulesRaw: String = ""
-    private var cachedRules: List<CompiledApduRule> = emptyList()
+    @Volatile
+    private var cachedRulesSnapshot: Pair<String, List<CompiledApduRule>> = "" to emptyList()
 
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
         val t0 = SystemClock.elapsedRealtime()
@@ -106,7 +107,7 @@ class NdefHceService : HostApduService() {
 
             val fileBytes = when (selectedFile) {
                 FILE_CC -> CC_FILE
-                FILE_NDEF -> buildNdefFile(ndefBytes)
+                FILE_NDEF -> buildNdefFile(ndefBytes) ?: return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
                 else -> return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
             }
 
@@ -137,16 +138,16 @@ class NdefHceService : HostApduService() {
 
     private fun getCompiledRules(store: VaultStore): List<CompiledApduRule> {
         val raw = store.getCustomApduRulesJson()
-        if (raw == cachedRulesRaw) return cachedRules
+        val snap = cachedRulesSnapshot
+        if (raw == snap.first) return snap.second
         val parsed = mutableListOf<CompiledApduRule>()
         try {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 if (!obj.optBoolean("enabled", true)) continue
-                val prefix = obj.optString("matchPrefix", "").replace(NON_HEX_REGEX, "").uppercase()
-                val respHex = obj.optString("responseHex", "").replace(NON_HEX_REGEX, "").uppercase()
-                if (prefix.isEmpty() || respHex.isEmpty() || respHex.length % 2 != 0) continue
+                val prefix = parseStrictHexBytesString(obj.optString("matchPrefix", "")) ?: continue
+                val respHex = parseStrictHexBytesString(obj.optString("responseHex", "")) ?: continue
                 val resp = ByteArray(respHex.length / 2) { k -> respHex.substring(k * 2, k * 2 + 2).toInt(16).toByte() }
                 val label = obj.optString("label", "自定义规则").ifBlank { "自定义规则" }
                 parsed.add(CompiledApduRule(prefix, resp, label))
@@ -154,9 +155,9 @@ class NdefHceService : HostApduService() {
         } catch (_: Exception) {
             return emptyList()
         }
-        cachedRulesRaw = raw
-        cachedRules = parsed
-        return parsed
+        val immutable = parsed.toList()
+        cachedRulesSnapshot = raw to immutable
+        return immutable
     }
 
     private fun matchCustomRule(store: VaultStore, rxHex: String): Pair<ByteArray, String>? {
@@ -203,17 +204,30 @@ class NdefHceService : HostApduService() {
         selectedFile = FILE_NONE
     }
 
-    private fun buildNdefFile(ndefBytes: ByteArray): ByteArray {
-        val len = minOf(ndefBytes.size, 0x7FFD)
-        val out = ByteArray(2 + len)
-        out[0] = ((len shr 8) and 0xFF).toByte()
-        out[1] = (len and 0xFF).toByte()
-        System.arraycopy(ndefBytes, 0, out, 2, len)
-        return out
-    }
+    private fun buildNdefFile(ndefBytes: ByteArray): ByteArray? = buildNdefFileOrNull(ndefBytes)
 
     companion object {
-        private val NON_HEX_REGEX = Regex("[^0-9a-fA-F]")
+        private val STRICT_HEX_INPUT_REGEX = Regex("^[0-9A-Fa-f :-]+$")
+        private val HEX_SEP_REGEX = Regex("[ :-]")
+        private const val MAX_NDEF_FILE_SIZE = 0x7FFD
+
+        internal fun parseStrictHexBytesString(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || !STRICT_HEX_INPUT_REGEX.matches(trimmed)) return null
+            val cleaned = trimmed.replace(HEX_SEP_REGEX, "").uppercase()
+            return if (cleaned.isNotEmpty() && cleaned.length % 2 == 0) cleaned else null
+        }
+
+        internal fun buildNdefFileOrNull(ndefBytes: ByteArray): ByteArray? {
+            if (ndefBytes.size > MAX_NDEF_FILE_SIZE) return null
+            val len = ndefBytes.size
+            val out = ByteArray(2 + len)
+            out[0] = ((len shr 8) and 0xFF).toByte()
+            out[1] = (len and 0xFF).toByte()
+            System.arraycopy(ndefBytes, 0, out, 2, len)
+            return out
+        }
+
         private const val FILE_NONE = 0
         private const val FILE_CC = 1
         private const val FILE_NDEF = 2

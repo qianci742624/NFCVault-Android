@@ -161,7 +161,7 @@ internal class VaultWebBridge(
             }
             if (bytes.isEmpty()) "" else Base64.encodeToString(bytes, Base64.NO_WRAP)
         } catch (e: Exception) {
-            Log.w(TAG, "encodeNdef failed for kind=$kind", e)
+            Log.w(TAG, "encodeNdef failed for kind=$kind (err=${e.javaClass.simpleName})")
             ""
         }
     }
@@ -172,7 +172,7 @@ internal class VaultWebBridge(
             val bytes = NdefCodec.buildVcardMessage(name, phone, email, url)
             if (bytes.isEmpty()) "" else Base64.encodeToString(bytes, Base64.NO_WRAP)
         } catch (e: Exception) {
-            Log.w(TAG, "encodeVcard failed", e)
+            Log.w(TAG, "encodeVcard failed (err=${e.javaClass.simpleName})")
             ""
         }
     }
@@ -183,7 +183,7 @@ internal class VaultWebBridge(
             val bytes = NdefCodec.buildMultiRecordMessage(recordsJson, aarPackage)
             if (bytes.isEmpty()) "" else Base64.encodeToString(bytes, Base64.NO_WRAP)
         } catch (e: Exception) {
-            Log.w(TAG, "encodeMultiNdef failed", e)
+            Log.w(TAG, "encodeMultiNdef failed (err=${e.javaClass.simpleName})")
             ""
         }
     }
@@ -406,7 +406,8 @@ internal class VaultWebBridge(
             activity.startActivity(intent)
             true
         } catch (e: Exception) {
-            Log.w(TAG, "Unable to open external url: $trimmed", e)
+            val scheme = try { Uri.parse(trimmed).scheme ?: "unknown" } catch (_: Exception) { "unknown" }
+            Log.w(TAG, "Unable to open external url (scheme=$scheme, err=${e.javaClass.simpleName})")
             false
         }
     }
@@ -844,10 +845,9 @@ internal class VaultWebBridge(
             for (i in 0 until limit) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val rawPrefix = obj.optString("matchPrefix", "").ifBlank { obj.optString("matchHex", "") }
-                val matchPrefix = rawPrefix.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
-                val responseHex = obj.optString("responseHex", "").replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
-                if (!APDU_HEX_REGEX.matches(matchPrefix) || matchPrefix.length % 2 != 0) continue
-                if (!APDU_HEX_REGEX.matches(responseHex) || responseHex.length % 2 != 0) continue
+                val matchPrefix = NdefHceService.parseStrictHexBytesString(rawPrefix) ?: continue
+                val responseHex = NdefHceService.parseStrictHexBytesString(obj.optString("responseHex", "")) ?: continue
+                if (!APDU_HEX_REGEX.matches(matchPrefix) || !APDU_HEX_REGEX.matches(responseHex)) continue
                 val label = obj.optString("label", "").ifBlank { obj.optString("name", "") }.trim().take(40)
                 val enabled = obj.optBoolean("enabled", true)
                 out.put(

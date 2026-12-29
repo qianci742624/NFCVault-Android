@@ -3,6 +3,7 @@ package com.nfcvault.app
 import android.util.Log
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
@@ -14,6 +15,7 @@ import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Parcelable
+import android.os.PersistableBundle
 import android.provider.Settings
 import android.util.Base64
 import org.json.JSONArray
@@ -113,7 +115,7 @@ object LocalTriggerEngine {
                 if (cleaned == null) result(false, "链接无效或为空，无法本机触发")
                 else launchUriSticker(context, cleaned, ndefMessage, uidBytes, aarPkg)
             }
-            "wifi" -> triggerWifi(context, payloadText.trim(), wifiPass)
+            "wifi" -> triggerWifi(context, payloadText, wifiPass)
             "text" -> triggerText(context, payloadText, ndefMessage, uidBytes, aarPkg)
             else -> {
                 if (aarPkg != null) launchPackage(context, aarPkg)
@@ -345,7 +347,7 @@ object LocalTriggerEngine {
         if (ssid.isBlank()) return result(false, "未解析到有效的 Wi-Fi 名称")
 
         if (password.isNotEmpty()) {
-            copyToClipboard(context, "Wi-Fi 密码", password)
+            copyToClipboard(context, "Wi-Fi 密码", password, sensitive = true)
         }
 
         if (password.isNotEmpty() && password.length < 8) {
@@ -482,12 +484,18 @@ object LocalTriggerEngine {
         }
     }
 
-    private fun copyToClipboard(context: Context, label: String, text: String) {
+    private fun copyToClipboard(context: Context, label: String, text: String, sensitive: Boolean = false) {
         try {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText(label, text))
+            val clip = ClipData.newPlainText(label, text)
+            if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            cm.setPrimaryClip(clip)
         } catch (e: Exception) {
-            Log.w(TAG, "Clipboard copy failed", e)
+            Log.w(TAG, "Clipboard copy failed (err=${e.javaClass.simpleName})")
         }
     }
 

@@ -28,6 +28,37 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class SecurityHardeningTest {
+    @Test
+    fun compositeValuesPreserveContentWhitespace() {
+        val item = JSONObject().put("value1", " Desk ").put("value2", " example ")
+        assertEquals(" Desk " to " example ", NdefCodec.compositeValues("wifi", item))
+        assertEquals("Desk" to " example ", NdefCodec.compositeValues("mime", item))
+        item.put("value1", " A\nB ")
+        assertEquals(" A\nB ", NdefCodec.compositeValues("text", item).first)
+        assertEquals("A\nB", NdefCodec.compositeValues("url", item).first)
+    }
+
+    @Test
+    fun compositeRejectsIncompleteInputBeforeEncodingLaterRows() {
+        for (bad in listOf("null", """{"type":"unknown"}""", """{"type":"mime","value1":"text/plain"}""",
+            """{"type":"mime","value1":"bad","value2":"body"}""", """{"type":"wifi","value1":"  "}""")) {
+            assertTrue(NdefCodec.buildMultiRecordMessage("""[$bad,{"type":"text","value1":"ok"}]""").isEmpty())
+        }
+        assertTrue(NdefCodec.buildMultiRecordMessage("""[{"type":"text","value1":"ok"}]""", "bad").isEmpty())
+    }
+
+
+    @Test
+    fun bluetoothAddressRequiresSixCompleteBytes() {
+        for (value in listOf("ab:cd:01:23:45:67", "AB-CD-01-23-45-67", "ABCD01234567", "AB CD 01 23 45 67")) {
+            assertEquals("ABCD01234567", NdefCodec.normalizeBluetoothMac(value))
+        }
+        for (value in listOf("AB/CD/01/23/45/67", "AB:CD:01:23:45:67Z", "A:BCD01234567", "ABCD01")) {
+            assertNull(NdefCodec.normalizeBluetoothMac(value))
+        }
+        val invalid = """[{"type":"bluetooth","value1":"AB/CD/01/23/45/67"},{"type":"text","value1":"ok"}]"""
+        assertTrue(NdefCodec.buildMultiRecordMessage(invalid).isEmpty())
+    }
 
     @Test
     fun backupDeduplicatesIdenticalFingerprintWithinSameBackup() {
@@ -1320,15 +1351,15 @@ class SecurityHardeningTest {
             .put("name", "门禁链接")
             .put("payloadText", "https://safe.example/door")
             .put("ndefBase64", "QUFB")
-        val digest = MainActivity.computeShortcutCardDigest(card1)
-        assertNull(MainActivity.verifyShortcutCardSnapshot(JSONArray().put(card1).toString(), "c_sc1", digest))
+        val digest = computeShortcutCardDigest(card1)
+        assertNull(verifyShortcutCardSnapshot(JSONArray().put(card1).toString(), "c_sc1", digest))
 
         val mutated = JSONObject(card1.toString()).put("payloadText", "https://evil.example/phish")
-        val mutErr = MainActivity.verifyShortcutCardSnapshot(JSONArray().put(mutated).toString(), "c_sc1", digest)
+        val mutErr = verifyShortcutCardSnapshot(JSONArray().put(mutated).toString(), "c_sc1", digest)
         assertNotNull("Mutated shortcut card must be rejected", mutErr)
         assertTrue(mutErr!!.contains("已变更"))
 
-        val delErr = MainActivity.verifyShortcutCardSnapshot("[]", "c_sc1", digest)
+        val delErr = verifyShortcutCardSnapshot("[]", "c_sc1", digest)
         assertNotNull("Deleted shortcut card must be rejected", delErr)
         assertTrue(delErr!!.contains("删除"))
     }
@@ -1447,6 +1478,7 @@ class SecurityHardeningTest {
     fun vcardEscapeWscTrailingPaddingAndTransitPbocTimestampAndGetResponseGuard() {
         // 1. vCard escaping of \, ;, , + URL scheme allowlist enforcement
         val vcard = NdefCodec.buildVcardText("张;三,四\\五", "138;00", "a,b@c.com", "https://ex.com/a;b")
+        assertEquals("张;三,四\\五", NdefCodec.displayVcardText(vcard.substringAfter("FN:").substringBefore("\r\n")))
         assertTrue(vcard.contains("FN:张\\;三\\,四\\\\五"))
         assertTrue(vcard.contains("N:;张\\;三\\,四\\\\五;;;"))
         assertTrue(vcard.contains("EMAIL:a\\,b@c.com"))
@@ -1501,5 +1533,69 @@ class SecurityHardeningTest {
         assertEquals(7 + 2, exhausted!!.size) // 1 initial + 6 GET RESPONSE payload bytes + trailing 61 01 SW
         assertEquals(0x61, exhausted[exhausted.size - 2].toInt() and 0xFF)
         assertEquals(0x01, exhausted[exhausted.size - 1].toInt() and 0xFF)
+    }
+
+    @Test
+    fun sharedAndroidPackageRegexRejectsMalformedAarInMultiRecord() {
+        assertTrue(AutomationEngine.PACKAGE_NAME_REGEX.matches("com.tencent.mm"))
+        assertTrue(AutomationEngine.PACKAGE_NAME_REGEX.matches("org.example.demo"))
+        assertTrue(AutomationEngine.PACKAGE_NAME_REGEX.matches("a.b"))
+        for (bad in listOf("1.2.3", "a..b", ".com.foo", "com.", "com.example-app")) {
+            assertFalse("Expected invalid package: $bad", AutomationEngine.PACKAGE_NAME_REGEX.matches(bad))
+            assertEquals(0, NdefCodec.buildMultiRecordMessage("[]", bad).size)
+        }
+    }
+
+    @Test
+    fun shortcutDigestDetectsPayloadWhitespaceChange() {
+        val base = JSONObject()
+            .put("id", "c_ws")
+            .put("kind", "wifi")
+            .put("name", "Office Wi-Fi")
+            .put("ndefBase64", "AAAA")
+            .put("payloadText", "Desk")
+            .put("summary", "Wi-Fi")
+            .put("wifiPass", "pass1234")
+            .put("uid", "04:11:22:33")
+        val spaced = JSONObject(base.toString()).put("payloadText", " Desk ")
+        val digest = computeShortcutCardDigest(base)
+        assertNull(verifyShortcutCardSnapshot(JSONArray().put(base).toString(), "c_ws", digest))
+        assertNotNull(verifyShortcutCardSnapshot(JSONArray().put(spaced).toString(), "c_ws", digest))
+    }
+
+    @Test
+    fun sanitizeConsoleSourceHandlesNullAndQueries() {
+        assertEquals("unknown", WebViewHostHelper.sanitizeConsoleSource(null))
+        assertEquals("unknown", WebViewHostHelper.sanitizeConsoleSource(""))
+        assertEquals("app.mjs", WebViewHostHelper.sanitizeConsoleSource("https://appassets.androidplatform.net/assets/web/app.mjs?v=361"))
+        assertEquals("inline.js", WebViewHostHelper.sanitizeConsoleSource("inline.js"))
+    }
+
+    @Test
+    fun strictHexBytesStringAndOversizedNdefRejection() {
+        assertEquals("00A40400", NdefHceService.parseStrictHexBytesString("00 a4:04-00"))
+        assertNull(NdefHceService.parseStrictHexBytesString("00A4Z"))
+        assertNull(NdefHceService.parseStrictHexBytesString("44/00"))
+        assertNull(NdefHceService.parseStrictHexBytesString("00A"))
+        assertNull(NdefHceService.parseStrictHexBytesString(""))
+
+        val badRules = JSONArray()
+            .put(JSONObject().put("label", "bad").put("matchPrefix", "00A4Z").put("responseHex", "9000"))
+            .put(JSONObject().put("label", "ok").put("matchPrefix", "00 a4").put("responseHex", "90 00"))
+            .toString()
+        val sanitized = JSONArray(VaultWebBridge.sanitizeCustomApduRulesJson(badRules)!!)
+        assertEquals(1, sanitized.length())
+        assertEquals("ok", sanitized.getJSONObject(0).getString("label"))
+
+        assertNotNull(NdefHceService.buildNdefFileOrNull(ByteArray(0x7FFD)))
+        assertNull(NdefHceService.buildNdefFileOrNull(ByteArray(0x7FFE)))
+
+        val dictKeys = ExternalFileIoHelper.parseM1DictKeys(
+            """
+            # comment line
+            aabbccddeeff AABBCCDDEEFFZ 11:22:33:44:55:66 1234/5678/9012
+            """.trimIndent()
+        )
+        assertEquals(listOf("AABBCCDDEEFF", "112233445566"), dictKeys)
     }
 }

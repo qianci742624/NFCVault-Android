@@ -50,7 +50,7 @@ internal object ExternalFileIoHelper {
             val stripped = line.substringBefore("#").substringBefore("//").trim()
             if (stripped.isEmpty()) continue
             for (tok in stripped.split(Regex("""[\s,;]+"""))) {
-                val clean = tok.replace(Regex("[^0-9a-fA-F]"), "").uppercase()
+                val clean = NdefHceService.parseStrictHexBytesString(tok) ?: continue
                 if (clean.length == 12) imported.add(clean)
             }
         }

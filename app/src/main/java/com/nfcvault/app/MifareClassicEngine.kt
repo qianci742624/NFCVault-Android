@@ -60,7 +60,7 @@ object MifareClassicEngine {
         val list = mutableListOf<ByteArray>()
         val seen = HashSet<String>()
         fun addHex(raw: String) {
-            val clean = raw.replace(Regex("[^0-9a-fA-F]"), "").uppercase()
+            val clean = NdefHceService.parseStrictHexBytesString(raw) ?: return
             if (clean.length == 12 && seen.add(clean)) {
                 list.add(ByteArray(6) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() })
             }

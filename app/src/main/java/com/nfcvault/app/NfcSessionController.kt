@@ -522,8 +522,8 @@ internal class NfcSessionController(
         val arr = try { JSONArray(aidsJson) } catch (_: Exception) { JSONArray() }
         val cleanAids = mutableListOf<String>()
         for (i in 0 until arr.length()) {
-            val raw = arr.optString(i, "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
-            if (raw.length in 10..32 && raw.length % 2 == 0) {
+            val raw = NdefHceService.parseStrictHexBytesString(arr.optString(i, "")) ?: continue
+            if (raw.length in 10..32) {
                 cleanAids.add(raw)
             }
         }

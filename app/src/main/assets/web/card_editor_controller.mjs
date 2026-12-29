@@ -16,12 +16,15 @@ import {
   generateCardId,
   isHexColor,
   isLightHex,
+  isValidAndroidPackage,
   kindLabel,
   normalizeBgStyle,
   normalizeCardPattern,
+  normalizeBluetoothMac,
   normalizeUidInput,
   repairCardPayloadFromNdef,
   resolveEditableCardModel,
+  validateBluetoothDeviceName,
 } from "./app_state.mjs";
 
 export function createCardEditorController(ctx) {
@@ -535,7 +538,7 @@ export function createCardEditorController(ctx) {
       const parsedUrl = rawUrl === editInitialPayload ? editInitialPayload : resolveCardUrl(rawUrl);
       const aar = (el("edit-aar")?.value || "").trim();
       if (!parsedUrl && !aar) { setEditStatus("请至少填写链接或 Android 应用包名 AAR", true); return; }
-      if (aar && !aar.includes(".")) { setEditStatus("应用包名格式有误（需包含小数点，如 com.tencent.mm）", true); return; }
+      if (aar && !isValidAndroidPackage(aar)) { setEditStatus("应用包名格式有误（如 com.tencent.mm）", true); return; }
       const changed = parsedUrl !== editInitialPayload || aar !== editInitialAar || !newNdef;
       if (changed) {
         const encoded = aar
@@ -560,9 +563,9 @@ export function createCardEditorController(ctx) {
       newSummary = text;
       newPayload = text;
     } else if (editModeType === "wifi") {
-      const ssid = el("edit-ssid").value.trim();
+      const ssid = el("edit-ssid").value;
       const pass = el("edit-pass").value;
-      if (!ssid) { setEditStatus("Wi-Fi 名称不能为空", true); return; }
+      if (!ssid.trim()) { setEditStatus("Wi-Fi 名称不能为空", true); return; }
       const unchanged = editInitialWifi && ssid === editInitialWifi.ssid && pass === editInitialWifi.pass;
       if (!unchanged || !newNdef) {
         const encoded = bridge?.encodeNdef?.("wifi", ssid, pass) || "";
@@ -574,14 +577,14 @@ export function createCardEditorController(ctx) {
       newWifiPass = pass;
     } else if (editModeType === "bluetooth") {
       const macRaw = (el("edit-bt-mac")?.value || "").trim();
-      const cleanMac = macRaw.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+      const cleanMac = normalizeBluetoothMac(macRaw);
       if (cleanMac.length !== 12) { setEditStatus("蓝牙 MAC 地址须为 12 位十六进制（如 AA:BB:CC:DD:EE:FF）", true); return; }
       const formattedMac = cleanMac.replace(/(..)(?=.)/g, "$1:");
       const devName = (el("edit-bt-name")?.value || "").trim();
-      const devNameBytes = new TextEncoder().encode(devName).length;
-      if (devNameBytes > 60) { setEditStatus(`蓝牙设备名称过长（${devNameBytes}/60 字节），请缩短后再保存`, true); return; }
       const unchanged = editInitialBt && formattedMac === editInitialBt.mac && devName === editInitialBt.name;
       if (!unchanged || !newNdef) {
+        const btNameCheck = validateBluetoothDeviceName(devName);
+        if (!btNameCheck.ok) { setEditStatus(btNameCheck.error, true); return; }
         const encoded = bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "bluetooth", value1: cleanMac, value2: devName }]), "") || "";
         if (!encoded) { setEditStatus("蓝牙 OOB 编码失败", true); return; }
         newNdef = encoded;
@@ -954,8 +957,7 @@ export function createCardEditorController(ctx) {
   el("edit-open-multi")?.addEventListener("click", () => {
     const card = appState.cards.find((c) => c.id === appState.editingCardId);
     if (!card) return;
-    closeEditSheet(false);
-    getProToolsCtrl()?.openMultiEditorForCard?.(card);
+    if (getProToolsCtrl()?.openMultiEditorForCard?.(card)) closeEditSheet(false);
   });
 
   el("edit-duplicate")?.addEventListener("click", () => {

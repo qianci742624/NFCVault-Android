@@ -655,7 +655,7 @@ export function parseCsvBatchLines(csvText, maxItems = SERIAL_MAX_ITEMS) {
     const first = cols.find((c) => Boolean(c)) || "";
     if (!first) return;
     if (idx === 0 && HEADER_TOKENS.has(first.toLowerCase())) return;
-    extracted.push(first);
+    extracted.push(/^'[=+\-@\t\r]/.test(first) ? first.slice(1) : first);
   });
   const cap = Math.max(1, Number(maxItems) || SERIAL_MAX_ITEMS);
   return {
@@ -668,9 +668,10 @@ export function parseCsvBatchLines(csvText, maxItems = SERIAL_MAX_ITEMS) {
 export function serializeCsvBatchLines(items) {
   const arr = Array.isArray(items) ? items : [];
   const escapeCell = (raw) => {
-    const s = String(raw ?? "");
-    if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
-    return s;
+    const base = String(raw ?? "");
+    const safe = /^[=+\-@\t\r]/.test(base) ? `'${base}` : base;
+    if (/[",\r\n]/.test(safe)) return `"${safe.replace(/"/g, '""')}"`;
+    return safe;
   };
   return ["value", ...arr.map(escapeCell)].join("\r\n");
 }

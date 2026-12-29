@@ -2,8 +2,9 @@
  * pro_automation.mjs — Multi-Record Composite NDEF Builder, UID Auto Rules, Sticker Assets & HCE Sniffer/APDU.
  * Unidirectional DAG Level 2 (extracted from pro_tools.mjs in v3.1.0 build 349).
  */
-import { bridge, hwState } from "./nfc.mjs";
+import { bridge } from "./nfc.mjs";
 import { escapeHtml, logError } from "./storage.mjs";
+import { createCompositeEditorController } from "./composite_editor.mjs";
 import {
   buildStickerAssetMetaHtml,
   fmtShortTime,
@@ -19,199 +20,26 @@ export function createProAutomationController(ctx) {
     el,
     showToast,
     getCards,
-    commitCards,
-    renderWallet,
-    renderWriteSources,
-    openDetail,
-    selectWriteWithCard,
     syncSticker,
     triggerCardLocalById,
     setStatus,
     armProTool,
-    makeCardShell,
-    saveGeneratedCard,
-    openToolSheet,
-    closeToolSheet,
     loadJson,
     saveJson,
   } = ctx;
 
-  let editingMultiCardId = "";
-  let multiRecords = [
-    { type: "url", value1: "", value2: "", value3: "", value4: "" },
-  ];
+  const {
+    renderMultiRecords,
+    openMultiEditorForCard,
+    resetMultiEditorState,
+    clearMultiEditorInputs,
+  } = createCompositeEditorController(ctx);
+
   let apduLogs = [];
   let customApduRules = [];
   let customHceAids = [];
   let stickerAssets = loadJson(ASSET_TRACK_KEY, {});
   let uidAutoRules = loadJson(UID_AUTO_KEY, []);
-
-  function renderMultiRecords() {
-    const box = el("multi-rec-list");
-    if (!box) return;
-    box.replaceChildren();
-    multiRecords.forEach((rec, idx) => {
-      const card = document.createElement("div");
-      card.className = "multi-rec-item";
-
-      const head = document.createElement("div");
-      head.className = "multi-rec-head";
-      const sel = document.createElement("select");
-      sel.innerHTML = [
-        ["url", "网址 URI"],
-        ["text", "纯文本"],
-        ["wifi", "Wi-Fi 配网"],
-        ["bluetooth", "蓝牙 OOB 一碰配对"],
-        ["tel", "一键拨号"],
-        ["sms", "发送短信"],
-        ["mailto", "发送邮件"],
-        ["geo", "地理坐标"],
-        ["mime", "自定义 MIME 数据"],
-      ].map(([v, l]) => `<option value="${v}"${rec.type === v ? " selected" : ""}>${l}</option>`).join("");
-      sel.addEventListener("change", () => {
-        multiRecords[idx] = { type: sel.value, value1: "", value2: "", value3: "", value4: "" };
-        renderMultiRecords();
-      });
-
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "mini-action danger-mini";
-      del.textContent = "删除";
-      del.disabled = multiRecords.length <= 1;
-      del.addEventListener("click", () => {
-        multiRecords.splice(idx, 1);
-        renderMultiRecords();
-      });
-      head.append(sel, del);
-      card.append(head);
-
-      const p1 = {
-        url: "https:// 或深链（如 alipays://）",
-        text: "输入纯文本内容",
-        wifi: "Wi-Fi 名称 (SSID)",
-        bluetooth: "蓝牙 MAC 地址（如 AA:BB:CC:DD:EE:FF）",
-        tel: "电话号码（如 13800138000）",
-        sms: "收件人号码",
-        mailto: "收件人邮箱",
-        geo: "纬度,经度（如 39.9042,116.4074）",
-        mime: "MIME 类型（如 text/plain 或 application/json）",
-      }[rec.type] || "内容";
-
-      const i1 = document.createElement("input");
-      i1.type = "text";
-      i1.placeholder = p1;
-      i1.value = rec.value1 || "";
-      i1.addEventListener("input", () => { multiRecords[idx].value1 = i1.value; });
-      card.append(i1);
-
-      if (["wifi", "bluetooth", "sms", "mailto", "mime"].includes(rec.type)) {
-        const i2 = document.createElement("input");
-        i2.type = "text";
-        i2.placeholder = rec.type === "wifi"
-          ? "Wi-Fi 密码（开放网络留空）"
-          : rec.type === "bluetooth"
-            ? "蓝牙设备名称（如 Marshall）"
-            : rec.type === "sms"
-              ? "短信正文"
-              : rec.type === "mime"
-                ? "数据负载（纯文本或 JSON）"
-                : "邮件主题";
-        i2.value = rec.value2 || "";
-        i2.addEventListener("input", () => { multiRecords[idx].value2 = i2.value; });
-        card.append(i2);
-      }
-      box.append(card);
-    });
-  }
-
-  el("multi-rec-add")?.addEventListener("click", () => {
-    if (multiRecords.length >= 6) { setStatus("multi-status", "最多组合 6 条 NDEF 记录", "error"); return; }
-    multiRecords.push({ type: "text", value1: "", value2: "", value3: "", value4: "" });
-    renderMultiRecords();
-  });
-
-  function buildCompositeCardObject() {
-    const valid = multiRecords.filter((r) => (r.value1 || "").trim().length > 0);
-    const aar = (el("multi-aar-pkg")?.value || "").trim();
-    if (valid.length === 0 && !aar) {
-      setStatus("multi-status", "请至少填写一条记录或 AAR 应用包名", "error");
-      return null;
-    }
-    for (const r of valid) {
-      if (r.type === "bluetooth" && r.value2) {
-        const btNameBytes = new TextEncoder().encode(r.value2.trim()).length;
-        if (btNameBytes > 60) {
-          setStatus("multi-status", `蓝牙设备名称过长（${btNameBytes}/60 字节），请缩短后再保存`, "error");
-          return null;
-        }
-      }
-    }
-    const b64 = bridge?.encodeMultiNdef?.(JSON.stringify(valid), aar) || "";
-    if (!b64) {
-      setStatus("multi-status", "复合 NDEF 编码失败，请检查 MAC/链接格式", "error");
-      return null;
-    }
-    setStatus("multi-status", "");
-    const name = (el("multi-card-name")?.value || "").trim() || `复合卡 (${valid.length}条${aar ? "+AAR" : ""})`;
-    const summaryParts = valid.map((r) => `${r.type.toUpperCase()}:${r.value1.trim().slice(0, 24)}`);
-    if (aar) summaryParts.push(`AAR:${aar}`);
-    const c = makeCardShell({
-      name,
-      kind: "multi",
-      summary: summaryParts.join(" · "),
-      payloadText: valid[0]?.value1?.trim() || aar,
-      aarPkg: aar,
-      multiRecords: valid.map((r) => ({ type: r.type, value1: r.value1 || "", value2: r.value2 || "", value3: r.value3 || "", value4: r.value4 || "" })),
-      ndefBase64: b64,
-      theme: "indigo",
-    });
-    c.wifiPass = valid.find((r) => r.type === "wifi")?.value2 || "";
-    return c;
-  }
-
-  function saveOrUpdateCompositeCard(goWrite) {
-    const built = buildCompositeCardObject();
-    if (!built || !String(built.ndefBase64 || "").trim()) {
-      if (built) showToast("复合 NDEF 编码失败，已阻止保存", true);
-      return;
-    }
-    if (editingMultiCardId) {
-      const targetId = editingMultiCardId;
-      const ok = commitCards((draft) => {
-        const t = draft.find((x) => x.id === targetId);
-        if (!t) return draft;
-        t.name = built.name;
-        t.kind = "multi";
-        t.summary = built.summary;
-        t.payloadText = built.payloadText;
-        t.aarPkg = built.aarPkg;
-        t.multiRecords = built.multiRecords;
-        t.wifiPass = built.wifiPass;
-        t.ndefBase64 = built.ndefBase64;
-        t.updatedAt = Date.now();
-        return draft;
-      });
-      if (!ok) return;
-      if (targetId === hwState.activeHceId && built.ndefBase64) {
-        bridge?.activateHceCard?.(targetId, built.name || "NFC 贴纸", built.ndefBase64);
-      }
-      renderWallet();
-      renderWriteSources();
-      closeToolSheet();
-      if (goWrite) {
-        openDetail?.(null);
-        selectWriteWithCard(targetId);
-        showToast(`已更新「${built.name}」，贴近贴纸即可覆写`, false);
-      } else {
-        showToast(`已更新复合卡「${built.name}」`, false);
-      }
-      return;
-    }
-    saveGeneratedCard(built, goWrite, "multi-ndef");
-  }
-
-  el("multi-save-btn")?.addEventListener("click", () => saveOrUpdateCompositeCard(false));
-  el("multi-write-btn")?.addEventListener("click", () => saveOrUpdateCompositeCard(true));
 
   function renderUidAutoRules() {
     const list = el("uid-auto-list");
@@ -537,8 +365,8 @@ export function createProAutomationController(ctx) {
     setStatus("hce-rule-status", "已添加自定义 APDU 应答规则", "ok");
     customApduRules.unshift({ label, matchPrefix, responseHex, enabled: true });
     bridge?.saveCustomApduRules?.(JSON.stringify(customApduRules));
-    el("hce-rule-match").value = "";
-    el("hce-rule-resp").value = "";
+    if (el("hce-rule-match")) el("hce-rule-match").value = "";
+    if (el("hce-rule-resp")) el("hce-rule-resp").value = "";
     renderCustomApduRules();
     showToast("已添加自定义 APDU 应答规则", false);
   });
@@ -554,47 +382,9 @@ export function createProAutomationController(ctx) {
     }
   });
 
-  function openMultiEditorForCard(card) {
-    if (!card) return;
-    editingMultiCardId = card.id;
-    const saved = Array.isArray(card.multiRecords) && card.multiRecords.length > 0
-      ? card.multiRecords
-      : [{ type: "url", value1: card.payloadText || "", value2: card.wifiPass || "", value3: "", value4: "" }];
-    multiRecords = saved.slice(0, 6).map((r) => ({
-      type: r.type || "url",
-      value1: r.value1 || "",
-      value2: r.value2 || "",
-      value3: r.value3 || "",
-      value4: r.value4 || "",
-    }));
-    if (el("multi-card-name")) el("multi-card-name").value = card.name || "";
-    if (el("multi-aar-pkg")) el("multi-aar-pkg").value = card.aarPkg || "";
-    renderMultiRecords();
-    openToolSheet("multi-ndef");
-    if (el("tool-sheet-title")) el("tool-sheet-title").textContent = "编辑多记录复合卡";
-    if (el("multi-save-btn")) el("multi-save-btn").textContent = "保存修改";
-    if (el("multi-write-btn")) el("multi-write-btn").textContent = "保存并写入贴纸";
-  }
-
-  function resetMultiEditorState() {
-    const wasEditing = Boolean(editingMultiCardId);
-    editingMultiCardId = "";
-    if (el("multi-save-btn")) el("multi-save-btn").textContent = "存入卡包";
-    if (el("multi-write-btn")) el("multi-write-btn").textContent = "创建并写入贴纸";
-    if (wasEditing) {
-      if (el("multi-card-name")) el("multi-card-name").value = "";
-      if (el("multi-aar-pkg")) el("multi-aar-pkg").value = "";
-      multiRecords = [{ type: "url", value1: "", value2: "", value3: "", value4: "" }];
-      renderMultiRecords();
-    }
-  }
-
   function clearAutomationInputs(toolKey) {
     if (toolKey === "multi-ndef") {
-      if (el("multi-card-name")) el("multi-card-name").value = "";
-      if (el("multi-aar-pkg")) el("multi-aar-pkg").value = "";
-      multiRecords = [{ type: "url", value1: "", value2: "", value3: "", value4: "" }];
-      renderMultiRecords();
+      clearMultiEditorInputs();
       return true;
     }
     if (toolKey === "uid-auto") {
@@ -614,7 +404,6 @@ export function createProAutomationController(ctx) {
     renderApduLogs();
   }
 
-  renderMultiRecords();
   renderStickerAssets();
   renderUidAutoRules();
 

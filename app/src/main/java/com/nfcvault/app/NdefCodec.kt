@@ -105,6 +105,9 @@ object NdefCodec {
             .replace(",", "\\,")
     }
 
+    internal fun displayVcardText(value: String): String =
+        Regex("""\\([\\,;])""").replace(value) { it.groupValues[1] }
+
     internal fun buildVcardText(name: String, phone: String, email: String, url: String): String {
         val sb = StringBuilder()
         sb.append("BEGIN:VCARD\r\n")
@@ -138,13 +141,14 @@ object NdefCodec {
     }
 
 
-    /**
-     * Writes an NDEF message onto a physical NFC sticker.
-     * Supports both already-formatted Ndef tags and brand-new blank NdefFormatable tags.
-     */
+    internal fun normalizeBluetoothMac(raw: String): String? {
+        val value = raw.trim()
+        if (!Regex("""[0-9A-Fa-f]{2}(?:[ :-]?[0-9A-Fa-f]{2}){5}""").matches(value)) return null
+        return value.replace(Regex("[ :-]"), "").uppercase()
+    }
+
     fun buildBluetoothOobRecord(macInput: String, deviceName: String = ""): NdefRecord? {
-        val cleanMac = macInput.replace(Regex("[^0-9a-fA-F]"), "")
-        if (cleanMac.length != 12) return null
+        val cleanMac = normalizeBluetoothMac(macInput) ?: return null
         val macBytes = ByteArray(6) { i -> cleanMac.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
         // Bluetooth OOB requires MAC in Little-Endian order
         val macLe = macBytes.reversedArray()
@@ -166,14 +170,27 @@ object NdefCodec {
         return NdefRecord.createMime("application/vnd.bluetooth.ep.oob", payload)
     }
 
+    // Preserve content bytes. Trim identifiers only.
+    internal fun compositeValues(type: String, item: JSONObject): Pair<String, String> {
+        val first = item.optString("value1", "")
+        val second = item.optString("value2", "")
+        return (if (type == "text" || type == "wifi") first else first.trim()) to
+            (if (type in setOf("wifi", "mime", "sms", "mailto")) second else second.trim())
+    }
+
     fun buildMultiRecordMessage(recordsJson: String, aarPackage: String = ""): ByteArray {
         val arr = try { JSONArray(recordsJson) } catch (_: Exception) { return ByteArray(0) }
+        val cleanAar = aarPackage.trim()
+        if (cleanAar.isNotEmpty() && !AutomationEngine.PACKAGE_NAME_REGEX.matches(cleanAar)) {
+            return ByteArray(0)
+        }
         val records = mutableListOf<NdefRecord>()
         for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
+            val item = arr.optJSONObject(i) ?: return ByteArray(0)
+            val before = records.size
             val type = item.optString("type", "").lowercase()
-            val v1 = item.optString("value1", "").trim()
-            val v2 = item.optString("value2", "").trim()
+            val (v1, v2) = compositeValues(type, item)
+            if (type == "wifi" && v1.isBlank()) return ByteArray(0)
             val v3 = item.optString("value3", "").trim()
             val v4 = item.optString("value4", "").trim()
             when (type) {
@@ -200,7 +217,7 @@ object NdefCodec {
                     if (msgBytes.isNotEmpty()) records.addAll(NdefMessage(msgBytes).records)
                 }
                 "bluetooth" -> {
-                    buildBluetoothOobRecord(v1, v2)?.let { records.add(it) }
+                    records.add(buildBluetoothOobRecord(v1, v2) ?: return ByteArray(0))
                 }
                 "mime" -> if (v1.isNotEmpty() && v2.isNotEmpty()) {
                     val cleanMime = v1.lowercase()
@@ -212,9 +229,10 @@ object NdefCodec {
                     records.add(NdefRecord.createExternal(v1, v2, v3.toByteArray(Charsets.UTF_8)))
                 }
             }
+            // Never silently drop an unencodable row from a composite message.
+            if (records.size == before) return ByteArray(0)
         }
-        val cleanAar = aarPackage.trim()
-        if (cleanAar.isNotEmpty() && cleanAar.contains(".")) {
+        if (cleanAar.isNotEmpty()) {
             records.add(NdefRecord.createApplicationRecord(cleanAar))
         }
         if (records.isEmpty()) return ByteArray(0)
@@ -574,7 +592,7 @@ object NdefCodec {
                     val raw = String(rec.payload, StandardCharsets.UTF_8)
                     val fnLine = raw.lineSequence().firstOrNull { it.startsWith("FN:", ignoreCase = true) }
                         ?.substringAfter(":")?.trim().orEmpty()
-                    Triple("vcard", if (fnLine.isNotEmpty()) "电子名片 · $fnLine" else "电子名片 (vCard)", raw)
+                    Triple("vcard", if (fnLine.isNotEmpty()) "电子名片 · ${displayVcardText(fnLine)}" else "电子名片 (vCard)", raw)
                 } else {
                     Triple("raw", "MIME · $mime", mime)
                 }

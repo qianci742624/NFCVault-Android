@@ -22,6 +22,7 @@ import {
   nextAutoCardName,
   normalizeBgStyle,
   ndefChangeWarning,
+  parseVcardFields,
   normalizeUidInput,
   utf8ByteLength,
 } from "./app_state.mjs";
@@ -239,6 +240,8 @@ export function createReadController(ctx) {
   const vcFields = ["rc-vc-name", "rc-vc-phone", "rc-vc-email", "rc-vc-url"];
   const vcValues = () => vcFields.map(id => (el(id)?.value || "").trim());
   let initialVcard = null;
+  // Keep the NDEF source with its own form until reset or a new scan.
+  let scanDraft = null;
 
   function isScannedDataUnmodified() {
     const scan = appState.scannedData;
@@ -249,17 +252,17 @@ export function createReadController(ctx) {
       return kind === "vcard" && initialVcard?.scan === scan &&
         vcValues().every((v, i) => v === initialVcard.values[i]);
     }
-    if (scan.kind === "url") return kind === "url" && el("input-url").value === payload;
+    if (scan.kind === "url") return kind === "url" && (el("input-url")?.value ?? "") === payload;
     if (scan.kind === "text") {
       // The textarea normalizes CRLF to LF. Keep the original bytes on a round trip.
-      return kind === "text" && el("input-text").value === payload.replace(/\r\n?/g, "\n");
+      return kind === "text" && (el("input-text")?.value ?? "") === payload.replace(/\r\n?/g, "\n");
     }
     if (scan.kind === "wifi") {
-      return kind === "wifi" && el("input-ssid").value === payload &&
-        el("input-pass").value === (scan.wifiPass || "");
+      return kind === "wifi" && (el("input-ssid")?.value ?? "") === payload &&
+        (el("input-pass")?.value ?? "") === (scan.wifiPass || "");
     }
     // Unknown records open with a blank URL field. A typed URL is an explicit edit.
-    return kind === "url" && !el("input-url").value;
+    return kind === "url" && !(el("input-url")?.value ?? "");
   }
 
   function estimateFormNdefBytes() {
@@ -276,8 +279,8 @@ export function createReadController(ctx) {
       return v ? utf8ByteLength(v) + 10 : 0;
     }
     if (appState.currentKind === "wifi") {
-      const ssid = (el("input-ssid")?.value || "").trim();
-      if (!ssid) return 0;
+      const ssid = el("input-ssid")?.value || "";
+      if (!ssid.trim()) return 0;
       const pass = el("input-pass")?.value || "";
       return utf8ByteLength(ssid) + utf8ByteLength(pass) + 58;
     }
@@ -382,12 +385,12 @@ export function createReadController(ctx) {
       appState.scannedData ||
       appState.createBgFile ||
       hasInlineScene ||
-      el("card-name").value.trim() ||
-      el("input-url").value.trim() ||
-      el("input-text").value.trim() ||
-      el("input-ssid").value.trim() ||
-      el("input-pass").value ||
-      el("input-uid").value.trim()
+      (el("card-name")?.value || "").trim() ||
+      (el("input-url")?.value || "").trim() ||
+      (el("input-text")?.value || "").trim() ||
+      (el("input-ssid")?.value || "").trim() ||
+      (el("input-pass")?.value || "") ||
+      (el("input-uid")?.value || "").trim()
     );
   }
 
@@ -403,12 +406,10 @@ export function createReadController(ctx) {
 
   function resetCreateFormInputs(deleteStagedBg = true) {
     initialVcard = null;
-    el("card-name").value = "";
-    el("input-url").value = "";
-    el("input-text").value = "";
-    el("input-ssid").value = "";
-    el("input-pass").value = "";
-    el("input-uid").value = "";
+    scanDraft = null;
+    for (const id of ["card-name", "input-url", "input-text", "input-ssid", "input-pass", "input-uid"]) {
+      if (el(id)) el(id).value = "";
+    }
     clearInlineVcardInputs();
     getLabCtrl()?.clearTemplateForm?.("music-tpl");
     for (const sk of ["app-launch", "car-nav", "bt-oob", "move-car", "smart-home", "auto-task", "pay-link", "quick-link", "ice-card", "print-tag"]) {
@@ -467,6 +468,22 @@ export function createReadController(ctx) {
 
   function setKind(kind, opts = {}) {
     const nextKind = BASE_KINDS.has(kind) || isInlineSceneKind(kind) ? kind : "url";
+    if (scanDraft) {
+      const source = nextKind === scanDraft.kind ? scanDraft.info : null;
+      if (appState.scannedData !== source) {
+        if (appState.scannedData === scanDraft.info) {
+          scanDraft.uid = el("input-uid").value;
+          el("input-uid").value = scanDraft.otherUid;
+        } else if (source) {
+          scanDraft.otherUid = el("input-uid").value;
+          el("input-uid").value = scanDraft.uid;
+        }
+        appState.scannedData = source;
+        appState.scanPreviewCompact = false;
+        syncReadHeroCard();
+        renderWriteSources();
+      }
+    }
     appState.currentKind = nextKind;
     const isScene = isInlineSceneKind(nextKind);
 
@@ -517,13 +534,15 @@ export function createReadController(ctx) {
 
   for (const btn of document.querySelectorAll(".kind-btn")) {
     btn.addEventListener("click", () => {
-      initialVcard = null;
-      appState.scannedData = null;
-      appState.transitFormFilled = false;
-      getProToolsCtrl()?.renderReadTransitCard?.(null);
-      if (el("scan-generic-rows")) el("scan-generic-rows").hidden = false;
-      appState.scanPreviewCompact = false;
-      syncReadHeroCard();
+      if (btn.dataset.kind === appState.currentKind && !appState.scannedData?.transitInfo?.ok) return;
+      if (!scanDraft) {
+        appState.scannedData = null;
+        appState.transitFormFilled = false;
+        getProToolsCtrl()?.renderReadTransitCard?.(null);
+        if (el("scan-generic-rows")) el("scan-generic-rows").hidden = false;
+        appState.scanPreviewCompact = false;
+        syncReadHeroCard();
+      }
       setKind(btn.dataset.kind);
     });
   }
@@ -611,7 +630,7 @@ export function createReadController(ctx) {
     const autoBase = appState.currentKind === "uid" ? "门禁卡" : appState.currentKind === "wifi" ? "Wi-Fi 贴纸" : "NFC 贴纸";
     const name = rawName || nextAutoCardName(autoBase, appState.cards);
 
-    const uidRes = normalizeUidInput(el("input-uid").value);
+    const uidRes = normalizeUidInput(el("group-uid").hidden ? "" : el("input-uid").value);
     if (!uidRes.ok) { setFormStatus(uidRes.error, true); return null; }
     const uid = uidRes.uid;
 
@@ -646,9 +665,9 @@ export function createReadController(ctx) {
       summary = text;
       payloadText = text;
     } else if (appState.currentKind === "wifi") {
-      const ssid = el("input-ssid").value.trim();
+      const ssid = el("input-ssid").value;
       const pass = el("input-pass").value;
-      if (!ssid) { setFormStatus("请输入 Wi-Fi 名称", true); return null; }
+      if (!ssid.trim()) { setFormStatus("请输入 Wi-Fi 名称", true); return null; }
       const encoded = bridge?.encodeNdef?.("wifi", ssid, pass) || "";
       if (!encoded) { setFormStatus("Wi-Fi NDEF 编码失败，请检查名称与密码", true); return null; }
       ndefBase64 = encoded;
@@ -926,11 +945,11 @@ export function createReadController(ctx) {
       else if (info.kind === "vcard") {
         setKind("vcard", { keepExpandedPreview: true });
         const raw = String(info.payloadText || "");
-        const getVc = (re) => (raw.match(re)?.[1] || "").trim();
-        if (el("rc-vc-name")) el("rc-vc-name").value = getVc(/^FN(?:;[^:]*)?:(.+)$/im);
-        if (el("rc-vc-phone")) el("rc-vc-phone").value = getVc(/^TEL(?:;[^:]*)?:(.+)$/im);
-        if (el("rc-vc-email")) el("rc-vc-email").value = getVc(/^EMAIL(?:;[^:]*)?:(.+)$/im);
-        if (el("rc-vc-url")) el("rc-vc-url").value = getVc(/^URL(?:;[^:]*)?:(.+)$/im);
+        const fields = parseVcardFields(raw);
+        for (const key of ["name", "phone", "email", "url"]) {
+          const input = el("rc-vc-" + key);
+          if (input) input.value = fields[key];
+        }
         initialVcard = { scan: info, values: vcValues() };
       }
       else if (info.kind === "text") { setKind("text", { keepExpandedPreview: true }); el("input-text").value = info.payloadText || ""; }
@@ -949,6 +968,9 @@ export function createReadController(ctx) {
       setKind("uid", { keepExpandedPreview: true });
     }
 
+    if (info.hasNdef && info.ndefBase64) {
+      scanDraft = { info, kind: appState.currentKind, uid: el("input-uid").value, otherUid: "" };
+    }
     if (fromHistory || !el("card-name").value.trim()) {
       const uidPrefix = info.isM1
         ? "M1 门禁卡"

@@ -458,14 +458,14 @@ class VaultStore(context: Context) {
         val arr = try { JSONArray(getM1CustomKeysJson()) } catch (_: Exception) { return emptyList() }
         val out = mutableListOf<String>()
         for (i in 0 until arr.length()) {
-            val k = arr.optString(i, "").replace(Regex("[^0-9a-fA-F]"), "").uppercase()
+            val k = NdefHceService.parseStrictHexBytesString(arr.optString(i, "")) ?: continue
             if (k.length == 12) out.add(k)
         }
         return out.distinct()
     }
 
     fun setM1CustomKeys(keys: List<String>, useDefaults: Boolean): Boolean {
-        val clean = keys.map { it.replace(Regex("[^0-9a-fA-F]"), "").uppercase() }
+        val clean = keys.mapNotNull { NdefHceService.parseStrictHexBytesString(it) }
             .filter { it.length == 12 }
             .distinct()
             .take(512)

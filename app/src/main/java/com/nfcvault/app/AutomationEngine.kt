@@ -42,7 +42,7 @@ object AutomationEngine {
     )
 
     private val BROADCAST_ACTION_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9._-]{2,127}$")
-    private val PACKAGE_NAME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$""")
+    internal val PACKAGE_NAME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$""")
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     internal fun normalizeAllowedUrl(rawUrl: String): String? {
@@ -315,6 +315,175 @@ object AutomationEngine {
         return false
     }
 
+    private data class StepRunState(
+        var executed: Int = 0,
+        var failed: Int = 0,
+        val notes: MutableList<String> = mutableListOf(),
+        var needsDndPerm: Boolean = false,
+        var totalDelayBudgetMs: Long = 20_000L,
+    )
+
+    private fun executeDelayStep(v1: String, state: StepRunState): Boolean {
+        val requestedMs = ((v1.toDoubleOrNull() ?: 1.0) * 1000.0).toLong().coerceIn(200L, 10000L)
+        if (state.totalDelayBudgetMs <= 0L) {
+            state.notes.add("总延时已达 20s 上限，跳过后续延时")
+            state.failed += 1
+            return true
+        }
+        val ms = minOf(requestedMs, state.totalDelayBudgetMs)
+        state.totalDelayBudgetMs -= ms
+        return try {
+            Thread.sleep(ms)
+            state.executed += 1
+            true
+        } catch (e: InterruptedException) {
+            Log.w(TAG, "Automation delay interrupted", e)
+            state.failed += 1
+            false
+        }
+    }
+
+    private fun executeVolumeMediaStep(appCtx: Context, v1: String, state: StepRunState) {
+        try {
+            val pct = (v1.toIntOrNull() ?: 50).coerceIn(0, 100)
+            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val target = (maxVol * pct / 100.0).toInt().coerceIn(0, maxVol)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            state.notes.add("媒体音量 ${pct}%")
+            state.executed += 1
+        } catch (e: Exception) {
+            Log.w(TAG, "volume_media failed", e)
+            state.notes.add("音量调整受限")
+            state.failed += 1
+        }
+    }
+
+    private fun executeRingerModeStep(appCtx: Context, v1: String, state: StepRunState) {
+        try {
+            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val mode = when (v1.lowercase()) {
+                "silent" -> AudioManager.RINGER_MODE_SILENT
+                "vibrate" -> AudioManager.RINGER_MODE_VIBRATE
+                else -> AudioManager.RINGER_MODE_NORMAL
+            }
+            if (mode == AudioManager.RINGER_MODE_SILENT && !nm.isNotificationPolicyAccessGranted) {
+                state.needsDndPerm = true
+                state.failed += 1
+                state.notes.add("静音需授予勿扰权限")
+                runOnMainThreadSync {
+                    val iPerm = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    appCtx.startActivity(iPerm)
+                    true
+                }
+            } else {
+                am.ringerMode = mode
+                val lbl = when (mode) {
+                    AudioManager.RINGER_MODE_SILENT -> "静音"
+                    AudioManager.RINGER_MODE_VIBRATE -> "震动"
+                    else -> "响铃"
+                }
+                state.notes.add("已切至$lbl")
+                state.executed += 1
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "ringer_mode failed", e)
+            state.notes.add("铃声切换受限")
+            state.failed += 1
+        }
+    }
+
+    private fun executeCopyTextStep(appCtx: Context, v1: String, state: StepRunState) {
+        if (v1.isEmpty()) return
+        val ok = runOnMainThreadSync {
+            val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return@runOnMainThreadSync false
+            cm.setPrimaryClip(ClipData.newPlainText("NFCVault", v1))
+            true
+        }
+        if (ok) {
+            state.notes.add("已复制文本")
+            state.executed += 1
+        } else {
+            state.notes.add("复制文本失败")
+            state.failed += 1
+        }
+    }
+
+    private fun executeToastStep(appCtx: Context, v1: String, state: StepRunState) {
+        if (v1.isEmpty()) return
+        val ok = runOnMainThreadSync {
+            Toast.makeText(appCtx, v1, Toast.LENGTH_SHORT).show()
+            true
+        }
+        if (ok) state.executed += 1 else state.failed += 1
+    }
+
+    private fun executeOpenAppStep(appCtx: Context, v1: String, state: StepRunState) {
+        if (v1.isEmpty()) return
+        val launch = appCtx.packageManager.getLaunchIntentForPackage(v1)
+        if (launch == null) {
+            state.notes.add("未安装 $v1")
+            state.failed += 1
+            return
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = runOnMainThreadSync {
+            appCtx.startActivity(launch)
+            true
+        }
+        if (ok) {
+            state.notes.add("启动 $v1")
+            state.executed += 1
+        } else {
+            state.notes.add("启动 $v1 失败")
+            state.failed += 1
+        }
+    }
+
+    private fun executeOpenUrlStep(appCtx: Context, v1: String, state: StepRunState) {
+        if (v1.isEmpty()) return
+        val fixed = normalizeAllowedUrl(v1)
+        if (fixed == null) {
+            state.notes.add("已拦截不允许的链接")
+            state.failed += 1
+            return
+        }
+        val ok = runOnMainThreadSync {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appCtx.startActivity(intent)
+            true
+        }
+        if (ok) {
+            state.notes.add("打开链接")
+            state.executed += 1
+        } else {
+            state.notes.add("无法打开链接")
+            state.failed += 1
+        }
+    }
+
+    private fun executeBroadcastStep(appCtx: Context, v1: String, v2: String, state: StepRunState) {
+        if (v1.isEmpty()) return
+        try {
+            val intent = Intent(v1).apply {
+                if (v2.isNotEmpty()) putExtra("nfcvault_payload", v2)
+            }
+            appCtx.sendBroadcast(intent)
+            state.notes.add("已发广播")
+            state.executed += 1
+        } catch (e: Exception) {
+            Log.w(TAG, "broadcast failed (err=${e.javaClass.simpleName})")
+            state.notes.add("广播受限")
+            state.failed += 1
+        }
+    }
+
     fun executeStepsAsync(
         context: Context,
         stepsJson: String,
@@ -341,184 +510,32 @@ object AutomationEngine {
                 return@Runnable
             }
 
-            var executed = 0
-            var failed = 0
-            val notes = mutableListOf<String>()
-            var needsDndPerm = false
-            var totalDelayBudgetMs = 20_000L
-
+            val state = StepRunState()
             for (i in 0 until steps.length()) {
                 val step = steps.optJSONObject(i) ?: continue
                 val type = step.optString("type", "").lowercase().trim()
                 val v1 = step.optString("value1", "").trim()
                 val v2 = step.optString("value2", "").trim()
 
-                when (type) {
-                    "delay" -> {
-                        val requestedMs = ((v1.toDoubleOrNull() ?: 1.0) * 1000.0).toLong().coerceIn(200L, 10000L)
-                        if (totalDelayBudgetMs <= 0L) {
-                            notes.add("总延时已达 20s 上限，跳过后续延时")
-                            failed += 1
-                            continue
-                        }
-                        val ms = minOf(requestedMs, totalDelayBudgetMs)
-                        totalDelayBudgetMs -= ms
-                        try {
-                            Thread.sleep(ms)
-                            executed += 1
-                        } catch (e: InterruptedException) {
-                            Log.w(TAG, "Automation delay interrupted", e)
-                            failed += 1
-                            break
-                        }
-                    }
-                    "volume_media" -> {
-                        try {
-                            val pct = (v1.toIntOrNull() ?: 50).coerceIn(0, 100)
-                            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                            val target = (maxVol * pct / 100.0).toInt().coerceIn(0, maxVol)
-                            am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-                            notes.add("媒体音量 ${pct}%")
-                            executed += 1
-                        } catch (e: Exception) {
-                            Log.w(TAG, "volume_media failed", e)
-                            notes.add("音量调整受限")
-                            failed += 1
-                        }
-                    }
-                    "ringer_mode" -> {
-                        try {
-                            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                            val mode = when (v1.lowercase()) {
-                                "silent" -> AudioManager.RINGER_MODE_SILENT
-                                "vibrate" -> AudioManager.RINGER_MODE_VIBRATE
-                                else -> AudioManager.RINGER_MODE_NORMAL
-                            }
-                            if (mode == AudioManager.RINGER_MODE_SILENT && !nm.isNotificationPolicyAccessGranted) {
-                                needsDndPerm = true
-                                failed += 1
-                                notes.add("静音需授予勿扰权限")
-                                runOnMainThreadSync {
-                                    val iPerm = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    appCtx.startActivity(iPerm)
-                                    true
-                                }
-                            } else {
-                                am.ringerMode = mode
-                                val lbl = when (mode) {
-                                    AudioManager.RINGER_MODE_SILENT -> "静音"
-                                    AudioManager.RINGER_MODE_VIBRATE -> "震动"
-                                    else -> "响铃"
-                                }
-                                notes.add("已切至$lbl")
-                                executed += 1
-                            }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "ringer_mode failed", e)
-                            notes.add("铃声切换受限")
-                            failed += 1
-                        }
-                    }
-                    "copy_text" -> {
-                        if (v1.isNotEmpty()) {
-                            val ok = runOnMainThreadSync {
-                                val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    ?: return@runOnMainThreadSync false
-                                cm.setPrimaryClip(ClipData.newPlainText("NFCVault", v1))
-                                true
-                            }
-                            if (ok) {
-                                notes.add("已复制文本")
-                                executed += 1
-                            } else {
-                                notes.add("复制文本失败")
-                                failed += 1
-                            }
-                        }
-                    }
-                    "toast" -> {
-                        if (v1.isNotEmpty()) {
-                            val ok = runOnMainThreadSync {
-                                Toast.makeText(appCtx, v1, Toast.LENGTH_SHORT).show()
-                                true
-                            }
-                            if (ok) executed += 1 else failed += 1
-                        }
-                    }
-                    "open_app" -> {
-                        if (v1.isNotEmpty()) {
-                            val launch = appCtx.packageManager.getLaunchIntentForPackage(v1)
-                            if (launch != null) {
-                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                val ok = runOnMainThreadSync {
-                                    appCtx.startActivity(launch)
-                                    true
-                                }
-                                if (ok) {
-                                    notes.add("启动 $v1")
-                                    executed += 1
-                                } else {
-                                    notes.add("启动 $v1 失败")
-                                    failed += 1
-                                }
-                            } else {
-                                notes.add("未安装 $v1")
-                                failed += 1
-                            }
-                        }
-                    }
-                    "open_url" -> {
-                        if (v1.isNotEmpty()) {
-                            val fixed = normalizeAllowedUrl(v1)
-                            if (fixed == null) {
-                                notes.add("已拦截不允许的链接")
-                                failed += 1
-                                continue
-                            }
-                            val ok = runOnMainThreadSync {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fixed)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                appCtx.startActivity(intent)
-                                true
-                            }
-                            if (ok) {
-                                notes.add("打开链接")
-                                executed += 1
-                            } else {
-                                notes.add("无法打开链接")
-                                failed += 1
-                            }
-                        }
-                    }
-                    "broadcast" -> {
-                        if (v1.isNotEmpty()) {
-                            try {
-                                val intent = Intent(v1).apply {
-                                    if (v2.isNotEmpty()) putExtra("nfcvault_payload", v2)
-                                }
-                                appCtx.sendBroadcast(intent)
-                                notes.add("已发广播")
-                                executed += 1
-                            } catch (e: Exception) {
-                                Log.w(TAG, "broadcast failed: $v1", e)
-                                notes.add("广播受限")
-                                failed += 1
-                            }
-                        }
-                    }
+                val shouldContinue = when (type) {
+                    "delay" -> executeDelayStep(v1, state)
+                    "volume_media" -> { executeVolumeMediaStep(appCtx, v1, state); true }
+                    "ringer_mode" -> { executeRingerModeStep(appCtx, v1, state); true }
+                    "copy_text" -> { executeCopyTextStep(appCtx, v1, state); true }
+                    "toast" -> { executeToastStep(appCtx, v1, state); true }
+                    "open_app" -> { executeOpenAppStep(appCtx, v1, state); true }
+                    "open_url" -> { executeOpenUrlStep(appCtx, v1, state); true }
+                    "broadcast" -> { executeBroadcastStep(appCtx, v1, v2, state); true }
+                    else -> true
                 }
+                if (!shouldContinue) break
             }
 
-            val summary = if (notes.isNotEmpty()) notes.joinToString(" · ") else "已执行 $executed 步"
+            val summary = if (state.notes.isNotEmpty()) state.notes.joinToString(" · ") else "已执行 ${state.executed} 步"
             val result = JSONObject().apply {
-                put("ok", executed > 0 && failed == 0 && !needsDndPerm)
-                put("executed", executed)
-                put("failed", failed)
+                put("ok", state.executed > 0 && state.failed == 0 && !state.needsDndPerm)
+                put("executed", state.executed)
+                put("failed", state.failed)
                 put("total", steps.length())
                 put("message", "「$title」$summary")
             }

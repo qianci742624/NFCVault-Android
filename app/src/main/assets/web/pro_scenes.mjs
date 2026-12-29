@@ -3,7 +3,7 @@
  * Unidirectional DAG Level 2 (extracted from pro_tools.mjs in v3.1.0 build 349).
  */
 import { bridge } from "./nfc.mjs";
-import { generateCardId } from "./app_state.mjs";
+import { generateCardId, normalizeBluetoothMac, validateBluetoothDeviceName } from "./app_state.mjs";
 import {
   PAYMENT_PROVIDER_CONFIG,
   buildFilamentTagPayload,
@@ -186,15 +186,15 @@ export function createProScenesController(ctx) {
 
   function buildBtOobCard(overrideName = "") {
     const mac = (el("tpl-bt-mac")?.value || "").trim();
-    const clean = mac.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+    const clean = normalizeBluetoothMac(mac);
     if (clean.length !== 12) {
       return reportSceneError("请输入 12 位十六进制蓝牙 MAC 地址（如 AA:BB:CC:DD:EE:FF）");
     }
-    const devName = (el("tpl-bt-devname")?.value || "").trim();
-    const devNameBytes = new TextEncoder().encode(devName).length;
-    if (devNameBytes > 60) {
-      return reportSceneError(`蓝牙设备名称过长（${devNameBytes}/60 字节），请缩短后再保存`);
+    const btNameCheck = validateBluetoothDeviceName(el("tpl-bt-devname")?.value);
+    if (!btNameCheck.ok) {
+      return reportSceneError(btNameCheck.error);
     }
+    const devName = btNameCheck.name;
     const b64 = bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "bluetooth", value1: clean, value2: devName }]), "") || "";
     if (!b64) {
       return reportSceneError("蓝牙 OOB 编码失败");

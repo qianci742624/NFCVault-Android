@@ -14,11 +14,8 @@ import org.json.JSONObject
  */
 object RawApduEngine {
 
-    private val NON_HEX_REGEX = Regex("[^0-9a-fA-F]")
-
     private fun parseHexCmd(line: String): ByteArray? {
-        val clean = line.replace(NON_HEX_REGEX, "")
-        if (clean.isEmpty() || clean.length % 2 != 0) return null
+        val clean = NdefHceService.parseStrictHexBytesString(line) ?: return null
         return ByteArray(clean.length / 2) { i ->
             clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         }

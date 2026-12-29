@@ -258,21 +258,33 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
 
         val syncSak = store.getSyncSakEnabled()
         val syncFullRf = store.getSyncFullRfEnabled()
-        val cleanSak = sakHex.replace(Regex("[^0-9a-fA-F]"), "")
-        val sakByte: Byte? = if ((syncSak || syncFullRf) && cleanSak.length == 2) {
-            cleanSak.toIntOrNull(16)?.toByte()
+        val sakByte: Byte? = if ((syncSak || syncFullRf) && sakHex.trim().isNotEmpty()) {
+            val cleanSak = NdefHceService.parseStrictHexBytesString(sakHex)
+                ?: return failJson("SAK 格式无效（仅支持 1 字节十六进制，如 08）")
+            if (cleanSak.length != 2) {
+                return failJson("SAK 长度无效（需为 2 位十六进制，如 08）")
+            }
+            cleanSak.toInt(16).toByte()
         } else null
 
-        val cleanAtqa = atqaHex.replace(Regex("[^0-9a-fA-F]"), "")
-        val atqaBytes: ByteArray? = if (syncFullRf && cleanAtqa.length == 4) {
+        val atqaBytes: ByteArray? = if (syncFullRf && atqaHex.trim().isNotEmpty()) {
+            val cleanAtqa = NdefHceService.parseStrictHexBytesString(atqaHex)
+                ?: return failJson("ATQA 格式无效（仅支持 2 字节十六进制，如 0004）")
+            if (cleanAtqa.length != 4) {
+                return failJson("ATQA 长度无效（需为 4 位十六进制，如 0004）")
+            }
             byteArrayOf(
                 cleanAtqa.substring(0, 2).toInt(16).toByte(),
                 cleanAtqa.substring(2, 4).toInt(16).toByte()
             )
         } else null
 
-        val cleanAts = atsHex.replace(Regex("[^0-9a-fA-F]"), "")
-        val atsBytes: ByteArray? = if (syncFullRf && cleanAts.isNotEmpty() && cleanAts.length % 2 == 0 && cleanAts.length <= 30) {
+        val atsBytes: ByteArray? = if (syncFullRf && atsHex.trim().isNotEmpty()) {
+            val cleanAts = NdefHceService.parseStrictHexBytesString(atsHex)
+                ?: return failJson("ATS 格式无效（仅支持偶数位十六进制字节）")
+            if (cleanAts.length > 30) {
+                return failJson("ATS 长度超过 15 字节上限")
+            }
             ByteArray(cleanAts.length / 2) { i -> cleanAts.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
         } else null
 

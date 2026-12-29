@@ -327,9 +327,9 @@ export function createLabController(ctx) {
         ndefBase64: b64,
       };
     }
-    const ssid = el("lab-wf-ssid").value.trim();
+    const ssid = el("lab-wf-ssid").value;
     const pass = el("lab-wf-pass").value;
-    if (!ssid) {
+    if (!ssid.trim()) {
       setLabStatus("lab-hce-status", "请填写 Wi-Fi 名称", "error");
       showToast("请填写 Wi-Fi 名称", true);
       return null;

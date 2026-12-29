@@ -6,6 +6,7 @@ import { renderQrSvg } from "./qr.mjs";
 import { bridge } from "./nfc.mjs";
 import { logError } from "./storage.mjs";
 import {
+  BT_NAME_MAX_BYTES,
   CARD_THEMES,
   CARD_THEME_HEX,
   copyTextFallback,
@@ -13,7 +14,10 @@ import {
   generateCardId,
   getDefaultCardTheme,
   isHexColor,
+  isValidAndroidPackage,
   kindLabel,
+  normalizeBluetoothMac,
+  normalizeUidInput,
 } from "./app_state.mjs";
 
 export const SHARE_QR_MAX_ENCODED_BYTES = 32 * 1024;
@@ -21,6 +25,22 @@ export const SHARE_QR_MAX_DECOMPRESSED_BYTES = 256 * 1024;
 export const SHARE_QR_ALLOWED_KINDS = Object.freeze([
   "url", "text", "wifi", "uid", "bluetooth", "vcard", "multi", "raw",
 ]);
+export const SHARE_QR_ALLOWED_MULTI_TYPES = Object.freeze([
+  "url", "text", "wifi", "bluetooth", "vcard", "tel", "sms", "mailto", "geo", "mime", "external",
+]);
+
+function truncateUtf8Bytes(raw, maxBytes) {
+  const enc = new TextEncoder();
+  let used = 0;
+  let out = "";
+  for (const ch of String(raw || "")) {
+    const size = enc.encode(ch).length;
+    if (used + size > maxBytes) break;
+    used += size;
+    out += ch;
+  }
+  return out;
+}
 
 export function isAllowedShareTheme(theme) {
   const t = String(theme || "").trim();
@@ -74,14 +94,14 @@ export async function inflateRawBounded(bytes, maxOutputBytes = SHARE_QR_MAX_DEC
       if (!value || !value.byteLength) continue;
       total += value.byteLength;
       if (total > maxOutputBytes) {
-        try { await reader.cancel("decompressed_limit_exceeded"); } catch {}
-        try { await writer.abort("decompressed_limit_exceeded"); } catch {}
+        try { await reader.cancel("decompressed_limit_exceeded"); } catch { /* stream already closed */ }
+        try { await writer.abort("decompressed_limit_exceeded"); } catch { /* stream already aborted */ }
         throw new Error(`分享码解压体积超过 ${Math.round(maxOutputBytes / 1024)} KB 安全上限，已拦截`);
       }
       chunks.push(value);
     }
   } finally {
-    try { reader.releaseLock(); } catch {}
+    try { reader.releaseLock(); } catch { /* lock already released */ }
     await writePromise;
   }
   const out = new Uint8Array(total);
@@ -118,7 +138,9 @@ export async function parseCardShareCodeRaw(raw, {
     throw new Error("分享码缺少卡号或 NDEF 数据");
   }
   const kind = SHARE_QR_ALLOWED_KINDS.includes(data.k) ? data.k : (data.d ? "text" : "uid");
-  const uid = data.u ? String(data.u).replace(/[^0-9a-fA-F:]/g, "").toUpperCase() : "";
+  const rawUid = data.u ? String(data.u) : "";
+  const uidRes = rawUid ? normalizeUidInput(rawUid) : { ok: true, uid: "" };
+  const uid = uidRes.ok ? uidRes.uid : "";
   const ndefBase64 = data.d ? String(data.d).trim() : "";
   let payloadText = "";
   let wifiPass = "";
@@ -136,6 +158,24 @@ export async function parseCardShareCodeRaw(raw, {
   const theme = isAllowedShareTheme(rawTheme)
     ? (isHexColor(rawTheme) ? rawTheme.toLowerCase() : rawTheme)
     : "glacier";
+  const rawAar = data.p ? String(data.p).trim().slice(0, 128) : "";
+  const aarPkg = isValidAndroidPackage(rawAar) ? rawAar : "";
+  const cleanBtMac = Array.isArray(data.b) && data.b[0] ? normalizeBluetoothMac(data.b[0]) : "";
+  const btMac = cleanBtMac ? cleanBtMac.replace(/(..)(?=.)/g, "$1:") : "";
+  const btName = Array.isArray(data.b) && data.b[1]
+    ? truncateUtf8Bytes(String(data.b[1]).trim(), BT_NAME_MAX_BYTES)
+    : "";
+  const filteredMultiRecords = Array.isArray(data.r)
+    ? data.r.slice(0, 6)
+        .filter((x) => x && typeof x === "object" && SHARE_QR_ALLOWED_MULTI_TYPES.includes(String(x.type || "").toLowerCase()))
+        .map((x) => ({
+          type: String(x.type).toLowerCase(),
+          value1: String(x.value1 || "").slice(0, 256),
+          value2: String(x.value2 || "").slice(0, 256),
+          value3: String(x.value3 || "").slice(0, 128),
+          value4: String(x.value4 || "").slice(0, 128),
+        }))
+    : [];
   return {
     id: generateCardId(),
     name: String(data.n || "导入的卡片").slice(0, 60),
@@ -144,18 +184,10 @@ export async function parseCardShareCodeRaw(raw, {
     uid,
     sak: data.s ? String(data.s).slice(0, 8) : "",
     atqa: data.a ? String(data.a).slice(0, 12) : "",
-    aarPkg: data.p ? String(data.p).trim().slice(0, 128) : "",
-    btMac: Array.isArray(data.b) && data.b[0] ? String(data.b[0]).replace(/[^0-9a-fA-F:]/g, "").toUpperCase().slice(0, 17) : "",
-    btName: Array.isArray(data.b) && data.b[1] ? String(data.b[1]).trim().slice(0, 48) : "",
-    multiRecords: Array.isArray(data.r)
-      ? data.r.slice(0, 6).filter((x) => x && typeof x === "object").map((x) => ({
-          type: String(x.type || "url").slice(0, 16),
-          value1: String(x.value1 || "").slice(0, 256),
-          value2: String(x.value2 || "").slice(0, 256),
-          value3: String(x.value3 || "").slice(0, 128),
-          value4: String(x.value4 || "").slice(0, 128),
-        }))
-      : null,
+    aarPkg,
+    btMac,
+    btName,
+    multiRecords: filteredMultiRecords.length > 0 ? filteredMultiRecords : null,
     ndefBase64,
     payloadText,
     wifiPass,

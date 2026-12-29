@@ -96,7 +96,7 @@ object NtagHardwareEngine {
     }
 
     private fun parseFixedHex(input: String, expectedLen: Int): ByteArray? {
-        val clean = input.replace(Regex("[^0-9a-fA-F]"), "")
+        val clean = NdefHceService.parseStrictHexBytesString(input) ?: return null
         if (clean.length != expectedLen * 2) return null
         return ByteArray(expectedLen) { i ->
             clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
