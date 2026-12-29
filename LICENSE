@@ -1,12 +1,21 @@
-NFCVault X 专有许可
+MIT License
 
-版权所有 (c) 2026 qianci742624。保留所有权利。
+Copyright (c) 2026 qianci742624
 
-本软件（包括源代码与二进制发行包）为专有软件。未经版权所有者事先书面许可，
-任何人不得使用、复制、修改、合并、发布、分发、再许可、出售本软件的副本，
-也不得将本软件用于任何商业或非商业用途。
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-本仓库公开展示仅供查看，不构成任何许可授予。
-此前以 MIT 许可证发布的版本，仍按其发布时的 MIT 条款执行，不受本许可影响。
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-本软件按"原样"提供，不提供任何形式的明示或暗示保证。
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

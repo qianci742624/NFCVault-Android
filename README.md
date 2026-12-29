@@ -88,7 +88,7 @@ app/src/main/
 
 ## 许可证
 
-专有许可，保留所有权利，详见 [LICENSE](LICENSE)。未经书面许可不得使用、复制、修改或分发。
+[MIT](LICENSE)
 
 ## 第三方开源组件
 
