@@ -124,7 +124,8 @@ object NdefCodec {
         }
         val cleanUrl = sanitizeVcardField(url)
         if (cleanUrl.isNotEmpty()) {
-            sb.append("URL:").append(cleanUrl).append("\r\n")
+            val safeUrl = UriSafetyPolicy.normalizeAllowedUri(cleanUrl, allowInternal = false)
+            sb.append("URL:").append(safeUrl).append("\r\n")
         }
         sb.append("END:VCARD")
         return sb.toString()
@@ -487,8 +488,6 @@ object NdefCodec {
                 maxSize = maxSize,
                 writable = writable,
                 sakHex = sakHex,
-                atqaHex = atqaHex,
-                atsHex = atsHex,
                 techs = techs,
                 chipModel = preChipModel,
                 ntagCounter = -1

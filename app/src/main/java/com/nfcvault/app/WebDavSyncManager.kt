@@ -11,6 +11,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -78,8 +79,13 @@ class WebDavSyncManager(context: Context) {
         }
     }
 
-    private fun protectSecret(plain: String): String {
-        if (plain.isEmpty()) return ""
+    private fun evictCachedKeystoreKey() {
+        synchronized(keystoreKeyLock) {
+            cachedKeystoreKey = null
+        }
+    }
+
+    private fun protectSecretOnce(plain: String): String {
         val key = getOrCreateKeystoreKey()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
@@ -92,6 +98,23 @@ class WebDavSyncManager(context: Context) {
         return Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
+    private fun protectSecret(plain: String): String {
+        if (plain.isEmpty()) return ""
+        return try {
+            protectSecretOnce(plain)
+        } catch (e: GeneralSecurityException) {
+            evictCachedKeystoreKey()
+            protectSecretOnce(plain)
+        }
+    }
+
+    private fun unprotectSecretOnce(iv: ByteArray, ct: ByteArray): String {
+        val key = getOrCreateKeystoreKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(ct), Charsets.UTF_8)
+    }
+
     private fun unprotectSecret(encoded: String?): String {
         if (encoded.isNullOrEmpty()) return ""
         return try {
@@ -101,10 +124,12 @@ class WebDavSyncManager(context: Context) {
             if (ivLen <= 0 || combined.size <= 1 + ivLen) throw IllegalStateException("WebDAV 加密凭据 IV 异常")
             val iv = combined.copyOfRange(1, 1 + ivLen)
             val ct = combined.copyOfRange(1 + ivLen, combined.size)
-            val key = getOrCreateKeystoreKey()
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ct), Charsets.UTF_8)
+            try {
+                unprotectSecretOnce(iv, ct)
+            } catch (e: GeneralSecurityException) {
+                evictCachedKeystoreKey()
+                unprotectSecretOnce(iv, ct)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Keystore secret decryption failed", e)
             throw IllegalStateException("WebDAV 加密凭据解密失败（Keystore 密钥可能已变更），请重新输入凭据并保存", e)

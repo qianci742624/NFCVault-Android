@@ -29,7 +29,7 @@ class WalletWidgetProvider : AppWidgetProvider() {
                     val locked = AppLockManager(appCtx).requiresUnlockForAction(isSafeDeactivation = false)
                     val activeHceId = store.getActiveHceCardId()
                     val activeHceName = store.getActiveHceCardName()
-                    val topCards = if (locked) emptyList() else pickTopCards(store)
+                    val topCards = pickTopCards(store)
                     for (widgetId in idsCopy) {
                         updateSingleWidget(appCtx, appWidgetManager, widgetId, locked, activeHceId, activeHceName, topCards)
                     }
@@ -115,6 +115,10 @@ class WalletWidgetProvider : AppWidgetProvider() {
         if (topCards.isEmpty()) {
             views.setViewVisibility(R.id.widget_row_1, View.GONE)
             views.setViewVisibility(R.id.widget_row_2, View.GONE)
+            views.setTextViewText(
+                R.id.widget_empty,
+                if (locked) "应用已锁定，点此打开卡包" else "暂无可快捷使用的卡片，点此打开卡包"
+            )
             views.setViewVisibility(R.id.widget_empty, View.VISIBLE)
         } else {
             views.setViewVisibility(R.id.widget_empty, View.GONE)
@@ -173,6 +177,7 @@ class WalletWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
+        private const val TAG = "WalletWidgetProvider"
         const val ACTION_STOP_HCE = "com.nfcvault.app.WIDGET_STOP_HCE"
         const val ACTION_LOCK_TIMEOUT_REFRESH = "com.nfcvault.app.ACTION_LOCK_TIMEOUT_REFRESH"
         private const val LOCK_REFRESH_REQUEST_CODE = 909
@@ -195,7 +200,7 @@ class WalletWidgetProvider : AppWidgetProvider() {
                     pi
                 )
             } catch (e: Exception) {
-                Log.w("WalletWidgetProvider", "scheduleLockTimeoutRefresh failed", e)
+                Log.w(TAG, "scheduleLockTimeoutRefresh failed", e)
             }
         }
 
@@ -213,7 +218,7 @@ class WalletWidgetProvider : AppWidgetProvider() {
                 am.cancel(pi)
                 pi.cancel()
             } catch (e: Exception) {
-                Log.w("WalletWidgetProvider", "cancelLockTimeoutRefresh failed", e)
+                Log.w(TAG, "cancelLockTimeoutRefresh failed", e)
             }
         }
 
@@ -292,7 +297,7 @@ class WalletWidgetProvider : AppWidgetProvider() {
                     appCtx.sendBroadcast(intent)
                 }
             } catch (e: Exception) {
-                Log.w("WalletWidgetProvider", "requestUpdate failed", e)
+                Log.w(TAG, "requestUpdate failed", e)
             }
         }
     }

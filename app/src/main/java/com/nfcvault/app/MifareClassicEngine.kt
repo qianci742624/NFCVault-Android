@@ -122,6 +122,7 @@ object MifareClassicEngine {
         var keyBBytes: ByteArray?,
         var activeIsKeyB: Boolean,
         var keyBProbed: Boolean,
+        var hitKeyLimit: Boolean = false,
     )
 
     private fun probeKeyB(
@@ -218,9 +219,11 @@ object MifareClassicEngine {
         var foundA = ""
         var foundABytes: ByteArray? = null
         var tries = 0
+        var hitLimit = false
 
         for (k in keys) {
             if (tries >= maxTries || System.nanoTime() > deadlineNs) {
+                hitLimit = true
                 Log.w(TAG, "Sector $sector KeyA probe stopped at limit (tries=$tries)")
                 break
             }
@@ -254,6 +257,7 @@ object MifareClassicEngine {
         val foundBBytes = probeKeyB(mc, sector, keys, deadlineNs, remainingTries)
         val foundB = if (foundBBytes != null) NdefCodec.bytesToHex(foundBBytes, "") else ""
 
+        if (foundBBytes == null && keys.size > maxTries) hitLimit = true
         return SectorAuthInfo(
             ok = foundBBytes != null,
             foundA = "",
@@ -262,6 +266,7 @@ object MifareClassicEngine {
             keyBBytes = foundBBytes,
             activeIsKeyB = foundBBytes != null,
             keyBProbed = true,
+            hitKeyLimit = hitLimit,
         )
     }
 
@@ -292,11 +297,13 @@ object MifareClassicEngine {
             val rawOut = ByteArrayOutputStream(sizeBytes)
             var unlockedSectors = 0
             var unreadBlocks = 0
+            var limitedSectors = 0
 
             for (sec in 0 until sectorCount) {
                 val firstBlock = mc.sectorToBlock(sec)
                 val blocksInSector = mc.getBlockCountInSector(sec)
                 val auth = authSector(mc, sec, keys)
+                if (auth.hitKeyLimit) limitedSectors += 1
                 val ok = auth.ok
                 val blocksArr = JSONArray()
 
@@ -383,7 +390,8 @@ object MifareClassicEngine {
                 put(
                     "message",
                     "已读取 M1 ${sizeBytes}B：成功解密 $unlockedSectors / $sectorCount 个扇区" +
-                        if (unreadBlocks > 0) "（$unreadBlocks 个未解密/读取失败块已标注）" else ""
+                        (if (unreadBlocks > 0) "（$unreadBlocks 个未解密/读取失败块已标注）" else "") +
+                        (if (limitedSectors > 0) "（$limitedSectors 个扇区已达单扇区试错上限）" else "")
                 )
             }
         } catch (e: Exception) {

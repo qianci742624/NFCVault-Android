@@ -62,8 +62,9 @@ object LocalTriggerEngine {
                 String(rec.type, StandardCharsets.US_ASCII) == "android.com:pkg"
         }?.let { String(it.payload, StandardCharsets.UTF_8).trim() }?.takeIf { it.isNotEmpty() }
 
-        val primary = ndefMessage?.records?.firstOrNull()
-        if (primary != null && ndefMessage != null) {
+        if (ndefMessage != null) {
+            val primary = ndefMessage.records.firstOrNull()
+            if (primary != null) {
             when (primary.tnf) {
                 NdefRecord.TNF_WELL_KNOWN -> {
                     if (primary.type.contentEquals(NdefRecord.RTD_URI)) {
@@ -102,6 +103,7 @@ object LocalTriggerEngine {
                     val extUri = Uri.parse("vnd.android.nfc://ext/$extType")
                     return launchUriSticker(context, extUri, ndefMessage, uidBytes, aarPkg)
                 }
+            }
             }
         }
 

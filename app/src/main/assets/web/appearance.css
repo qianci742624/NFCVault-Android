@@ -21,7 +21,7 @@ button { -webkit-tap-highlight-color:transparent; }
 @media (max-width:719.98px) and (orientation:portrait), (max-width:559.98px) {
   .in-detail .topbar { display:none; }
   .in-detail .shell { padding-top:0; padding-bottom:calc(38px + var(--safe-bottom)); }
-  .in-detail #settings-sheet .sheet-head { padding-top:calc(var(--safe-top) + 12px); padding-bottom:12px; }
+  .in-detail #settings-sheet .sheet-head { padding-top:calc(var(--safe-top) + 6px); padding-bottom:8px; }
 
   .shell { padding-bottom:calc(116px + var(--safe-bottom)); }
   .topbar-inner { height:58px; }

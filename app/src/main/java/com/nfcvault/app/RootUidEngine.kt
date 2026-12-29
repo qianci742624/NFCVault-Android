@@ -56,38 +56,48 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             val process = ProcessBuilder("su", "-c", "sh")
                 .redirectErrorStream(false)
                 .start()
+            val outBuf = StringBuilder()
+            val errBuf = StringBuilder()
+            val tOut = Thread({
+                try {
+                    BufferedReader(InputStreamReader(process.inputStream)).useLines { lines ->
+                        lines.forEach { line ->
+                            if (outBuf.length < MAX_SU_OUTPUT_CHARS) {
+                                val remain = MAX_SU_OUTPUT_CHARS - outBuf.length
+                                outBuf.append(line.take(remain)).append('\n')
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    /* stream closed on timeout or destroy */
+                }
+            }, "nfcvault-su-out").apply { isDaemon = true }
+            val tErr = Thread({
+                try {
+                    BufferedReader(InputStreamReader(process.errorStream)).useLines { lines ->
+                        lines.forEach { line ->
+                            if (errBuf.length < MAX_SU_OUTPUT_CHARS) {
+                                val remain = MAX_SU_OUTPUT_CHARS - errBuf.length
+                                errBuf.append(line.take(remain)).append('\n')
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    /* stream closed on timeout or destroy */
+                }
+            }, "nfcvault-su-err").apply { isDaemon = true }
+            tOut.start()
+            tErr.start()
             process.outputStream.bufferedWriter().use { writer ->
                 writer.write(script)
                 writer.write("\nexit\n")
                 writer.flush()
             }
-            val outBuf = StringBuilder()
-            val errBuf = StringBuilder()
-            val tOut = Thread {
-                BufferedReader(InputStreamReader(process.inputStream)).useLines { lines ->
-                    lines.forEach { line ->
-                        if (outBuf.length < MAX_SU_OUTPUT_CHARS) {
-                            val remain = MAX_SU_OUTPUT_CHARS - outBuf.length
-                            outBuf.append(line.take(remain)).append('\n')
-                        }
-                    }
-                }
-            }
-            val tErr = Thread {
-                BufferedReader(InputStreamReader(process.errorStream)).useLines { lines ->
-                    lines.forEach { line ->
-                        if (errBuf.length < MAX_SU_OUTPUT_CHARS) {
-                            val remain = MAX_SU_OUTPUT_CHARS - errBuf.length
-                            errBuf.append(line.take(remain)).append('\n')
-                        }
-                    }
-                }
-            }
-            tOut.start()
-            tErr.start()
             val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!finished) {
                 process.destroyForcibly()
+                tOut.interrupt()
+                tErr.interrupt()
                 return ShellResult(-1, outBuf.toString().trim(), "Root 命令执行超时")
             }
             tOut.join(1000)
@@ -270,16 +280,17 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             ?: return failJson("配置文件中未解析到合法的 NXP_CORE_CONF 块，已中止写入。\n" + logs.joinToString("\n"))
 
         val localStage = File(context.cacheDir, "patched_libnfc.conf")
-        localStage.writeText(patchedText, Charsets.UTF_8)
-
         val wasNfcEnabled = NfcAdapter.getDefaultAdapter(context)?.isEnabled != false
-        val quotedTarget = shellSingleQuote(targetPath)
-        val quotedPrev = shellSingleQuote(if (prevMounted != targetPath) prevMounted else "")
-        val quotedStage = shellSingleQuote(localStage.absolutePath)
-        val mountScript = buildApplyMountScript(quotedTarget, quotedPrev, quotedStage, restoreNfcOnFail = wasNfcEnabled)
-
-        val res = runSu(mountScript, 18)
-        localStage.delete()
+        val res = try {
+            localStage.writeText(patchedText, Charsets.UTF_8)
+            val quotedTarget = shellSingleQuote(targetPath)
+            val quotedPrev = shellSingleQuote(if (prevMounted != targetPath) prevMounted else "")
+            val quotedStage = shellSingleQuote(localStage.absolutePath)
+            val mountScript = buildApplyMountScript(quotedTarget, quotedPrev, quotedStage, restoreNfcOnFail = wasNfcEnabled)
+            runSu(mountScript, 18)
+        } finally {
+            localStage.delete()
+        }
 
         if (res.exitCode != 0 || !res.stdout.contains("BIND_OK")) {
             invalidateCache()

@@ -100,6 +100,21 @@ object AutomationEngine {
                 "open_app" -> if (v1.isNotEmpty() && !PACKAGE_NAME_REGEX.matches(v1)) {
                     return "第 ${i + 1} 步目标应用包名格式无效"
                 }
+                "delay" -> if (v1.isNotEmpty()) {
+                    val sec = v1.toDoubleOrNull()
+                    if (sec == null || !sec.isFinite() || sec < 0.2 || sec > 10.0) {
+                        return "第 ${i + 1} 步延时范围无效（仅支持 0.2–10 秒）"
+                    }
+                }
+                "volume_media" -> if (v1.isNotEmpty()) {
+                    val pct = v1.toIntOrNull()
+                    if (pct == null || pct !in 0..100) {
+                        return "第 ${i + 1} 步媒体音量百分比无效（仅支持 0–100）"
+                    }
+                }
+                "ringer_mode" -> if (v1.isNotEmpty() && v1.lowercase() !in setOf("normal", "vibrate", "silent")) {
+                    return "第 ${i + 1} 步响铃模式无效（仅支持 normal / vibrate / silent）"
+                }
             }
         }
         return null
@@ -273,8 +288,8 @@ object AutomationEngine {
         if (verifyErr != null) {
             return false to verifyErr
         }
-        executeStepsAsync(context, preview.stepsJson, preview.title, executor, onComplete)
-        return true to ""
+        val queued = executeStepsAsync(context, preview.stepsJson, preview.title, executor, onComplete)
+        return if (queued) true to "" else false to "自动化任务队列繁忙，请稍后再试"
     }
 
     fun executeByCardId(
@@ -294,8 +309,7 @@ object AutomationEngine {
                 if (c.optString("kind", "") != "auto") return false
                 val steps = c.optJSONArray("autoSteps") ?: return false
                 val title = c.optString("name", "组合任务")
-                executeStepsAsync(context, steps.toString(), title, executor, onComplete)
-                return true
+                return executeStepsAsync(context, steps.toString(), title, executor, onComplete)
             }
         }
         return false
@@ -307,7 +321,7 @@ object AutomationEngine {
         title: String,
         executor: ExecutorService,
         onComplete: ((JSONObject) -> Unit)? = null
-    ) {
+    ): Boolean {
         val appCtx = context.applicationContext
         val task = Runnable {
             val steps = try { JSONArray(stepsJson) } catch (e: Exception) {
@@ -516,12 +530,13 @@ object AutomationEngine {
                 }
             }
         }
-        try {
-            if (!executor.isShutdown) {
-                executor.execute(task)
-            }
+        return try {
+            if (executor.isShutdown) return false
+            executor.execute(task)
+            true
         } catch (e: RejectedExecutionException) {
             Log.w(TAG, "Automation executor rejected task", e)
+            false
         }
     }
 }

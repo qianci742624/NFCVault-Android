@@ -825,6 +825,9 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(layoutsCss.includes('[data-panel="read"] > .panel-masthead'), true, "portrait read masthead must be unified sticky");
   assert.equal(layoutsCss.includes('[data-panel="write"] > .panel-masthead'), true, "portrait write masthead must be unified sticky");
   assert.equal(stylesCss.includes(".sheet-head.tool-detail-head::before"), true, "tool detail header must use 7-stop gradient fade");
+  assert.equal(layoutsCss.includes("padding: calc(var(--safe-top) + 6px) 2px 8px;"), true, "portrait 4-tab headers must share compact safe-top + 6px padding");
+  assert.equal(layoutsCss.includes("min-height: 44px;"), true, "portrait 4-tab headers must share unified 44px row height");
+  assert.match(layoutsCss, /\.pane-primary\s*\{\s*gap:\s*0;/, "portrait cards pane must zero flex gap so collapsed filter bar adds no blank space");
   const ci = readCached(".github/workflows/build-apk.yml");
   assert.equal(ci.includes("node --test tests/stability_refactor.test.mjs"), true);
   assert.equal(ci.includes("./gradlew"), true);

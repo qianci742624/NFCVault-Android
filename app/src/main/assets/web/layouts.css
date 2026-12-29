@@ -98,6 +98,18 @@ html:not([data-motion="off"]) #layout-bar button.soft-down {
     z-index: 20;
   }
 
+  .pane-primary {
+    gap: 0;
+  }
+
+  .pane-primary > #nfc-off-banner {
+    margin-bottom: 12px;
+  }
+
+  .pane-primary > #wallet-stack {
+    padding-top: 0;
+  }
+
   .pane-primary > .masthead,
   [data-panel="read"] > .panel-masthead,
   [data-panel="write"] > .panel-masthead,
@@ -105,12 +117,28 @@ html:not([data-motion="off"]) #layout-bar button.soft-down {
     position: sticky;
     top: 0;
     z-index: 25;
-    margin-bottom: 10px;
-    padding: calc(var(--safe-top) + 12px) 2px 12px;
+    margin-bottom: 8px;
+    padding: calc(var(--safe-top) + 6px) 2px 8px;
+    align-items: center;
     background: transparent;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     isolation: isolate;
+  }
+
+  .pane-primary > .masthead .header-line,
+  [data-panel="read"] > .panel-masthead .header-line,
+  [data-panel="write"] > .panel-masthead .header-line,
+  #settings-sheet:not(.is-open) > .sheet-head h3 {
+    min-height: 44px;
+    align-items: center;
+    line-height: 1.1;
+  }
+
+  .pane-primary > .masthead h1,
+  [data-panel="read"] > .panel-masthead h1,
+  [data-panel="write"] > .panel-masthead h1 {
+    line-height: 1.1;
   }
 
   .pane-primary > .masthead::before,

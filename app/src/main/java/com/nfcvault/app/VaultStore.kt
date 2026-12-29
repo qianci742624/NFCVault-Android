@@ -9,6 +9,7 @@ import android.util.Log
 import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -96,11 +97,23 @@ internal class AndroidKeystoreVaultCipher(
         }
     }
 
-    override fun encrypt(plain: ByteArray): ByteArray =
-        VaultStorageCodec.sealWithKey(plain, getOrCreateKey())
+    private fun evictCachedKey() {
+        keyCache.remove(keyAlias)
+    }
 
-    override fun decrypt(blob: ByteArray): ByteArray =
+    override fun encrypt(plain: ByteArray): ByteArray = try {
+        VaultStorageCodec.sealWithKey(plain, getOrCreateKey())
+    } catch (e: GeneralSecurityException) {
+        evictCachedKey()
+        VaultStorageCodec.sealWithKey(plain, getOrCreateKey())
+    }
+
+    override fun decrypt(blob: ByteArray): ByteArray = try {
         VaultStorageCodec.openWithKey(blob, getOrCreateKey())
+    } catch (e: GeneralSecurityException) {
+        evictCachedKey()
+        VaultStorageCodec.openWithKey(blob, getOrCreateKey())
+    }
 
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"

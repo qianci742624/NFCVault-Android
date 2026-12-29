@@ -4300,8 +4300,8 @@ section.surface.read-history-card {
   z-index: 6;
   background: transparent;
   isolation: isolate;
-  padding: calc(var(--safe-top) + 12px) 0 12px;
-  margin: 0 0 12px;
+  padding: calc(var(--safe-top) + 6px) 0 8px;
+  margin: 0 0 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;

@@ -137,6 +137,15 @@ export function createProAutomationController(ctx) {
       setStatus("multi-status", "请至少填写一条记录或 AAR 应用包名", "error");
       return null;
     }
+    for (const r of valid) {
+      if (r.type === "bluetooth" && r.value2) {
+        const btNameBytes = new TextEncoder().encode(r.value2.trim()).length;
+        if (btNameBytes > 60) {
+          setStatus("multi-status", `蓝牙设备名称过长（${btNameBytes}/60 字节），请缩短后再保存`, "error");
+          return null;
+        }
+      }
+    }
     const b64 = bridge?.encodeMultiNdef?.(JSON.stringify(valid), aar) || "";
     if (!b64) {
       setStatus("multi-status", "复合 NDEF 编码失败，请检查 MAC/链接格式", "error");

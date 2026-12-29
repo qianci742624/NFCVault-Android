@@ -21,8 +21,6 @@ object TagDiagnosticsEngine {
         maxSize: Int,
         writable: Boolean,
         sakHex: String,
-        atqaHex: String,
-        atsHex: String,
         techs: List<String>,
         chipModel: String,
         ntagCounter: Int

@@ -33,20 +33,51 @@ object NtagHardwareEngine {
     internal val SPEC_213 = NtagSpec("NTAG213", 45, 4, 39, 40, 41, 42, 43, 44)
     internal val SPEC_215 = NtagSpec("NTAG215", 135, 4, 129, 130, 131, 132, 133, 134)
     internal val SPEC_216 = NtagSpec("NTAG216", 231, 4, 225, 226, 227, 228, 229, 230)
+    internal val SPEC_UL_EV1_48  = NtagSpec("MIFARE Ultralight EV1 (48B)", 20, 4, 15, -1, 16, 17, 18, 19)
+    internal val SPEC_UL_EV1_128 = NtagSpec("MIFARE Ultralight EV1 (128B)", 41, 4, 35, 36, 37, 38, 39, 40)
     internal val SPEC_UL  = NtagSpec("MIFARE Ultralight / 兼容", 16, 4, 15, -1, -1, -1, -1, -1)
+
+    private val KNOWN_DUMP_USER_END = mapOf(
+        16 to 15,    // MIFARE Ultralight
+        20 to 15,    // MIFARE Ultralight EV1 (48B)
+        41 to 35,    // MIFARE Ultralight EV1 (128B)
+        45 to 39,    // NTAG213
+        135 to 129,  // NTAG215
+        231 to 225,  // NTAG216
+    )
 
     private val secureRandom = SecureRandom()
 
     internal fun resolveSpecFromGetVersion(ver: ByteArray?): SpecDetectResult {
-        if (ver != null && ver.size >= 8 && (ver[2].toInt() and 0xFF) == 0x04) {
+        if (ver != null && ver.size >= 8) {
+            val vendorId = ver[1].toInt() and 0xFF
+            val prodType = ver[2].toInt() and 0xFF
             val storageCode = ver[6].toInt() and 0xFF
-            return when (storageCode) {
-                0x0F -> SpecDetectResult(SPEC_213)
-                0x11 -> SpecDetectResult(SPEC_215)
-                0x13 -> SpecDetectResult(SPEC_216)
-                else -> SpecDetectResult(
+            if (vendorId == 0x04 && prodType == 0x04) {
+                return when (storageCode) {
+                    0x0F -> SpecDetectResult(SPEC_213)
+                    0x11 -> SpecDetectResult(SPEC_215)
+                    0x13 -> SpecDetectResult(SPEC_216)
+                    else -> SpecDetectResult(
+                        null,
+                        "无法识别该 NTAG 芯片存储容量码（0x${String.format("%02X", storageCode)}），已中止操作以防越界损坏"
+                    )
+                }
+            }
+            if (vendorId == 0x04 && prodType == 0x03) {
+                return when (storageCode) {
+                    0x0B -> SpecDetectResult(SPEC_UL_EV1_48)
+                    0x0E -> SpecDetectResult(SPEC_UL_EV1_128)
+                    else -> SpecDetectResult(
+                        null,
+                        "无法识别该 Ultralight EV1 存储容量码（0x${String.format("%02X", storageCode)}），已中止操作以防越界损坏"
+                    )
+                }
+            }
+            if (vendorId != 0x04) {
+                return SpecDetectResult(
                     null,
-                    "无法识别该 NTAG 芯片存储容量码（0x${String.format("%02X", storageCode)}），已中止操作以防越界损坏"
+                    "无法识别非 NXP 芯片的 GET_VERSION 厂商码（0x${String.format("%02X", vendorId)}），已中止操作以防越界损坏"
                 )
             }
         }
@@ -429,9 +460,15 @@ object NtagHardwareEngine {
     }
 
     internal fun hasOverflowNonZeroData(dumpBytes: ByteArray, userEnd: Int): Boolean {
+        val dumpPages = dumpBytes.size / 4
+        if (dumpPages - 1 <= userEnd) return false
+        // Standard full-chip dumps include factory non-zero lock/CFG/PWD pages after sourceUserEnd;
+        // only inspect user-data pages in (userEnd + 1)..sourceUserEnd. Non-standard dump sizes check to end.
+        val sourceUserEnd = KNOWN_DUMP_USER_END[dumpPages] ?: (dumpPages - 1)
+        if (sourceUserEnd <= userEnd) return false
         val overflowStart = (userEnd + 1) * 4
-        if (overflowStart >= dumpBytes.size) return false
-        return (overflowStart until dumpBytes.size).any { dumpBytes[it].toInt() != 0 }
+        val overflowEnd = minOf(dumpBytes.size, (sourceUserEnd + 1) * 4)
+        return (overflowStart until overflowEnd).any { dumpBytes[it].toInt() != 0 }
     }
 
     private fun fail(msg: String): JSONObject = JSONObject().apply {

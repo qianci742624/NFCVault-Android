@@ -1138,7 +1138,27 @@ class SecurityHardeningTest {
 
     @Test
     fun ntagHardwareEngineOverflowBoundaryAndUnknownStorageCode() {
-        // Boundary: dumpPages = 44 (176 bytes), userEnd = 39 -> page 40..43 non-zero MUST be detected!
+        // 1. Realistic full-chip NTAG213/215/216 dumps with factory non-zero DYN_LOCK(0xBD)/CFG0(0xFF)/CFG1(0x05)/PWD(0xFF)
+        //    written back to the SAME chip model MUST be allowed (no false positive!)
+        for ((pages, userEnd) in listOf(45 to 39, 135 to 129, 231 to 225)) {
+            val realDump = ByteArray(pages * 4)
+            realDump[(userEnd + 1) * 4 + 3] = 0xBD.toByte() // DYN_LOCK
+            realDump[(userEnd + 2) * 4 + 3] = 0xFF.toByte() // CFG0 AUTH0=FF
+            realDump[(userEnd + 3) * 4] = 0x05              // CFG1 ACCESS
+            for (k in 0..3) realDump[(userEnd + 4) * 4 + k] = 0xFF.toByte() // PWD default
+            assertFalse(
+                "Same-model full dump ($pages pages, userEnd=$userEnd) with factory non-zero system pages must NOT be blocked",
+                NtagHardwareEngine.hasOverflowNonZeroData(realDump, userEnd = userEnd)
+            )
+        }
+
+        // 2. Full NTAG215 dump (135p) with real user data at page 42 written to NTAG213 (userEnd=39) MUST be blocked
+        val dump215Overflow = ByteArray(135 * 4)
+        dump215Overflow[42 * 4] = 0x55
+        dump215Overflow[130 * 4 + 3] = 0xBD.toByte()
+        assertTrue(NtagHardwareEngine.hasOverflowNonZeroData(dump215Overflow, userEnd = 39))
+
+        // 3. Non-standard boundary dumpPages=44 / userEnd=39 with non-zero bytes in page 40..43 MUST be detected
         val dump44 = ByteArray(44 * 4)
         dump44[40 * 4] = 0x11
         assertTrue(
@@ -1151,19 +1171,23 @@ class SecurityHardeningTest {
             "Boundary dumpPages=44/userEnd=39 with non-zero byte at final page 43 must be flagged",
             NtagHardwareEngine.hasOverflowNonZeroData(dump44Last, userEnd = 39)
         )
-        val dump44Zero = ByteArray(44 * 4)
-        assertFalse(NtagHardwareEngine.hasOverflowNonZeroData(dump44Zero, userEnd = 39))
+        assertFalse(NtagHardwareEngine.hasOverflowNonZeroData(ByteArray(44 * 4), userEnd = 39))
 
-        // Unknown NTAG storage code (e.g. 0x17) must abort with error instead of defaulting to NTAG213
-        val unknownVer = byteArrayOf(0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x17, 0x03)
-        val unknownRes = NtagHardwareEngine.resolveSpecFromGetVersion(unknownVer)
+        // 4. Unknown NTAG storage code (0x17) & non-NXP vendor ID (0x02) must abort with error
+        val unknownRes = NtagHardwareEngine.resolveSpecFromGetVersion(byteArrayOf(0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x17, 0x03))
         assertNull(unknownRes.spec)
         assertTrue(unknownRes.error.contains("0x17"))
 
-        // Known NTAG213/215/216 still resolve accurately
+        val nonNxpRes = NtagHardwareEngine.resolveSpecFromGetVersion(byteArrayOf(0x00, 0x02, 0x04, 0x02, 0x01, 0x00, 0x0F, 0x03))
+        assertNull("Non-NXP vendor ID must not be misidentified as NTAG213", nonNxpRes.spec)
+        assertTrue(nonNxpRes.error.contains("0x02"))
+
+        // 5. Known NTAG213/215/216 & Ultralight EV1 resolve accurately
         assertEquals("NTAG213", NtagHardwareEngine.resolveSpecFromGetVersion(byteArrayOf(0, 4, 4, 2, 1, 0, 0x0F, 3)).spec?.model)
         assertEquals("NTAG215", NtagHardwareEngine.resolveSpecFromGetVersion(byteArrayOf(0, 4, 4, 2, 1, 0, 0x11, 3)).spec?.model)
         assertEquals("NTAG216", NtagHardwareEngine.resolveSpecFromGetVersion(byteArrayOf(0, 4, 4, 2, 1, 0, 0x13, 3)).spec?.model)
+        assertEquals(15, NtagHardwareEngine.resolveSpecFromGetVersion(byteArrayOf(0, 4, 3, 1, 1, 0, 0x0B, 3)).spec?.userEnd)
+        assertEquals(35, NtagHardwareEngine.resolveSpecFromGetVersion(byteArrayOf(0, 4, 3, 1, 1, 0, 0x0E, 3)).spec?.userEnd)
     }
 
     @Test
@@ -1245,10 +1269,29 @@ class SecurityHardeningTest {
             "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
             "tel:13800138000",
             "nfcvault://auto/card1",
+            "homeassistant://navigate/lovelace",
+            "mihome://home.mi.com/scene",
+            "qqmap://map/routeplan",
+            "alipay://platformapi/startapp",
+            "tg://resolve?domain=nfcvault",
         )) {
             assertEquals(okUri, UriSafetyPolicy.normalizeAllowedUri(okUri, allowInternal = true))
             assertEquals(okUri, LocalTriggerEngine.validateTriggerUriString(okUri))
         }
+
+        // Legitimate unencoded CJK URL paths and search queries MUST be preserved intact
+        assertEquals(
+            "https://zh.wikipedia.org/wiki/NFC标签",
+            LocalTriggerEngine.validateTriggerUriString("https://zh.wikipedia.org/wiki/NFC标签")
+        )
+        assertEquals(
+            "https://www.baidu.com/s?wd=蓝牙耳机",
+            LocalTriggerEngine.validateTriggerUriString("https://www.baidu.com/s?wd=蓝牙耳机")
+        )
+        assertEquals(
+            "https://docs.example.com/指南/快速开始",
+            LocalTriggerEngine.validateTriggerUriString("https://docs.example.com/指南/快速开始")
+        )
 
         // Chinese prose with NO spaces before AND after URL must NOT swallow trailing Chinese characters
         val middleUrl = "快听这首歌https://music.163.com/#/song?id=123456真的太好听了"
@@ -1329,14 +1372,62 @@ class SecurityHardeningTest {
             File("app/src/main/java/com/nfcvault/app/VaultWebBridge.kt"),
         ).firstOrNull { it.isFile }
         assertNotNull("VaultWebBridge.kt source must be accessible for lock-guard verification", sourceFile)
-        val src = sourceFile!!.readText(Charsets.UTF_8)
+        val rawSrc = sourceFile!!.readText(Charsets.UTF_8)
+        // Strip block & line comments so commented text can never trigger a false positive guard match
+        val src = rawSrc
+            .replace(Regex("""/\*[\s\S]*?\*/"""), " ")
+            .replace(Regex("""(?m)//.*$"""), "")
         val declMatches = Regex("""@JavascriptInterface\s+fun\s+(\w+)\s*\(""").findAll(src).toList()
         val bodyByName = HashMap<String, String>()
         for (idx in declMatches.indices) {
             val name = declMatches[idx].groupValues[1]
             val start = declMatches[idx].range.first
-            val end = if (idx + 1 < declMatches.size) declMatches[idx + 1].range.first else src.length
-            bodyByName[name] = src.substring(start, end)
+            val limit = if (idx + 1 < declMatches.size) declMatches[idx + 1].range.first else src.length
+            // Extract exact method body: scan past parameter list `(...)` to either `{...}` block or `=` single-expression
+            var p = src.indexOf('(', start)
+            var pDepth = 0
+            while (p in start until limit) {
+                if (src[p] == '(') pDepth++
+                else if (src[p] == ')') {
+                    pDepth--
+                    if (pDepth == 0) { p++; break }
+                }
+                p++
+            }
+            var bodyEnd = limit
+            var scan = p
+            while (scan < limit && src[scan] != '{' && src[scan] != '=') scan++
+            if (scan < limit && src[scan] == '{') {
+                var bDepth = 0
+                var k = scan
+                while (k < limit) {
+                    if (src[k] == '{') bDepth++
+                    else if (src[k] == '}') {
+                        bDepth--
+                        if (bDepth == 0) { bodyEnd = k + 1; break }
+                    }
+                    k++
+                }
+            } else if (scan < limit && src[scan] == '=') {
+                // Single-expression function may end with `{ ... }` lambda or at next top-level declaration
+                val nextBrace = src.indexOf('{', scan)
+                val nextFun = Regex("""(?m)^\s*(?:private|internal|public|override)?\s*fun\s+""").find(src, scan)?.range?.first ?: limit
+                if (nextBrace in scan until minOf(limit, nextFun)) {
+                    var bDepth = 0
+                    var k = nextBrace
+                    while (k < limit) {
+                        if (src[k] == '{') bDepth++
+                        else if (src[k] == '}') {
+                            bDepth--
+                            if (bDepth == 0) { bodyEnd = k + 1; break }
+                        }
+                        k++
+                    }
+                } else {
+                    bodyEnd = minOf(limit, nextFun)
+                }
+            }
+            bodyByName[name] = src.substring(start, bodyEnd)
         }
 
         val guardRegex = Regex("""isAppLocked\(\)|requireUnlocked\(|requireUnlockedOr\(""")
@@ -1354,11 +1445,26 @@ class SecurityHardeningTest {
 
     @Test
     fun vcardEscapeWscTrailingPaddingAndTransitPbocTimestampAndGetResponseGuard() {
-        // 1. vCard escaping of \, ;, ,
+        // 1. vCard escaping of \, ;, , + URL scheme allowlist enforcement
         val vcard = NdefCodec.buildVcardText("张;三,四\\五", "138;00", "a,b@c.com", "https://ex.com/a;b")
         assertTrue(vcard.contains("FN:张\\;三\\,四\\\\五"))
         assertTrue(vcard.contains("N:;张\\;三\\,四\\\\五;;;"))
         assertTrue(vcard.contains("EMAIL:a\\,b@c.com"))
+        try {
+            NdefCodec.buildVcardText("Alice", "", "", "javascript:alert(1)")
+            fail("Dangerous URI scheme in vCard URL must be blocked")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        // 1b. AutomationEngine parameter validation for delay / volume_media / ringer_mode
+        assertNotNull(AutomationEngine.validateStepsArray(JSONArray().put(JSONObject().put("type", "delay").put("value1", "99"))))
+        assertNotNull(AutomationEngine.validateStepsArray(JSONArray().put(JSONObject().put("type", "volume_media").put("value1", "150"))))
+        assertNotNull(AutomationEngine.validateStepsArray(JSONArray().put(JSONObject().put("type", "ringer_mode").put("value1", "loud"))))
+        assertNull(AutomationEngine.validateStepsArray(JSONArray()
+            .put(JSONObject().put("type", "delay").put("value1", "1.5"))
+            .put(JSONObject().put("type", "volume_media").put("value1", "80"))
+            .put(JSONObject().put("type", "ringer_mode").put("value1", "vibrate"))))
 
         // 2. WSC parser preserves credentials even with trailing 0x00 / 0xFF padding
         fun wscTlv(type: Int, value: ByteArray): ByteArray = ByteArrayOutputStream(4 + value.size).apply {

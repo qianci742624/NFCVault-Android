@@ -255,7 +255,7 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
             }
             return add.length()
         } catch (e: Exception) {
-            created.forEach { it.delete() }
+            created.forEach { f -> runCatching { f.delete() } }
             throw e
         }
     }
