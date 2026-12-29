@@ -238,9 +238,16 @@ export function initSyncAndSecurity(ctx) {
     delayMs: 3000,
   });
 
+  let webdavCredentialError = "";
+
   function updateWebDavFoldHint() {
     const hint = el("webdav-fold-hint");
     if (!hint) return;
+    if (webdavCredentialError) {
+      hint.textContent = "凭据需重填";
+      hint.classList.add("is-warn");
+      return;
+    }
     const hasUrl = Boolean(wUrl?.value?.trim()?.startsWith("https://"));
     if (!hasUrl) {
       hint.textContent = "未配置";
@@ -277,6 +284,10 @@ export function initSyncAndSecurity(ctx) {
       if (wAuto) wAuto.checked = Boolean(cfg.autoSync);
       persistedWebDav.url = String(cfg.url || "").trim();
       persistedWebDav.autoSync = Boolean(cfg.autoSync);
+      webdavCredentialError = String(cfg.credentialError || "").trim();
+      if (webdavCredentialError && wStat) {
+        wStat.textContent = webdavCredentialError;
+      }
       updateWebDavFoldHint();
     } catch (err) {
       logError("sync.loadWebDavConfig", err);
@@ -303,6 +314,7 @@ export function initSyncAndSecurity(ctx) {
         }
         persistedWebDav.url = nextUrl;
         persistedWebDav.autoSync = nextAuto;
+        webdavCredentialError = "";
         if (!persistedWebDav.autoSync) cancelAutoWebDavUpload();
         updateWebDavFoldHint();
         return true;

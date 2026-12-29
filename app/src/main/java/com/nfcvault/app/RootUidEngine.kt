@@ -251,7 +251,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                 return failJson("无法读取目标配置文件：$targetPath\n${catRes.stderr}")
             }
             backupFile.writeText(catRes.stdout, Charsets.UTF_8)
-            try { metaFile.writeText(currentFingerprint, Charsets.UTF_8) } catch (e: Exception) { Log.w("RootUidEngine", "Write backup fingerprint meta failed", e) }
+            try { metaFile.writeText(currentFingerprint, Charsets.UTF_8) } catch (e: Exception) { Log.w(TAG, "Write backup fingerprint meta failed", e) }
             logs.add("已自动备份原始配置与系统指纹至私有目录")
             catRes.stdout
         }
@@ -406,6 +406,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
     }
 
     companion object {
+        private const val TAG = "RootUidEngine"
         private const val MAX_SU_OUTPUT_CHARS = 256 * 1024
 
         private data class ConfBlockSpan(val headerStart: Int, val openBraceIdx: Int, val closeBraceIdx: Int)

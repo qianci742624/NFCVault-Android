@@ -136,41 +136,50 @@ class WebDavSyncManager(context: Context) {
         }
     }
 
+    @Volatile
+    internal var legacyPlaintextCleanupPending: Boolean = false
+        private set
+
     private fun migrateLegacyPlaintextIfNeeded() {
         val hasLegacy = prefs.contains("username") || prefs.contains("password") || prefs.contains("passphrase")
-        if (!hasLegacy) return
+        if (!hasLegacy) {
+            legacyPlaintextCleanupPending = false
+            return
+        }
         try {
-            val u = prefs.getString("username", "") ?: ""
-            val p = prefs.getString("password", "") ?: ""
-            val k = prefs.getString("passphrase", "") ?: ""
-            val encEditor = prefs.edit()
-            val migrateUser = u.isNotEmpty() && !prefs.contains(KEY_ENC_USER)
-            val migratePass = p.isNotEmpty() && !prefs.contains(KEY_ENC_PASS)
-            val migrateKey = k.isNotEmpty() && !prefs.contains(KEY_ENC_KEY)
-            if (migrateUser) encEditor.putString(KEY_ENC_USER, protectSecret(u))
-            if (migratePass) encEditor.putString(KEY_ENC_PASS, protectSecret(p))
-            if (migrateKey) encEditor.putString(KEY_ENC_KEY, protectSecret(k))
-            if (!encEditor.commit()) {
-                Log.e(TAG, "Legacy credential migration failed: sync commit returned false; keeping legacy plaintext")
-                return
+            val result = runLegacyCredentialMigration(
+                hasLegacy = true,
+                readLegacy = { key -> prefs.getString(key, "") ?: "" },
+                hasEncrypted = { key -> prefs.contains(key) },
+                readEncrypted = { key -> prefs.getString(key, null) },
+                protect = ::protectSecret,
+                unprotect = ::unprotectSecret,
+                commitEncrypted = { updates ->
+                    if (updates.isEmpty()) true
+                    else {
+                        val encEditor = prefs.edit()
+                        updates.forEach { (k, v) -> encEditor.putString(k, v) }
+                        encEditor.commit()
+                    }
+                },
+                commitLegacyRemoval = {
+                    prefs.edit().remove("username").remove("password").remove("passphrase").commit()
+                },
+            )
+            legacyPlaintextCleanupPending = result.cleanupPending
+            if (!result.completed && result.error.isNotEmpty()) {
+                Log.e(TAG, "Legacy credential migration incomplete: ${result.error}")
             }
-            // Read-back decrypt verification BEFORE deleting legacy plaintext
-            if (migrateUser && unprotectSecret(prefs.getString(KEY_ENC_USER, null)) != u) {
-                throw IllegalStateException("WebDAV 用户名迁移回读校验不一致")
-            }
-            if (migratePass && unprotectSecret(prefs.getString(KEY_ENC_PASS, null)) != p) {
-                throw IllegalStateException("WebDAV 密码迁移回读校验不一致")
-            }
-            if (migrateKey && unprotectSecret(prefs.getString(KEY_ENC_KEY, null)) != k) {
-                throw IllegalStateException("WebDAV 加密口令迁移回读校验不一致")
-            }
-            prefs.edit().remove("username").remove("password").remove("passphrase").commit()
         } catch (e: Exception) {
+            legacyPlaintextCleanupPending = true
             Log.e(TAG, "Legacy credential migration failed; keeping legacy plaintext untouched", e)
         }
     }
 
     fun getConfig(): Config {
+        if (legacyPlaintextCleanupPending) {
+            migrateLegacyPlaintextIfNeeded()
+        }
         val url = prefs.getString("url", "") ?: ""
         val autoSync = prefs.getBoolean("autoSync", false)
         return try {
@@ -313,6 +322,59 @@ class WebDavSyncManager(context: Context) {
 
     companion object {
         private const val TAG = "WebDavSyncManager"
+
+        internal data class LegacyMigrationResult(
+            val completed: Boolean,
+            val cleanupPending: Boolean,
+            val error: String = "",
+        )
+
+        internal fun runLegacyCredentialMigration(
+            hasLegacy: Boolean,
+            readLegacy: (String) -> String,
+            hasEncrypted: (String) -> Boolean,
+            readEncrypted: (String) -> String?,
+            protect: (String) -> String,
+            unprotect: (String?) -> String,
+            commitEncrypted: (Map<String, String>) -> Boolean,
+            commitLegacyRemoval: () -> Boolean,
+        ): LegacyMigrationResult {
+            if (!hasLegacy) return LegacyMigrationResult(completed = true, cleanupPending = false)
+            val u = readLegacy("username")
+            val p = readLegacy("password")
+            val k = readLegacy("passphrase")
+            val updates = LinkedHashMap<String, String>()
+            val migrateUser = u.isNotEmpty() && !hasEncrypted(KEY_ENC_USER)
+            val migratePass = p.isNotEmpty() && !hasEncrypted(KEY_ENC_PASS)
+            val migrateKey = k.isNotEmpty() && !hasEncrypted(KEY_ENC_KEY)
+            if (migrateUser) updates[KEY_ENC_USER] = protect(u)
+            if (migratePass) updates[KEY_ENC_PASS] = protect(p)
+            if (migrateKey) updates[KEY_ENC_KEY] = protect(k)
+            if (updates.isNotEmpty() && !commitEncrypted(updates)) {
+                return LegacyMigrationResult(
+                    completed = false,
+                    cleanupPending = true,
+                    error = "sync commit of encrypted credentials returned false",
+                )
+            }
+            if (migrateUser && unprotect(readEncrypted(KEY_ENC_USER)) != u) {
+                throw IllegalStateException("WebDAV 用户名迁移回读校验不一致")
+            }
+            if (migratePass && unprotect(readEncrypted(KEY_ENC_PASS)) != p) {
+                throw IllegalStateException("WebDAV 密码迁移回读校验不一致")
+            }
+            if (migrateKey && unprotect(readEncrypted(KEY_ENC_KEY)) != k) {
+                throw IllegalStateException("WebDAV 加密口令迁移回读校验不一致")
+            }
+            if (!commitLegacyRemoval()) {
+                return LegacyMigrationResult(
+                    completed = false,
+                    cleanupPending = true,
+                    error = "sync commit removing legacy plaintext credentials returned false",
+                )
+            }
+            return LegacyMigrationResult(completed = true, cleanupPending = false)
+        }
         private const val PREFS_NAME = "nfcvault_webdav"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "nfcvault_webdav_cred_v1"

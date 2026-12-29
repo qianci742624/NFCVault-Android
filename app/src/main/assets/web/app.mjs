@@ -561,6 +561,20 @@ function recoverResumeSurface() {
     rootEl.classList.remove("is-focus-open", "simulating");
     ctrls.motion?.clearFlight?.();
   }
+  // Re-arm auto-read if the user remained on the Read surface across background/foreground resume
+  const onReadSurface = landscapeMedia.matches
+    ? appState.splitTab === "read"
+    : appState.currentTab === "read";
+  if (
+    onReadSurface &&
+    appState.userSettings.autoRead &&
+    !hwState.activeHceId &&
+    !hwState.writeMode &&
+    !writeSessionCtrl.isBusy() &&
+    !appState.focusCardId
+  ) {
+    ctrls.read?.setAutoScanMode?.(true, { silentOnReject: true });
+  }
   // Trigger a guaranteed, zero-layout-shift GPU compositor frame commit (fixes Android WebView blank surface on resume)
   const shell = document.querySelector(".shell");
   if (!shell) return;
@@ -576,7 +590,17 @@ function recoverResumeSurface() {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
+    const hadScan = Boolean(ctrls.read?.getActiveReadScanSessionId?.());
     ctrls.read?.clearActiveReadScanSessionId?.();
+    if (hadScan) {
+      hwState.scanMode = false;
+      ctrls.read?.updateScanUi?.();
+      try {
+        bridge?.setScanMode?.(false);
+      } catch (err) {
+        logError("app.hiddenStopScan", err);
+      }
+    }
   } else {
     recoverResumeSurface();
   }

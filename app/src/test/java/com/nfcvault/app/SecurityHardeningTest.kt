@@ -1598,4 +1598,292 @@ class SecurityHardeningTest {
         )
         assertEquals(listOf("AABBCCDDEEFF", "112233445566"), dictKeys)
     }
+
+    @Test
+    fun parseHexUidEnforcesStrictHexAndAcceptsStandardUidLengths() {
+        // Valid 4-, 7-, and 10-byte UIDs with standard separators
+        assertArrayEquals(byteArrayOf(0x04, 0xA1.toByte(), 0xB2.toByte(), 0xC3.toByte()), NdefCodec.parseHexUid("04:A1:B2:C3"))
+        assertEquals(7, NdefCodec.parseHexUid("04-01-02-03-04-05-06")?.size)
+        assertEquals(10, NdefCodec.parseHexUid("04 01 02 03 04 05 06 07 08 09")?.size)
+        assertEquals(4, NdefCodec.parseHexUid("04a1b2c3")?.size)
+
+        // Dirty characters or invalid byte lengths MUST be rejected instead of silently stripped
+        assertNull(NdefCodec.parseHexUid("04:A1:B2:C3Z"))
+        assertNull(NdefCodec.parseHexUid("04/A1/B2/C3"))
+        assertNull(NdefCodec.parseHexUid("04:A1:B2"))
+        assertNull(NdefCodec.parseHexUid("04:A1:B2:C3:D4"))
+        assertNull(NdefCodec.parseHexUid(""))
+    }
+
+    @Test
+    fun vaultCardStorageFailClosedRollbackAndLegacyCleanupRetry() {
+        val keyGen = KeyGenerator.getInstance("AES").apply { init(256) }
+        val secretKey = keyGen.generateKey()
+        val workingCipher: () -> VaultCipher = { AesGcmRawVaultCipher(secretKey) }
+        val failingCipher: () -> VaultCipher = {
+            object : VaultCipher {
+                override fun encrypt(plain: ByteArray): ByteArray = throw IllegalStateException("Keystore error")
+                override fun decrypt(blob: ByteArray): ByteArray = throw IllegalStateException("Keystore error")
+            }
+        }
+
+        // C-01: Encryption failure on fresh vault MUST fail-closed and never create plaintext cards_v1.json
+        val dir1 = Files.createTempDirectory("nfcvault_c01").toFile()
+        try {
+            val storage = VaultCardStorage(dir1, failingCipher)
+            assertFalse("writeCardsJson must return false when encryption fails", storage.writeCardsJson("""[{"id":"c1","name":"Secret"}]"""))
+            assertFalse("cards_v1.json must NOT be created on encrypt failure", storage.legacyPlainFile.exists())
+            assertFalse("cards_v1.enc must NOT exist on encrypt failure", storage.encFile.exists())
+        } finally {
+            dir1.deleteRecursively()
+        }
+
+        // C-02: Failed legacy plaintext deletion must NOT claim completion and MUST retry on next access
+        val dir2 = Files.createTempDirectory("nfcvault_c02").toFile()
+        try {
+            val sample = """[{"id":"c2","name":"MigrateMe"}]"""
+            val plain = File(dir2, "cards_v1.json").apply { writeText(sample, Charsets.UTF_8) }
+            var allowDelete = false
+            val storage = VaultCardStorage(
+                dir = dir2,
+                cipherFactory = workingCipher,
+                deleteFile = { f -> if (allowDelete) f.delete() else false },
+            )
+            val firstMig = storage.migrateLegacyPlaintextIfNeeded()
+            assertFalse("Migration must not report full cleanup success when legacy delete fails", firstMig)
+            assertEquals(VaultCardStorage.MigrationStatus.LEGACY_CLEANUP_PENDING, storage.lastMigrationStatus)
+            assertTrue("Encrypted vault must still be created & verified", storage.encFile.isFile)
+            assertTrue("Legacy plaintext remains pending cleanup", plain.isFile)
+
+            // Next launch/access with working delete must retry even though encFile already exists
+            allowDelete = true
+            val retryMig = storage.migrateLegacyPlaintextIfNeeded()
+            assertTrue("Retry migration must succeed and remove lingering plaintext", retryMig)
+            assertEquals(VaultCardStorage.MigrationStatus.COMPLETED, storage.lastMigrationStatus)
+            assertFalse("Legacy plaintext must be deleted on retry", plain.exists())
+            assertEquals(sample, storage.readCardsJsonOrError(initialized = true))
+        } finally {
+            dir2.deleteRecursively()
+        }
+
+        // C-03: Backup-rollback replacement must preserve original vault intact when tmp->dst rename fails
+        val dir3 = Files.createTempDirectory("nfcvault_c03").toFile()
+        try {
+            val dst = File(dir3, "cards_v1.enc").apply { writeText("OLD_VAULT_DATA", Charsets.UTF_8) }
+            val tmp = File(dir3, "cards_v1.enc.tmp").apply { writeText("NEW_VAULT_DATA", Charsets.UTF_8) }
+            var threw = false
+            try {
+                VaultCardStorage.replaceWithBackupRollback(
+                    tmp = tmp,
+                    dst = dst,
+                    renameOp = { src, target ->
+                        if (src == tmp && target == dst) false else src.renameTo(target)
+                    },
+                )
+            } catch (_: java.io.IOException) {
+                threw = true
+            }
+            assertTrue("Failed tmp->dst rename must throw IOException", threw)
+            assertTrue("Original vault must still exist after rollback", dst.isFile)
+            assertEquals("OLD_VAULT_DATA", dst.readText(Charsets.UTF_8))
+        } finally {
+            dir3.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun webDavLegacyMigrationChecksCommitResultAndRetriesCleanup() {
+        val store = HashMap<String, String>()
+        store["username"] = "alice"
+        store["password"] = "secret123"
+        store["passphrase"] = "vaultKey!"
+
+        var allowRemovalCommit = false
+        val first = WebDavSyncManager.runLegacyCredentialMigration(
+            hasLegacy = store.containsKey("username"),
+            readLegacy = { store[it] ?: "" },
+            hasEncrypted = { store.containsKey(it) },
+            readEncrypted = { store[it] },
+            protect = { "ENC:$it" },
+            unprotect = { it?.removePrefix("ENC:") ?: "" },
+            commitEncrypted = { updates -> store.putAll(updates); true },
+            commitLegacyRemoval = {
+                if (!allowRemovalCommit) false
+                else {
+                    store.remove("username"); store.remove("password"); store.remove("passphrase"); true
+                }
+            },
+        )
+        assertFalse("Migration must not report completed when legacy removal commit fails", first.completed)
+        assertTrue("cleanupPending must stay true when legacy removal commit fails", first.cleanupPending)
+        assertTrue("Legacy plaintext keys remain until removal commits", store.containsKey("password"))
+
+        allowRemovalCommit = true
+        val second = WebDavSyncManager.runLegacyCredentialMigration(
+            hasLegacy = store.containsKey("username"),
+            readLegacy = { store[it] ?: "" },
+            hasEncrypted = { store.containsKey(it) },
+            readEncrypted = { store[it] },
+            protect = { "ENC:$it" },
+            unprotect = { it?.removePrefix("ENC:") ?: "" },
+            commitEncrypted = { updates -> store.putAll(updates); true },
+            commitLegacyRemoval = {
+                store.remove("username"); store.remove("password"); store.remove("passphrase"); true
+            },
+        )
+        assertTrue(second.completed)
+        assertFalse(second.cleanupPending)
+        assertFalse(store.containsKey("username"))
+        assertFalse(store.containsKey("password"))
+        assertFalse(store.containsKey("passphrase"))
+    }
+
+    @Test
+    fun ntagAndM1PartialDumpsDisableWritableDumpBase64AndFlagIncomplete() {
+        // C-05: NTAG partial read (unreadPages > 0) must set ok=false, complete=false, partial=true, dumpBase64=""
+        val ntagPartial = NtagHardwareEngine.buildReadDumpResult(
+            uidHex = "04:11:22:33:44:55:66",
+            spec = NtagHardwareEngine.SPEC_213,
+            counter = 1,
+            auth0Val = 4,
+            packHex = "",
+            pagesArr = JSONArray(),
+            rawDumpBytes = ByteArray(45 * 4),
+            unreadPages = 3,
+            unreadUserPages = 3,
+        )
+        assertFalse(ntagPartial.getBoolean("ok"))
+        assertFalse(ntagPartial.getBoolean("complete"))
+        assertTrue(ntagPartial.getBoolean("partial"))
+        assertEquals(3, ntagPartial.getInt("unreadPages"))
+        assertEquals("", ntagPartial.getString("dumpBase64"))
+
+        // Complete NTAG read emits ok=true, complete=true, non-empty dumpBase64
+        val ntagFull = NtagHardwareEngine.buildReadDumpResult(
+            uidHex = "04:11:22:33:44:55:66",
+            spec = NtagHardwareEngine.SPEC_213,
+            counter = 1,
+            auth0Val = 0xFF,
+            packHex = "",
+            pagesArr = JSONArray(),
+            rawDumpBytes = ByteArray(45 * 4),
+            unreadPages = 0,
+            unreadUserPages = 0,
+        )
+        assertTrue(ntagFull.getBoolean("ok"))
+        assertTrue(ntagFull.getBoolean("complete"))
+        assertFalse(ntagFull.getBoolean("partial"))
+        assertTrue(ntagFull.getString("dumpBase64").isNotEmpty())
+
+        // C-06: M1 partial read (unreadBlocks > 0) must set ok=false, complete=false, partial=true, dumpBase64=""
+        val m1Partial = MifareClassicEngine.buildReadDumpResult(
+            uidHex = "AA:BB:CC:DD",
+            sakHex = "08",
+            atqaHex = "0400",
+            sizeBytes = 1024,
+            sectorCount = 16,
+            totalBlocks = 64,
+            unlockedSectors = 12,
+            unreadBlocks = 16,
+            limitedSectors = 0,
+            sectorsArr = JSONArray(),
+            dumpBytes = ByteArray(1024),
+        )
+        assertFalse(m1Partial.getBoolean("ok"))
+        assertFalse(m1Partial.getBoolean("complete"))
+        assertTrue(m1Partial.getBoolean("partial"))
+        assertEquals(16, m1Partial.getInt("unreadBlocks"))
+        assertEquals("", m1Partial.getString("dumpBase64"))
+
+        // Complete M1 read emits ok=true, complete=true, non-empty dumpBase64
+        val m1Full = MifareClassicEngine.buildReadDumpResult(
+            uidHex = "AA:BB:CC:DD",
+            sakHex = "08",
+            atqaHex = "0400",
+            sizeBytes = 1024,
+            sectorCount = 16,
+            totalBlocks = 64,
+            unlockedSectors = 16,
+            unreadBlocks = 0,
+            limitedSectors = 0,
+            sectorsArr = JSONArray(),
+            dumpBytes = ByteArray(1024),
+        )
+        assertTrue(m1Full.getBoolean("ok"))
+        assertTrue(m1Full.getBoolean("complete"))
+        assertFalse(m1Full.getBoolean("partial"))
+        assertTrue(m1Full.getString("dumpBase64").isNotEmpty())
+    }
+
+    @Test
+    fun customHceAidsRejectsMalformedJsonAndPersistsOnlyAfterSystemSuccess() {
+        var persisted: String? = null
+        // 1. Malformed JSON must fail without clearing persisted settings
+        val badJson = NfcSessionController.applyCustomHceAidsWith(
+            aidsJson = "not-valid-json",
+            hasHce = true,
+            registerAids = { true },
+            removeAids = { true },
+            persistAids = { persisted = it },
+        )
+        assertFalse(badJson.getBoolean("ok"))
+        assertNull("Malformed JSON must not overwrite stored AIDs", persisted)
+
+        // 2. Dirty hex AID must fail without touching store
+        val badHex = NfcSessionController.applyCustomHceAidsWith(
+            aidsJson = """["F001020304Z"]""",
+            hasHce = true,
+            registerAids = { true },
+            removeAids = { true },
+            persistAids = { persisted = it },
+        )
+        assertFalse(badHex.getBoolean("ok"))
+        assertNull(persisted)
+
+        // 3. System rejection or missing HCE or exception must NOT overwrite store
+        val noHce = NfcSessionController.applyCustomHceAidsWith(
+            aidsJson = """["F00102030405"]""",
+            hasHce = false,
+            registerAids = { true },
+            removeAids = { true },
+            persistAids = { persisted = it },
+        )
+        assertFalse(noHce.getBoolean("ok"))
+        assertNull(persisted)
+
+        val sysReject = NfcSessionController.applyCustomHceAidsWith(
+            aidsJson = """["F00102030405"]""",
+            hasHce = true,
+            registerAids = { false },
+            removeAids = { true },
+            persistAids = { persisted = it },
+        )
+        assertFalse(sysReject.getBoolean("ok"))
+        assertNull("Rejected system registration must not persist local AIDs", persisted)
+
+        val sysThrow = NfcSessionController.applyCustomHceAidsWith(
+            aidsJson = """["F00102030405"]""",
+            hasHce = true,
+            registerAids = { throw SecurityException("denied") },
+            removeAids = { true },
+            persistAids = { persisted = it },
+        )
+        assertFalse(sysThrow.getBoolean("ok"))
+        assertNull(persisted)
+
+        // 4. Successful system registration persists normalized AIDs and keeps standard NDEF AIDs
+        var registeredList: List<String> = emptyList()
+        val okRes = NfcSessionController.applyCustomHceAidsWith(
+            aidsJson = """["f0 01:02-03 04 05"]""",
+            hasHce = true,
+            registerAids = { list -> registeredList = list; true },
+            removeAids = { true },
+            persistAids = { persisted = it },
+        )
+        assertTrue(okRes.getBoolean("ok"))
+        assertEquals(1, okRes.getInt("count"))
+        assertTrue(registeredList.contains("D2760000850101"))
+        assertTrue(registeredList.contains("F00102030405"))
+        assertEquals("""["F00102030405"]""", persisted)
+    }
 }

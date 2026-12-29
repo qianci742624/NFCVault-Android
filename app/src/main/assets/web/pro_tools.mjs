@@ -460,12 +460,12 @@ export function createProToolsController(ctx) {
         setStatus("ntag-pwd-status", msg, ok ? "ok" : "error");
       } else if (tool === "ntag_dump") {
         setStatus("ntag-page-status", msg, ok ? "ok" : "error");
-        if (ok) sub.hardware?.renderNtagPages?.(res);
+        if (ok || (res?.partial && Array.isArray(res?.pages))) sub.hardware?.renderNtagPages?.(res);
       } else if (tool === "ntag_write_page" || tool === "ntag_write_dump") {
         setStatus("ntag-page-status", msg, ok ? "ok" : "error");
       } else if (tool === "m1_read") {
         setStatus("m1-status", msg, ok ? "ok" : "error");
-        if (ok) sub.hardware?.renderM1Result?.(res);
+        if (ok || (res?.partial && Array.isArray(res?.sectors))) sub.hardware?.renderM1Result?.(res);
       } else if (tool === "m1_write_cuid" || tool === "m1_write_dump") {
         setStatus("m1-status", msg, ok ? "ok" : "error");
       } else if (tool === "raw_apdu") {

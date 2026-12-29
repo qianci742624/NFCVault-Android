@@ -32,7 +32,7 @@ object NdefCodec {
     }
 
     fun parseHexUid(input: String): ByteArray? {
-        val clean = input.replace(Regex("[^0-9a-fA-F]"), "")
+        val clean = NdefHceService.parseStrictHexBytesString(input) ?: return null
         if (clean.length !in setOf(8, 14, 20)) return null
         val out = ByteArray(clean.length / 2)
         for (i in out.indices) {
@@ -590,8 +590,11 @@ object NdefCodec {
                     Triple("wifi", if (ssid.isNotEmpty()) "Wi-Fi · $ssid" else "Wi-Fi 配置贴纸", ssid)
                 } else if (mime.equals("text/vcard", ignoreCase = true) || mime.equals("text/x-vcard", ignoreCase = true)) {
                     val raw = String(rec.payload, StandardCharsets.UTF_8)
-                    val fnLine = raw.lineSequence().firstOrNull { it.startsWith("FN:", ignoreCase = true) }
-                        ?.substringAfter(":")?.trim().orEmpty()
+                    val fnRegex = Regex("""^FN(?:;[^:]*)?:(.+)$""", RegexOption.IGNORE_CASE)
+                    val fnLine = raw.lineSequence()
+                        .mapNotNull { line -> fnRegex.matchEntire(line.trim())?.groupValues?.get(1)?.trim() }
+                        .firstOrNull { it.isNotEmpty() }
+                        .orEmpty()
                     Triple("vcard", if (fnLine.isNotEmpty()) "电子名片 · ${displayVcardText(fnLine)}" else "电子名片 (vCard)", raw)
                 } else {
                     Triple("raw", "MIME · $mime", mime)

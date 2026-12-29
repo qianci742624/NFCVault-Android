@@ -144,21 +144,22 @@ internal class AesGcmRawVaultCipher(private val key: SecretKey) : VaultCipher {
 internal class VaultCardStorage(
     private val dir: File,
     private val cipherFactory: () -> VaultCipher,
-    private val atomicReplace: (File, File) -> Unit = { tmp, dst ->
-        try {
-            android.system.Os.rename(tmp.path, dst.path)
-        } catch (_: Throwable) {
-            if (dst.exists() && !dst.delete()) {
-                throw java.io.IOException("无法替换目标卡库文件")
-            }
-            if (!tmp.renameTo(dst)) {
-                throw java.io.IOException("无法重命名临时卡库文件")
-            }
-        }
-    },
+    private val atomicReplace: (File, File) -> Unit = ::defaultAtomicReplace,
+    private val deleteFile: (File) -> Boolean = { it.delete() },
 ) {
+    internal enum class MigrationStatus {
+        NOT_NEEDED,
+        COMPLETED,
+        LEGACY_CLEANUP_PENDING,
+        FAILED,
+    }
+
     internal val encFile = File(dir, "cards_v1.enc")
     internal val legacyPlainFile = File(dir, "cards_v1.json")
+
+    @Volatile
+    internal var lastMigrationStatus: MigrationStatus = MigrationStatus.NOT_NEEDED
+        private set
 
     private fun safeLogWarn(msg: String, e: Throwable) {
         try {
@@ -182,8 +183,40 @@ internal class VaultCardStorage(
         }
     }
 
+    private fun cleanupLegacyPlaintextLocked(): Boolean {
+        if (!legacyPlainFile.exists()) return true
+        val deleted = try {
+            deleteFile(legacyPlainFile)
+        } catch (e: Throwable) {
+            safeLogWarn("Legacy plaintext cards_v1.json deletion threw exception", e)
+            false
+        }
+        val gone = deleted && !legacyPlainFile.exists()
+        if (!gone) {
+            lastMigrationStatus = MigrationStatus.LEGACY_CLEANUP_PENDING
+            safeLogWarn(
+                "Legacy plaintext cards_v1.json could not be deleted; will retry cleanup on next access",
+                IllegalStateException("delete returned false"),
+            )
+        }
+        return gone
+    }
+
     internal fun migrateLegacyPlaintextIfNeeded(): Boolean = synchronized(vaultFileLock) {
-        if (encFile.isFile || !legacyPlainFile.isFile) return@synchronized false
+        // Retry cleanup if encrypted vault already exists while legacy plaintext still lingers on disk.
+        if (encFile.isFile) {
+            if (legacyPlainFile.isFile) {
+                val cleaned = cleanupLegacyPlaintextLocked()
+                if (cleaned) lastMigrationStatus = MigrationStatus.COMPLETED
+                return@synchronized cleaned
+            }
+            lastMigrationStatus = MigrationStatus.NOT_NEEDED
+            return@synchronized false
+        }
+        if (!legacyPlainFile.isFile) {
+            lastMigrationStatus = MigrationStatus.NOT_NEEDED
+            return@synchronized false
+        }
         var createdEnc = false
         try {
             val plainText = legacyPlainFile.readText(Charsets.UTF_8)
@@ -195,15 +228,22 @@ internal class VaultCardStorage(
             createdEnc = true
             val roundTrip = String(cipher.decrypt(encFile.readBytes()), Charsets.UTF_8)
             if (roundTrip != plainText) {
-                encFile.delete()
+                deleteFile(encFile)
                 throw IllegalStateException("卡库加密迁移回读校验不一致，已回退保留明文")
             }
-            legacyPlainFile.delete()
-            true
+            val cleaned = cleanupLegacyPlaintextLocked()
+            if (cleaned) {
+                lastMigrationStatus = MigrationStatus.COMPLETED
+                true
+            } else {
+                lastMigrationStatus = MigrationStatus.LEGACY_CLEANUP_PENDING
+                false
+            }
         } catch (e: Throwable) {
             if (createdEnc && legacyPlainFile.isFile) {
-                encFile.delete()
+                deleteFile(encFile)
             }
+            lastMigrationStatus = MigrationStatus.FAILED
             safeLogWarn("Card vault encryption migration failed; keeping legacy plaintext", e)
             false
         }
@@ -264,24 +304,55 @@ internal class VaultCardStorage(
             val encrypted = cipher.encrypt(plainBytes)
             writeBytesAtomically(encFile, encrypted)
             if (legacyPlainFile.isFile) {
-                legacyPlainFile.delete()
+                cleanupLegacyPlaintextLocked()
             }
             true
         } catch (e: Throwable) {
-            safeLogWarn("Encrypted card vault write failed", e)
-            if (encFile.isFile) return@synchronized false
-            try {
-                writeBytesAtomically(legacyPlainFile, plainBytes)
-                true
-            } catch (_: Throwable) {
-                false
-            }
+            // Fail-closed: never silently downgrade new vault writes to plaintext on encryption failure.
+            safeLogWarn("Encrypted card vault write failed (fail-closed; plaintext fallback disabled)", e)
+            false
         }
     }
 
     companion object {
         private const val TAG = "VaultCardStorage"
         internal val vaultFileLock = Any()
+
+        internal fun defaultAtomicReplace(tmp: File, dst: File) {
+            try {
+                android.system.Os.rename(tmp.path, dst.path)
+                return
+            } catch (_: Throwable) {
+                // Fall back to backup-and-rollback replacement when Os.rename is unavailable or fails.
+            }
+            replaceWithBackupRollback(tmp, dst)
+        }
+
+        internal fun replaceWithBackupRollback(
+            tmp: File,
+            dst: File,
+            renameOp: (File, File) -> Boolean = { src, target -> src.renameTo(target) },
+            deleteOp: (File) -> Boolean = { f -> f.delete() },
+        ) {
+            if (!dst.exists()) {
+                if (!renameOp(tmp, dst)) {
+                    throw java.io.IOException("无法重命名临时卡库文件")
+                }
+                return
+            }
+            val backup = File(dst.parentFile, "${dst.name}.${UUID.randomUUID()}.bak")
+            if (!renameOp(dst, backup)) {
+                throw java.io.IOException("无法备份旧卡库文件，已中止替换以保护原数据")
+            }
+            if (!renameOp(tmp, dst)) {
+                val restored = renameOp(backup, dst)
+                throw java.io.IOException(
+                    if (restored) "无法安装新卡库文件，已回滚恢复旧卡库"
+                    else "无法安装新卡库文件且回滚失败，备份保留于 ${backup.name}"
+                )
+            }
+            deleteOp(backup)
+        }
     }
 }
 
@@ -296,6 +367,10 @@ class VaultStore(context: Context) {
     )
 
     fun isVaultInitialized(): Boolean = prefs.getBoolean(KEY_VAULT_INITIALIZED, false)
+
+    fun hasPendingLegacyPlaintextCleanup(): Boolean = synchronized(VaultCardStorage.vaultFileLock) {
+        cardStorage.encFile.isFile && cardStorage.legacyPlainFile.isFile
+    }
 
     private fun markVaultInitialized() {
         if (!prefs.getBoolean(KEY_VAULT_INITIALIZED, false)) {

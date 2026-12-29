@@ -214,7 +214,7 @@ export function createCompositeEditorController(ctx) {
         return draft;
       });
       if (!ok) return;
-      if (!nameOnly && targetId === hwState.activeHceId && built.ndefBase64) {
+      if (targetId === hwState.activeHceId && built.ndefBase64) {
         bridge?.activateHceCard?.(targetId, built.name || "NFC 贴纸", built.ndefBase64);
       }
       renderWallet();

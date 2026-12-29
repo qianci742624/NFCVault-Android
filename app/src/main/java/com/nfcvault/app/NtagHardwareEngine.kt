@@ -148,6 +148,8 @@ object NtagHardwareEngine {
             val pagesArr = JSONArray()
             val rawDumpBytes = ByteArray(spec.totalPages * 4)
             var p = 0
+            var unreadPages = 0
+            var unreadUserPages = 0
             while (p < spec.totalPages) {
                 val chunk: ByteArray? = try {
                     nfcA.transceive(byteArrayOf(0x30, (p and 0xFF).toByte()))
@@ -157,6 +159,8 @@ object NtagHardwareEngine {
                     null
                 }
                 if (chunk == null || chunk.size < 4) {
+                    unreadPages += 1
+                    if (p in spec.userStart..spec.userEnd) unreadUserPages += 1
                     val row = JSONObject().apply {
                         put("page", p)
                         put("hex", "LOCKED")
@@ -197,22 +201,17 @@ object NtagHardwareEngine {
                 if (parts.size == 4) auth0Val = parts[3].toIntOrNull(16) ?: -1
             }
 
-            JSONObject().apply {
-                put("ok", true)
-                put("tool", "ntag_dump")
-                put("uid", uidHex)
-                put("model", spec.model)
-                put("totalPages", spec.totalPages)
-                put("userStart", spec.userStart)
-                put("userEnd", spec.userEnd)
-                put("counter", counter)
-                put("auth0", auth0Val)
-                put("passwordProtected", auth0Val in 0 until spec.totalPages)
-                put("pack", packHex)
-                put("pages", pagesArr)
-                put("dumpBase64", Base64.encodeToString(rawDumpBytes, Base64.NO_WRAP))
-                put("message", "已读取 ${spec.model} 共 ${pagesArr.length()} 页")
-            }
+            buildReadDumpResult(
+                uidHex = uidHex,
+                spec = spec,
+                counter = counter,
+                auth0Val = auth0Val,
+                packHex = packHex,
+                pagesArr = pagesArr,
+                rawDumpBytes = rawDumpBytes,
+                unreadPages = unreadPages,
+                unreadUserPages = unreadUserPages,
+            )
         } catch (e: Exception) {
             fail("读取 NTAG 内存页失败：${e.message ?: "贴纸移开过快"}")
         } finally {
@@ -457,6 +456,46 @@ object NtagHardwareEngine {
         page == spec.cfg0Page || page == spec.cfg1Page -> "CFG"
         page == spec.pwdPage || page == spec.packPage -> "PWD/PACK"
         else -> "SYS"
+    }
+
+    internal fun buildReadDumpResult(
+        uidHex: String,
+        spec: NtagSpec,
+        counter: Int,
+        auth0Val: Int,
+        packHex: String,
+        pagesArr: JSONArray,
+        rawDumpBytes: ByteArray,
+        unreadPages: Int,
+        unreadUserPages: Int = unreadPages,
+    ): JSONObject {
+        val complete = unreadPages == 0
+        val dumpB64 = if (complete) Base64.encodeToString(rawDumpBytes, Base64.NO_WRAP) else ""
+        val msg = if (complete) {
+            "已读取 ${spec.model} 共 ${pagesArr.length()} 页"
+        } else {
+            "部分读取 ${spec.model}：有 $unreadPages 页读取失败/受保护（已禁止导出完整备份与回写，以防零值覆盖目标贴纸）"
+        }
+        return JSONObject().apply {
+            put("ok", complete)
+            put("complete", complete)
+            put("partial", !complete)
+            put("unreadPages", unreadPages)
+            put("unreadUserPages", unreadUserPages)
+            put("tool", "ntag_dump")
+            put("uid", uidHex)
+            put("model", spec.model)
+            put("totalPages", spec.totalPages)
+            put("userStart", spec.userStart)
+            put("userEnd", spec.userEnd)
+            put("counter", counter)
+            put("auth0", auth0Val)
+            put("passwordProtected", auth0Val in 0 until spec.totalPages)
+            put("pack", packHex)
+            put("pages", pagesArr)
+            put("dumpBase64", dumpB64)
+            put("message", msg)
+        }
     }
 
     internal fun hasOverflowNonZeroData(dumpBytes: ByteArray, userEnd: Int): Boolean {

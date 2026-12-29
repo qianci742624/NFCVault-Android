@@ -4,12 +4,22 @@
  */
 import { bridge } from "./nfc.mjs";
 import { escapeHtml, logError } from "./storage.mjs";
+import { parseStrictHexBytes } from "./app_state.mjs";
 
-export function parseStrictHexBytes(raw) {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return "";
-  if (!/^[0-9a-fA-F :-]+$/.test(trimmed)) return null;
-  return trimmed.replace(/[ :-]/g, "").toUpperCase();
+export { parseStrictHexBytes };
+
+export function evaluateHardwareDumpCompleteness(res, unreadKey) {
+  if (!res || typeof res !== "object") {
+    return { complete: false, unread: 0, dumpBase64: "" };
+  }
+  const unread = Math.max(0, Number(res[unreadKey] || 0));
+  const rawB64 = String(res.dumpBase64 || "").trim();
+  const complete = Boolean(rawB64) && res.complete !== false && !res.partial && unread === 0;
+  return {
+    complete,
+    unread,
+    dumpBase64: complete ? rawB64 : "",
+  };
 }
 
 export function createProHardwareController(ctx) {
@@ -28,10 +38,12 @@ export function createProHardwareController(ctx) {
   } = ctx;
 
   let lastM1DumpB64 = "";
+  let lastM1Complete = false;
   let lastM1Uid = "";
   let lastM1Meta = null;
   let lastNtagPages = [];
   let lastNtagDumpB64 = "";
+  let lastNtagComplete = false;
   let lastNtagUid = "";
 
   el("ntag-pwd-set-btn")?.addEventListener("click", () => {
@@ -95,8 +107,8 @@ export function createProHardwareController(ctx) {
   });
 
   el("ntag-export-bin")?.addEventListener("click", () => {
-    if (!lastNtagDumpB64) {
-      setStatus("ntag-page-status", "请先读取 NTAG 内存页或导入 .bin 文件", "error");
+    if (!lastNtagDumpB64 || !lastNtagComplete) {
+      setStatus("ntag-page-status", "当前 NTAG 读取不完整或无可用数据，禁止导出完整 .bin 备份", "error");
       return;
     }
     const cleanUid = (lastNtagUid || "ntag").replace(/[^0-9A-Fa-f]/g, "");
@@ -108,17 +120,22 @@ export function createProHardwareController(ctx) {
   });
 
   el("ntag-write-bin-btn")?.addEventListener("click", () => {
-    if (!lastNtagDumpB64) {
-      setStatus("ntag-page-status", "请先读取源贴纸或导入 .bin 文件", "error");
+    if (!lastNtagDumpB64 || !lastNtagComplete) {
+      setStatus("ntag-page-status", "当前 NTAG Dump 不完整或未载入，已禁止回写以防零值覆盖目标贴纸", "error");
       return;
     }
     const password = (el("ntag-page-pwd")?.value || "").trim();
+    const cleanPwd = parseStrictHexBytes(password);
+    if (cleanPwd === null || (cleanPwd && cleanPwd.length !== 8)) {
+      setStatus("ntag-page-status", "写入密码须为 8 位十六进制或留空", "error");
+      return;
+    }
     confirmTask(
       "安全回写 NTAG 用户区？",
       "仅覆盖目标贴纸第 4 页至用户区末页，自动跳过 UID、静态/动态锁定位与密码配置页，不会锁死贴纸。",
       "确认进入回写",
       () => {
-        armProTool("ntag_write_dump", { dumpBase64: lastNtagDumpB64, password }, "ntag-page-status", "已就绪：请将目标 NTAG 贴纸贴近手机背面安全回写用户页…");
+        armProTool("ntag_write_dump", { dumpBase64: lastNtagDumpB64, password: cleanPwd }, "ntag-page-status", "已就绪：请将目标 NTAG 贴纸贴近手机背面安全回写用户页…");
       },
       false
     );
@@ -130,16 +147,19 @@ export function createProHardwareController(ctx) {
     const meta = el("ntag-pages-meta");
     if (!wrap || !list) return;
     lastNtagPages = Array.isArray(res.pages) ? res.pages : [];
-    if (res.dumpBase64) {
-      lastNtagDumpB64 = res.dumpBase64;
-      lastNtagUid = res.uid || "";
-      if (el("ntag-export-bin")) el("ntag-export-bin").disabled = false;
-      if (el("ntag-write-bin-btn")) el("ntag-write-bin-btn").disabled = false;
-    }
+    const integrity = evaluateHardwareDumpCompleteness(res, "unreadPages");
+    lastNtagComplete = integrity.complete;
+    lastNtagDumpB64 = integrity.dumpBase64;
+    lastNtagUid = res.uid || "";
+    if (el("ntag-export-bin")) el("ntag-export-bin").disabled = !lastNtagComplete;
+    if (el("ntag-write-bin-btn")) el("ntag-write-bin-btn").disabled = !lastNtagComplete;
     wrap.hidden = false;
     const cntTxt = res.counter >= 0 ? ` · 硬件计数 ${res.counter} 次` : "";
     const pwdTxt = res.passwordProtected ? " · 已设密码保护" : "";
-    if (meta) meta.textContent = `${res.model || "NTAG"} · ${res.uid || "—"}${cntTxt}${pwdTxt}`;
+    const partialTxt = !lastNtagComplete
+      ? ` · 不完整（缺失 ${integrity.unread || "部分"} 页，已禁用导出/回写）`
+      : "";
+    if (meta) meta.textContent = `${res.model || "NTAG"} · ${res.uid || "—"}${cntTxt}${pwdTxt}${partialTxt}`;
 
     list.replaceChildren();
     for (const row of lastNtagPages) {
@@ -176,7 +196,10 @@ export function createProHardwareController(ctx) {
   });
 
   el("m1-export-mfd")?.addEventListener("click", () => {
-    if (!lastM1DumpB64) { setStatus("m1-status", "请先读取 M1 卡片或导入 .mfd 文件", "error"); return; }
+    if (!lastM1DumpB64 || !lastM1Complete) {
+      setStatus("m1-status", "当前 M1 读取不完整或未载入，禁止导出完整 .mfd 备份", "error");
+      return;
+    }
     const name = `M1-${(lastM1Uid || "dump").replace(/:/g, "")}.mfd`;
     bridge?.exportMfdDump?.(lastM1DumpB64, name);
   });
@@ -184,18 +207,19 @@ export function createProHardwareController(ctx) {
   el("m1-import-mfd")?.addEventListener("click", () => { bridge?.importMfdDump?.(); });
 
   el("m1-save-card")?.addEventListener("click", () => {
-    const uid = lastM1Uid || (el("m1-cuid-input")?.value || "").trim();
-    const cleanUid = parseStrictHexBytes(uid);
+    const rawUid = lastM1Uid || (el("m1-cuid-input")?.value || "").trim();
+    const cleanUid = parseStrictHexBytes(rawUid);
     if (!cleanUid || (cleanUid.length !== 8 && cleanUid.length !== 14)) {
       setStatus("m1-status", "请输入或读取有效的 4 字节（8 位）或 7 字节（14 位）M1 卡号", "error");
       return;
     }
+    const formattedUid = cleanUid.match(/.{2}/g).join(":");
     const card = makeCardShell({
-      name: `M1 门禁卡 · ${uid.slice(-5)}`,
+      name: `M1 门禁卡 · ${formattedUid.slice(-5)}`,
       kind: "uid",
-      summary: `静态卡号 · ${uid}`,
-      payloadText: uid,
-      uid,
+      summary: `静态卡号 · ${formattedUid}`,
+      payloadText: formattedUid,
+      uid: formattedUid,
       sak: lastM1Meta?.sak || "08",
       atqa: lastM1Meta?.atqa || "0400",
       ats: "",
@@ -205,7 +229,10 @@ export function createProHardwareController(ctx) {
   });
 
   el("m1-write-dump-btn")?.addEventListener("click", () => {
-    if (!lastM1DumpB64) { setStatus("m1-status", "请先读取源 M1 卡或导入 .mfd 文件", "error"); return; }
+    if (!lastM1DumpB64 || !lastM1Complete) {
+      setStatus("m1-status", "当前 M1 Dump 不完整或未载入，已禁止回写以防零值覆盖目标卡", "error");
+      return;
+    }
     const writeBlock0 = Boolean(el("m1-write-b0")?.checked);
     const keys = el("m1-extra-keys")?.value || "";
     confirmTask(
@@ -221,7 +248,9 @@ export function createProHardwareController(ctx) {
   });
 
   function renderM1Result(res) {
-    lastM1DumpB64 = res.dumpBase64 || "";
+    const integrity = evaluateHardwareDumpCompleteness(res, "unreadBlocks");
+    lastM1Complete = integrity.complete;
+    lastM1DumpB64 = integrity.dumpBase64;
     lastM1Uid = res.uid || "";
     lastM1Meta = { sak: res.sak || "", atqa: res.atqa || "" };
     if (lastM1Uid && el("m1-cuid-input") && !el("m1-cuid-input").value.trim()) {
@@ -229,15 +258,16 @@ export function createProHardwareController(ctx) {
     }
     const expBtn = el("m1-export-mfd");
     const wrBtn = el("m1-write-dump-btn");
-    if (expBtn) expBtn.disabled = !lastM1DumpB64;
-    if (wrBtn) wrBtn.disabled = !lastM1DumpB64;
+    if (expBtn) expBtn.disabled = !lastM1Complete;
+    if (wrBtn) wrBtn.disabled = !lastM1Complete;
 
     const wrap = el("m1-dump-wrap");
     const pre = el("m1-dump-view");
     if (!wrap || !pre) return;
     wrap.hidden = false;
     const rfLine = [res.atqa ? `ATQA ${res.atqa}` : "", res.sak ? `SAK ${res.sak}` : ""].filter(Boolean).join(" · ");
-    const lines = [`UID: ${res.uid || "—"}${rfLine ? ` | ${rfLine}` : ""} | 容量: ${res.size || 0} B | 已解密: ${res.unlockedSectors}/${res.sectorCount}`];
+    const partialBadge = !lastM1Complete ? ` | 不完整（缺失 ${integrity.unread || "部分"} 块，已禁用导出/回写）` : "";
+    const lines = [`UID: ${res.uid || "—"}${rfLine ? ` | ${rfLine}` : ""} | 容量: ${res.size || 0} B | 已解密: ${res.unlockedSectors}/${res.sectorCount}${partialBadge}`];
     for (const sec of res.sectors || []) {
       lines.push(`\n[扇区 ${String(sec.sector).padStart(2, "0")}] ${sec.unlocked ? `已解密 (KeyA=${sec.keyA || "-"} KeyB=${sec.keyB || "-"})` : "加密（未命中字典）"}`);
       for (const blk of sec.blocks || []) {
@@ -553,6 +583,7 @@ export function createProHardwareController(ctx) {
       if (el("m1-cuid-input")) el("m1-cuid-input").value = "";
       if (el("m1-write-b0")) el("m1-write-b0").checked = false;
       lastM1DumpB64 = "";
+      lastM1Complete = false;
       lastM1Uid = "";
       lastM1Meta = null;
       if (el("m1-export-mfd")) el("m1-export-mfd").disabled = true;
@@ -588,6 +619,7 @@ export function createProHardwareController(ctx) {
     }
     if (res.action === "import" && res.dumpBase64) {
       lastM1DumpB64 = res.dumpBase64;
+      lastM1Complete = true;
       lastM1Uid = res.uid || "";
       lastM1Meta = null;
       if (el("m1-dump-wrap")) el("m1-dump-wrap").hidden = true;
@@ -608,6 +640,7 @@ export function createProHardwareController(ctx) {
     }
     if (res.action === "import" && res.dumpBase64) {
       lastNtagDumpB64 = res.dumpBase64;
+      lastNtagComplete = true;
       lastNtagPages = [];
       lastNtagUid = "";
       if (el("ntag-pages-wrap")) el("ntag-pages-wrap").hidden = true;

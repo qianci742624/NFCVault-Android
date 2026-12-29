@@ -519,36 +519,15 @@ internal class NfcSessionController(
     }
 
     fun applyCustomHceAids(aidsJson: String): JSONObject {
-        val arr = try { JSONArray(aidsJson) } catch (_: Exception) { JSONArray() }
-        val cleanAids = mutableListOf<String>()
-        for (i in 0 until arr.length()) {
-            val raw = NdefHceService.parseStrictHexBytesString(arr.optString(i, "")) ?: continue
-            if (raw.length in 10..32) {
-                cleanAids.add(raw)
-            }
-        }
-        store.setCustomHceAidsJson(JSONArray(cleanAids).toString())
-        val ce = cardEmulation ?: return JSONObject().put("ok", false).put("message", "当前设备不支持 HCE")
+        val ce = cardEmulation
         val component = ComponentName(activity, NdefHceService::class.java)
-        return try {
-            val ok = if (cleanAids.isEmpty()) {
-                ce.removeAidsForService(component, CardEmulation.CATEGORY_OTHER)
-            } else {
-                // Always keep standard NDEF Type 4 AIDs registered alongside custom AIDs
-                val merged = linkedSetOf("D2760000850101", "D2760000850100")
-                merged.addAll(cleanAids)
-                ce.registerAidsForService(component, CardEmulation.CATEGORY_OTHER, merged.toList())
-            }
-            JSONObject().apply {
-                put("ok", ok)
-                put("count", cleanAids.size)
-                put("message", if (ok) {
-                    if (cleanAids.isEmpty()) "已清除自定义 AID，恢复默认 NDEF" else "已动态注册 ${cleanAids.size} 个自定义 AID"
-                } else "系统拒绝注册部分自定义 AID（可能与系统钱包冲突）")
-            }
-        } catch (e: Exception) {
-            JSONObject().put("ok", false).put("message", "注册自定义 AID 失败：${e.message ?: "权限或格式受限"}")
-        }
+        return applyCustomHceAidsWith(
+            aidsJson = aidsJson,
+            hasHce = ce != null,
+            registerAids = { merged -> ce!!.registerAidsForService(component, CardEmulation.CATEGORY_OTHER, merged) },
+            removeAids = { ce!!.removeAidsForService(component, CardEmulation.CATEGORY_OTHER) },
+            persistAids = { json -> store.setCustomHceAidsJson(json) },
+        )
     }
 
     fun requestQuickTileUpdate() {
@@ -874,6 +853,61 @@ internal class NfcSessionController(
         }
 
         private const val TAG = "NfcSessionController"
+        private const val MAX_CUSTOM_HCE_AIDS = 64
+
+        internal fun applyCustomHceAidsWith(
+            aidsJson: String,
+            hasHce: Boolean,
+            registerAids: (List<String>) -> Boolean,
+            removeAids: () -> Boolean,
+            persistAids: (String) -> Unit,
+        ): JSONObject {
+            val arr = try {
+                JSONArray(aidsJson)
+            } catch (_: Exception) {
+                return JSONObject().put("ok", false).put("message", "自定义 AID 参数 JSON 格式无效，原配置未改动")
+            }
+            if (arr.length() > MAX_CUSTOM_HCE_AIDS) {
+                return JSONObject().put("ok", false).put("message", "自定义 AID 数量超过 $MAX_CUSTOM_HCE_AIDS 个上限")
+            }
+            val cleanAids = linkedSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val rawItem = arr.optString(i, "").trim()
+                if (rawItem.isEmpty()) continue
+                val clean = NdefHceService.parseStrictHexBytesString(rawItem)
+                    ?: return JSONObject().put("ok", false).put("message", "第 ${i + 1} 条 AID 包含非法字符或奇数位，原配置未改动")
+                if (clean.length !in 10..32) {
+                    return JSONObject().put("ok", false).put("message", "第 ${i + 1} 条 AID 长度须为 5–16 字节（10–32 位十六进制），原配置未改动")
+                }
+                cleanAids.add(clean)
+            }
+            if (!hasHce) {
+                return JSONObject().put("ok", false).put("message", "当前设备不支持 HCE")
+            }
+            val aidList = cleanAids.toList()
+            return try {
+                val ok = if (aidList.isEmpty()) {
+                    removeAids()
+                } else {
+                    // Always keep standard NDEF Type 4 AIDs registered alongside custom AIDs
+                    val merged = linkedSetOf("D2760000850101", "D2760000850100")
+                    merged.addAll(aidList)
+                    registerAids(merged.toList())
+                }
+                if (ok) {
+                    persistAids(JSONArray(aidList).toString())
+                }
+                JSONObject().apply {
+                    put("ok", ok)
+                    put("count", aidList.size)
+                    put("message", if (ok) {
+                        if (aidList.isEmpty()) "已清除自定义 AID，恢复默认 NDEF" else "已动态注册 ${aidList.size} 个自定义 AID"
+                    } else "系统拒绝注册部分自定义 AID（可能与系统钱包冲突），原配置未改动")
+                }
+            } catch (e: Exception) {
+                JSONObject().put("ok", false).put("message", "注册自定义 AID 失败：${e.message ?: "权限或格式受限"}")
+            }
+        }
         private const val MODE_IDLE = "idle"
         private const val MODE_READ = "read"
         private const val MODE_WRITE = "write"

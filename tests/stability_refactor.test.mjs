@@ -64,7 +64,7 @@ import {
   isValidAndroidPackage, validateBluetoothDeviceName, BT_NAME_MAX_BYTES, hasOnlyApplicationRecord,
 } from "../app/src/main/assets/web/app_state.mjs";
 import { resolveMusicCardTarget } from "../app/src/main/assets/web/lab.mjs";
-import { parseStrictHexBytes } from "../app/src/main/assets/web/pro_hardware.mjs";
+import { evaluateHardwareDumpCompleteness, parseStrictHexBytes } from "../app/src/main/assets/web/pro_hardware.mjs";
 import {
   bytesToBase64Url,
   deflateRaw,
@@ -813,7 +813,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 361"), true);
+  assert.equal(gradle.includes("versionCode = 362"), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);
@@ -848,7 +848,14 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(readme.includes("com.nfcvault.labnext.v30"), false);
   const secTestKt = readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt");
   assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
-  assert.ok((secTestKt.match(/@Test/g) || []).length >= 43, "SecurityHardeningTest must have at least 43 JVM unit tests");
+  assert.ok((secTestKt.match(/@Test/g) || []).length >= 55, "SecurityHardeningTest must have at least 55 JVM unit tests");
+  // v362 P1/P2 audit closure guardrails
+  assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
+  assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
+  assert.equal(readWeb("composite_editor.mjs").includes("if (targetId === hwState.activeHceId && built.ndefBase64)"), true, "Composite rename must refresh active HCE card name");
+  assert.equal(readWeb("sync.mjs").includes("cfg.credentialError"), true, "WebDAV UI must surface native credentialError");
+  assert.equal(readWeb("appearance.css").includes('#edit-sheet .edit-app-fold input:not([type="checkbox"])'), true, "All inputs inside .edit-app-fold must share unified soft border");
+  assert.equal(readKt("NdefCodec.kt").includes("NdefHceService.parseStrictHexBytesString(input)"), true, "NdefCodec.parseHexUid must enforce strict hex validation");
   // v361 P0/P1 structural & security guardrails
   assert.equal(readKt("UriSafetyPolicy.kt").includes("object UriSafetyPolicy"), true);
   assert.equal(readKt("LocalTriggerEngine.kt").includes("DANGEROUS_SCHEMES"), false, "LocalTriggerEngine must use UriSafetyPolicy allowlist");
@@ -1007,4 +1014,25 @@ test("parseStrictHexBytes accepts standard separators and rejects dirty characte
   assert.equal(parseStrictHexBytes("08Z"), null);
   assert.equal(parseStrictHexBytes("44/00"), null);
   assert.equal(parseStrictHexBytes("AABBCCDDEEFFZ"), null);
+});
+
+test("QR share import rejects invalid-UID-only share code without NDEF", async () => {
+  const dirtyUidOnly = { n: "脏卡号", k: "uid", u: "04:AA:BB:CCZ" };
+  const code = "nfcvault://c1/" + bytesToBase64Url(new TextEncoder().encode(JSON.stringify(dirtyUidOnly)));
+  await assert.rejects(() => parseCardShareCodeRaw(code, { describeNdefFn: () => null }), /卡号格式无效/);
+});
+
+test("Hardware dump completeness guard blocks partial NTAG/M1 dumps from export or write-back", () => {
+  assert.deepEqual(
+    evaluateHardwareDumpCompleteness({ dumpBase64: "AAAA", complete: false, partial: true, unreadPages: 2 }, "unreadPages"),
+    { complete: false, unread: 2, dumpBase64: "" }
+  );
+  assert.deepEqual(
+    evaluateHardwareDumpCompleteness({ dumpBase64: "AAAA", unreadBlocks: 4 }, "unreadBlocks"),
+    { complete: false, unread: 4, dumpBase64: "" }
+  );
+  assert.deepEqual(
+    evaluateHardwareDumpCompleteness({ dumpBase64: "AAAA", complete: true, partial: false, unreadPages: 0 }, "unreadPages"),
+    { complete: true, unread: 0, dumpBase64: "AAAA" }
+  );
 });

@@ -142,6 +142,9 @@ export async function parseCardShareCodeRaw(raw, {
   const uidRes = rawUid ? normalizeUidInput(rawUid) : { ok: true, uid: "" };
   const uid = uidRes.ok ? uidRes.uid : "";
   const ndefBase64 = data.d ? String(data.d).trim() : "";
+  if (!uid && !ndefBase64) {
+    throw new Error("分享码卡号格式无效且缺少 NDEF 数据");
+  }
   let payloadText = "";
   let wifiPass = "";
   let summary = data.m ? String(data.m).slice(0, 240) : "";

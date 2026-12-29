@@ -82,6 +82,46 @@ object MifareClassicEngine {
         return calc == (block0[4].toInt() and 0xFF)
     }
 
+    internal fun buildReadDumpResult(
+        uidHex: String,
+        sakHex: String,
+        atqaHex: String,
+        sizeBytes: Int,
+        sectorCount: Int,
+        totalBlocks: Int,
+        unlockedSectors: Int,
+        unreadBlocks: Int,
+        limitedSectors: Int,
+        sectorsArr: JSONArray,
+        dumpBytes: ByteArray,
+    ): JSONObject {
+        val complete = unreadBlocks == 0
+        val dumpB64 = if (complete) Base64.encodeToString(dumpBytes, Base64.NO_WRAP) else ""
+        val limitSuffix = if (limitedSectors > 0) "（$limitedSectors 个扇区已达单扇区试错上限）" else ""
+        val msg = if (complete) {
+            "已读取 M1 ${sizeBytes}B：成功解密 $unlockedSectors / $sectorCount 个扇区$limitSuffix"
+        } else {
+            "部分读取 M1 ${sizeBytes}B：成功解密 $unlockedSectors / $sectorCount 个扇区，缺失 $unreadBlocks 块（已禁止导出完整备份与回写，以防零值覆盖目标卡）$limitSuffix"
+        }
+        return JSONObject().apply {
+            put("ok", complete)
+            put("complete", complete)
+            put("partial", !complete)
+            put("tool", "m1_read")
+            put("uid", uidHex)
+            put("sak", sakHex)
+            put("atqa", atqaHex)
+            put("size", sizeBytes)
+            put("sectorCount", sectorCount)
+            put("blockCount", totalBlocks)
+            put("unlockedSectors", unlockedSectors)
+            put("unreadBlocks", unreadBlocks)
+            put("sectors", sectorsArr)
+            put("dumpBase64", dumpB64)
+            put("message", msg)
+        }
+    }
+
     internal fun validateDumpCapacity(dumpSize: Int, cardSize: Int, cardSectors: Int = 0): String? {
         if (dumpSize != cardSize) {
             val secNote = if (cardSectors > 0) "，${cardSectors} 扇区" else ""
@@ -373,27 +413,19 @@ object MifareClassicEngine {
             }
 
             val dumpBytes = rawOut.toByteArray()
-            val dumpB64 = Base64.encodeToString(dumpBytes, Base64.NO_WRAP)
-            JSONObject().apply {
-                put("ok", true)
-                put("tool", "m1_read")
-                put("uid", uidHex)
-                put("sak", sakHex)
-                put("atqa", atqaHex)
-                put("size", sizeBytes)
-                put("sectorCount", sectorCount)
-                put("blockCount", totalBlocks)
-                put("unlockedSectors", unlockedSectors)
-                put("unreadBlocks", unreadBlocks)
-                put("sectors", sectorsArr)
-                put("dumpBase64", dumpB64)
-                put(
-                    "message",
-                    "已读取 M1 ${sizeBytes}B：成功解密 $unlockedSectors / $sectorCount 个扇区" +
-                        (if (unreadBlocks > 0) "（$unreadBlocks 个未解密/读取失败块已标注）" else "") +
-                        (if (limitedSectors > 0) "（$limitedSectors 个扇区已达单扇区试错上限）" else "")
-                )
-            }
+            buildReadDumpResult(
+                uidHex = uidHex,
+                sakHex = sakHex,
+                atqaHex = atqaHex,
+                sizeBytes = sizeBytes,
+                sectorCount = sectorCount,
+                totalBlocks = totalBlocks,
+                unlockedSectors = unlockedSectors,
+                unreadBlocks = unreadBlocks,
+                limitedSectors = limitedSectors,
+                sectorsArr = sectorsArr,
+                dumpBytes = dumpBytes,
+            )
         } catch (e: Exception) {
             fail("读取 M1 扇区失败：${e.message ?: "卡片移开过快或不支持"}")
         } finally {

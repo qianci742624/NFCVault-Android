@@ -489,8 +489,8 @@ class MainActivity : AppCompatActivity() {
             scheduleLaunchVeilFallback(240L)
         }
         enforceAppLock()
-        nudgeWebViewCompositor()
         nfcController.onResume()
+        nudgeWebViewCompositor()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

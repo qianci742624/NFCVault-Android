@@ -4,6 +4,7 @@
  */
 import { bridge } from "./nfc.mjs";
 import { escapeHtml, logError } from "./storage.mjs";
+import { normalizeUidInput, parseStrictHexBytes } from "./app_state.mjs";
 import { createCompositeEditorController } from "./composite_editor.mjs";
 import {
   buildStickerAssetMetaHtml,
@@ -91,8 +92,12 @@ export function createProAutomationController(ctx) {
   });
 
   el("uid-auto-add-btn")?.addEventListener("click", () => {
-    const uid = normalizeUid(el("uid-auto-uid")?.value || "");
-    if (uid.replace(/:/g, "").length < 8) { setStatus("uid-auto-status", "请输入有效的实体卡 UID（至少 8 位十六进制）", "error"); return; }
+    const uidRes = normalizeUidInput(el("uid-auto-uid")?.value || "");
+    if (!uidRes.ok || !uidRes.uid) {
+      setStatus("uid-auto-status", uidRes.ok ? "请输入有效的实体卡 UID（4、7 或 10 字节十六进制）" : uidRes.error, "error");
+      return;
+    }
+    const uid = uidRes.uid;
     const actionType = el("uid-auto-type")?.value || "url";
     const label = (el("uid-auto-label")?.value || "").trim() || `废卡 ${uid.slice(-5)}`;
     let actionValue = "";
@@ -348,14 +353,14 @@ export function createProAutomationController(ctx) {
 
   el("hce-rule-add")?.addEventListener("click", () => {
     const label = (el("hce-rule-label")?.value || "").trim() || "自定义规则";
-    const matchPrefix = (el("hce-rule-match")?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
-    const responseHex = (el("hce-rule-resp")?.value || "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
-    if (matchPrefix.length < 4 || matchPrefix.length % 2 !== 0) {
+    const matchPrefix = parseStrictHexBytes(el("hce-rule-match")?.value || "");
+    const responseHex = parseStrictHexBytes(el("hce-rule-resp")?.value || "");
+    if (!matchPrefix || matchPrefix.length < 4 || matchPrefix.length % 2 !== 0) {
       setStatus("hce-rule-status", "匹配前缀须为偶数位十六进制（如 00A40400）", "error");
       return;
     }
-    if (responseHex.length < 4 || responseHex.length % 2 !== 0) {
-      setStatus("hce-rule-status", "应答报文须包含状态字 SW（如 9000）", "error");
+    if (!responseHex || responseHex.length < 4 || responseHex.length % 2 !== 0) {
+      setStatus("hce-rule-status", "应答报文须为偶数位十六进制且包含状态字 SW（如 9000）", "error");
       return;
     }
     if (customApduRules.length >= 64) {

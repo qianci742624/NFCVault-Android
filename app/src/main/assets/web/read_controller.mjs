@@ -125,22 +125,24 @@ export function createReadController(ctx) {
   let readScanSeq = 0;
   let activeReadScanSessionId = "";
 
-  function resetRejectedScan() {
+  function resetRejectedScan(silent = false) {
     activeReadScanSessionId = "";
     hwState.scanMode = false;
     updateScanUi();
-    setFormStatus("读取未启动，请返回应用后重试", true);
-    showToast("读取未启动，请返回应用后重试", true);
+    if (!silent) {
+      setFormStatus("读取未启动，请返回应用后重试", true);
+      showToast("读取未启动，请返回应用后重试", true);
+    }
   }
 
-  function startScanWithSession(prefix = "read_scan") {
+  function startScanWithSession(prefix = "read_scan", { silentOnReject = false } = {}) {
     activeReadScanSessionId = `${prefix}_${++readScanSeq}_${Date.now().toString(36)}`;
     hwState.scanMode = true;
     updateScanUi();
     try {
       if (typeof bridge?.startScanSession === "function") {
         if (bridge.startScanSession(activeReadScanSessionId, "read") === false) {
-          resetRejectedScan();
+          resetRejectedScan(silentOnReject);
           return false;
         }
       } else {
@@ -149,17 +151,17 @@ export function createReadController(ctx) {
       }
       return true;
     } catch (err) {
-      resetRejectedScan();
+      resetRejectedScan(silentOnReject);
       logError("app.startScanWithSession", err);
       return false;
     }
   }
 
-  function setAutoScanMode(enabled) {
+  function setAutoScanMode(enabled, opts = {}) {
     if (enabled) {
       if (!hwState.nfcEnabled) return false;
       if (hwState.scanMode && activeReadScanSessionId) return true;
-      return startScanWithSession("auto_scan");
+      return startScanWithSession("auto_scan", opts);
     }
     activeReadScanSessionId = "";
     if (hwState.scanMode) {
@@ -575,6 +577,12 @@ export function createReadController(ctx) {
       setFormStatus("请至少填写一项名片信息", true);
       return null;
     }
+    const uidGroup = el("group-uid");
+    const uidRes = normalizeUidInput(uidGroup && !uidGroup.hidden ? (el("input-uid")?.value || "") : "");
+    if (!uidRes.ok) {
+      setFormStatus(uidRes.error, true);
+      return null;
+    }
     const ndefBase64 = preserve ? appState.scannedData.ndefBase64
       : bridge?.encodeVcard?.(vcName, vcPhone, vcEmail, vcUrl) || "";
     if (!ndefBase64) {
@@ -595,16 +603,16 @@ export function createReadController(ctx) {
       vcEmail,
       vcUrl,
       ndefBase64,
-      uid: "",
-      sak: "",
-      techs: "",
-      atqa: "",
-      ats: "",
+      uid: uidRes.uid,
+      sak: appState.scannedData?.sak || "",
+      techs: appState.scannedData?.techs || "",
+      atqa: appState.scannedData?.atqa || "",
+      ats: appState.scannedData?.ats || "",
       useCount: 0,
       lastUsedAt: 0,
       pinned: false,
-      maxSize: 0,
-      writable: null,
+      maxSize: appState.scannedData?.maxSize || 0,
+      writable: appState.scannedData?.maxSize ? appState.scannedData.writable : null,
       theme: hasExplicitDefaultCardColor() ? getDefaultCardColor() : "alipay",
       pattern: getDefaultCardPattern(),
       bgImage: appState.createBgFile,

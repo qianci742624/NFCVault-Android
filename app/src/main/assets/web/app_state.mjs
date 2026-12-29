@@ -440,6 +440,13 @@ export function validateBluetoothDeviceName(raw) {
   return { ok: true, name, bytes, error: "" };
 }
 
+export function parseStrictHexBytes(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  if (!/^[0-9a-fA-F :-]+$/.test(trimmed)) return null;
+  return trimmed.replace(/[ :-]/g, "").toUpperCase();
+}
+
 export function normalizeUidInput(raw) {
   const trimmed = raw.trim().toUpperCase();
   if (!trimmed) return { ok: true, uid: "" };
