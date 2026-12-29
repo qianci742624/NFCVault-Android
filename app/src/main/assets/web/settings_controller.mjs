@@ -157,6 +157,18 @@ export function createSettingsController(ctx) {
   el("detail-back").onclick = () => openDetail(null);
   document.querySelectorAll("[data-detail]").forEach(btn => btn.onclick = () => openDetail(btn));
 
+  el("write-more-tools")?.addEventListener("click", () => {
+    const entry = document.querySelector('#settings-home [data-detail="3"]');
+    if (!entry || appState.detail !== null) return;
+    detailReturnWasDrawer = landscapeMedia.matches;
+    detailReturnTab = detailReturnWasDrawer ? null : "write";
+    detailReturnScrollY = window.scrollY;
+    if (detailReturnWasDrawer) setSettingsSheetOpen(true);
+    else selectTab("settings", false);
+    openDetail(entry, { preserveReturn: true, keepAdvTab: true });
+    getProToolsCtrl()?.switchAdvTab?.("workshop");
+  });
+
   function triggerRootProbe(silent = false) {
     if (appState.rootProbing || !bridge?.probeRootAsync) return;
     appState.rootProbing = true;

@@ -402,22 +402,29 @@ function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
   if (appState.splitTab === "write") {
     ctrls.write?.renderWriteSources?.();
     if (armHardware || forceArmWrite) {
-      bridge?.setScanMode(false);
+      ctrls.read?.setAutoScanMode?.(false);
       ctrls.write?.maybeAutoArmWrite?.(forceArmWrite);
     }
   } else {
     bridge?.stopWriteMode();
-    if (armHardware && appState.userSettings.autoRead && !hwState.activeHceId) {
-      bridge?.setScanMode(true);
-    } else if (armHardware && !appState.userSettings.autoRead) {
-      bridge?.setScanMode(false);
+    if (armHardware) {
+      ctrls.read?.setAutoScanMode?.(Boolean(appState.userSettings.autoRead && !hwState.activeHceId));
     }
   }
 }
 
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    ctrls.read?.clearActiveReadScanSessionId?.();
+  }
+});
+
 function selectTab(name, armHardware = true, forceArmWrite = false) {
   if (!names.includes(name)) return;
   const old = appState.currentTab;
+  if (old === "read" && name !== "read" && !landscapeMedia.matches) {
+    ctrls.read?.clearActiveReadScanSessionId?.();
+  }
   if (old === "settings" && appState.detail !== null) ctrls.settings?.openDetail?.(null, { skipReturn: true });
   const finish = ctrls.motion.begin(old, name, tabPanels, landscapeMedia.matches);
   appState.currentTab = name;
@@ -444,16 +451,16 @@ function selectTab(name, armHardware = true, forceArmWrite = false) {
   if (!armHardware) return;
   if (appState.currentTab === "read") {
     selectSplitTab("read", false);
-    bridge?.setScanMode(Boolean(appState.userSettings.autoRead && !hwState.activeHceId));
+    ctrls.read?.setAutoScanMode?.(Boolean(appState.userSettings.autoRead && !hwState.activeHceId));
   } else if (appState.currentTab === "write") {
     selectSplitTab("write", false);
-    bridge?.setScanMode(false);
+    ctrls.read?.setAutoScanMode?.(false);
     ctrls.write?.maybeAutoArmWrite?.(forceArmWrite);
   } else {
     // Leave scanning and writing when navigating to cards or settings.
     if (!landscapeMedia.matches) {
       bridge?.stopWriteMode();
-      bridge?.setScanMode(false);
+      ctrls.read?.setAutoScanMode?.(false);
     }
   }
 }
@@ -705,6 +712,14 @@ window.__vaultEvents = {
   },
 
   onReaderUnavailable() {
+    ctrls.read?.clearActiveReadScanSessionId?.();
+    hwState.scanMode = false;
+    if (hwState.writeMode || writeSessionCtrl.isLocked()) {
+      writeSessionCtrl.stop();
+      hwState.writeMode = false;
+    }
+    ctrls.read?.updateScanUi?.();
+    ctrls.write?.updateWriteUi?.();
     showToast("读写模式启动失败，请检查系统 NFC 后重试", true);
   },
 
@@ -734,7 +749,13 @@ window.__vaultEvents = {
       if (typeof handleLabTagScanned === "function") handleLabTagScanned(info);
       return;
     }
-    if (scanSid && ctrls.read?.getActiveReadScanSessionId?.() && scanSid !== ctrls.read?.getActiveReadScanSessionId?.()) {
+    const activeSid = ctrls.read?.getActiveReadScanSessionId?.() || "";
+    const isOwnedReadSession =
+      scanSid.startsWith("read_scan_") ||
+      scanSid.startsWith("auto_scan_") ||
+      scanSid.startsWith("nat_scan_");
+    // A sessioned read (manual, auto, or native) owns exactly one delivery, including after stop or completion.
+    if (scanSid && (activeSid || isOwnedReadSession) && scanSid !== activeSid) {
       return;
     }
     ctrls.read?.clearActiveReadScanSessionId?.();

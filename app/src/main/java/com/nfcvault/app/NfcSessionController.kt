@@ -99,6 +99,7 @@ internal class NfcSessionController(
             } else if (nfcAdapter?.isEnabled != true) {
                 cancelWrite()
                 clearProToolInternal()
+                clearReadSessionInternal()
                 nfcMode = MODE_IDLE
                 currentRoutingKey = ""
                 readerModeActive = false
@@ -179,6 +180,7 @@ internal class NfcSessionController(
         }
         cancelWrite()
         clearProToolInternal()
+        clearReadSessionInternal()
         NdefHceService.onTapCompleted = null
         NdefHceService.onApduStatus = null
         NdefHceService.onApduPacket = null
@@ -256,6 +258,7 @@ internal class NfcSessionController(
         val uid = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
         if (SystemClock.elapsedRealtime() < ignoreUntil && uid == justWrittenUid) return
         cancelWrite()
+        clearReadSessionInternal()
         nfcMode = MODE_IDLE
         executeSafe(nfcExecutor, "nfc") {
             syncNfcRoutingInternal()
@@ -446,6 +449,9 @@ internal class NfcSessionController(
         ignoreUntil = SystemClock.elapsedRealtime() + READ_DEBOUNCE_MS
         postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
         val inspected = NdefCodec.inspectTag(tag)
+        synchronized(this) {
+            if (!foreground || nfcMode != MODE_READ || scanSessionId != opScanSid) return
+        }
         if (opScanSid.isNotEmpty()) inspected.put("scanSessionId", opScanSid)
         if (opScanPurpose.isNotEmpty()) inspected.put("scanPurpose", opScanPurpose)
         executeSafe(nfcExecutor, "nfc") { hapticTick(false) }
@@ -459,6 +465,13 @@ internal class NfcSessionController(
         pendingWriteLabel = ""
         pendingWriteSessionId = ""
         pendingWriteExpectedTag = null
+    }
+
+    @Synchronized
+    private fun clearReadSessionInternal() {
+        if (nfcMode == MODE_READ) nfcMode = MODE_IDLE
+        scanSessionId = ""
+        scanPurpose = ""
     }
 
     @Synchronized
@@ -736,8 +749,11 @@ internal class NfcSessionController(
                     Log.w(TAG, "enableReaderMode failed", e)
                     readerModeActive = false
                     cancelWrite()
+                    clearProToolInternal()
+                    clearReadSessionInternal()
                     nfcMode = MODE_IDLE
                     currentRoutingKey = ""
+                    pushHardwareStatus()
                     dispatchEvent("onReaderUnavailable", "{}")
                 }
             } else {

@@ -119,6 +119,53 @@ export function createReadController(ctx) {
   let readScanSeq = 0;
   let activeReadScanSessionId = "";
 
+  function resetRejectedScan() {
+    activeReadScanSessionId = "";
+    hwState.scanMode = false;
+    updateScanUi();
+    showToast("读取未启动，请返回应用后重试", true);
+  }
+
+  function startScanWithSession(prefix = "read_scan") {
+    activeReadScanSessionId = `${prefix}_${++readScanSeq}_${Date.now().toString(36)}`;
+    hwState.scanMode = true;
+    updateScanUi();
+    try {
+      if (typeof bridge?.startScanSession === "function") {
+        if (bridge.startScanSession(activeReadScanSessionId, "read") === false) {
+          resetRejectedScan();
+          return false;
+        }
+      } else {
+        bridge?.setScanMode?.(true);
+      }
+      return true;
+    } catch (err) {
+      resetRejectedScan();
+      logError("app.startScanWithSession", err);
+      return false;
+    }
+  }
+
+  function setAutoScanMode(enabled) {
+    if (enabled) {
+      if (!hwState.nfcEnabled) return false;
+      if (hwState.scanMode && activeReadScanSessionId) return true;
+      return startScanWithSession("auto_scan");
+    }
+    activeReadScanSessionId = "";
+    if (hwState.scanMode) {
+      hwState.scanMode = false;
+      updateScanUi();
+    }
+    try {
+      bridge?.setScanMode?.(false);
+    } catch (err) {
+      logError("app.setAutoScanMode", err);
+    }
+    return false;
+  }
+
   function toggleScanMode() {
     if (!hwState.nfcEnabled) {
       showToast("请先开启系统 NFC", true);
@@ -133,20 +180,16 @@ export function createReadController(ctx) {
       }
       stopLabTools?.(true);
       stopProTools?.(true);
-      activeReadScanSessionId = `read_scan_${++readScanSeq}_${Date.now().toString(36)}`;
+      if (!startScanWithSession("read_scan")) return;
     } else {
       activeReadScanSessionId = "";
-    }
-    hwState.scanMode = next;
-    updateScanUi();
-    try {
-      if (next && typeof bridge?.startScanSession === "function") {
-        bridge.startScanSession(activeReadScanSessionId, "read");
-      } else {
-        bridge?.setScanMode?.(next);
+      hwState.scanMode = false;
+      updateScanUi();
+      try {
+        bridge?.setScanMode?.(false);
+      } catch (err) {
+        logError("app.toggleScanMode", err);
       }
-    } catch (err) {
-      logError("app.toggleScanMode", err);
     }
     emitHaptic(false);
   }
@@ -1016,6 +1059,7 @@ export function createReadController(ctx) {
     syncReadHeroCard,
     updateScanUi,
     toggleScanMode,
+    setAutoScanMode,
     isInlineSceneKind,
     syncUidFieldVisibility,
     isScannedDataUnmodified,

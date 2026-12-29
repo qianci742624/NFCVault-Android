@@ -691,7 +691,9 @@ test("22. Anti-white-flash cold start (boot.js + is-booting + postVisualStateCal
 
 test("23. v3.1.0 checks: 3 UI polish fixes + wallet groups + optional music cover + desktop widget + sticker checkup + batch serial + M1 key dict + local automation", () => {
   const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
-  assert.equal(html.includes('id="write-more-tools"'), false, "Redundant Write-page NFC Tools shortcut removed in favor of single Settings entry");
+  assert.equal((html.match(/id="write-more-tools"/g) || []).length, 1);
+  assert.equal(html.includes('<strong>NFC 工具</strong><small>标签检测、批量写入与贴纸管理</small>'), true);
+  assert.equal(html.includes('data-detail="3"'), true);
   assert.equal(html.includes('class="qr-divider"'), true);
   assert.ok(html.indexOf('data-detail="2"') < html.indexOf('data-detail="4"'), "NFC 与交互 must appear before 备份与恢复");
   assert.equal(html.includes('id="edit-group"'), true);
@@ -1002,17 +1004,26 @@ test("33. v3.1.0 (320) Session Ownership & Boundary Hardening: strict write/scan
 });
 
 
-test("34. v3.1.0 (321) Streamlined UI Polish: unified Write section headings, single NFC Tools entry, 5x seg-2 two-column controls, wrapping detail title & clean getAppVersion", () => {
+test("34. v3.1.0 (321) Streamlined UI Polish: unified Write section headings, shared NFC Tools page, 5x seg-2 two-column controls, wrapping detail title & clean getAppVersion", () => {
   const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
-  assert.equal(html.includes('id="write-more-tools"'), false);
+  assert.ok(html.indexOf('id="write-more-tools"') > html.indexOf('id="write-wipe-btn"'));
   assert.equal((html.match(/class="write-section-title"/g) || []).length, 2);
   for (const sid of ["tpl-move-seg", "tpl-home-seg", "lab-hce-seg", "serial-mode-seg", "serial-kind-seg"]) {
     assert.equal(html.includes(`class="seg-control seg-2" id="${sid}"`), true, `${sid} must use seg-2`);
   }
-  assert.equal(html.includes('id="detail-7"'), false, "Keep About section directly on Settings home without extra subpage");
+  const home = html.slice(html.indexOf('<div id="settings-home">'), html.indexOf('<section class="detail" id="detail-7"'));
+  assert.equal(home.includes('data-detail="7"'), true);
+  const about = html.match(/<section class="detail" id="detail-7" hidden[^>]*>[\s\S]*?<\/section>/)?.[0] || "";
+  for (const id of ["about-github", "about-version", "about-privacy", "about-disclaimer"]) {
+    assert.equal(home.includes('id="' + id + '"'), false);
+    assert.equal(about.includes('id="' + id + '"'), true);
+  }
+  assert.ok(fs.existsSync("app/src/main/assets/web/vault-mark.png"));
 
   const css = fs.readFileSync(path.resolve("app/src/main/assets/web/styles.css"), "utf8");
   assert.equal(css.includes('[data-panel="write"] .write-section-title'), true);
+  assert.ok(css.includes(".secondary-grid > .tab-panel.is-split-active"));
+  assert.ok(css.includes(".workspace > .pane-primary.tab-panel"));
   assert.equal(css.includes('.seg-2 .seg-choice'), true);
   assert.equal(css.includes('.lab-subtabs'), false, "Obsolete .lab-subtabs CSS should be cleaned up");
   assert.equal(css.includes('.write-more-link'), false, "Obsolete .write-more-link CSS should be cleaned up");
@@ -1702,12 +1713,12 @@ test("49. v3.1.0 (336): real payment URI protocols (PayPal currency, Venmo/Bitco
 test("50. v3.1.0 (338): frequency-first & paired ordering for Settings, NFC Tools & Read Scenarios + bilingual PRIVACY_POLICY.md synced with in-app privacy pane", () => {
   const html = fs.readFileSync(path.resolve("app/src/main/assets/web/index.html"), "utf8");
 
-  // 1. Settings home order: NFC Tools (3) top card -> Preferences (2,1,0) -> Data (4,6)
+  // 1. Settings home order: NFC Tools (3) top card -> Preferences (2,1,0) -> Data (4,6) -> About (7)
   const shStart = html.indexOf('<div id="settings-home">');
-  const shEnd = html.indexOf('<section class="detail" id="detail-4"', shStart);
+  const shEnd = html.indexOf('<section class="detail"', shStart);
   const sh = html.slice(shStart, shEnd);
   const detailOrder = [...sh.matchAll(/data-detail="(\d+)"/g)].map((m) => m[1]);
-  assert.deepEqual(detailOrder, ["3", "2", "1", "0", "4", "6"]);
+  assert.deepEqual(detailOrder, ["3", "2", "1", "0", "4", "6", "7"]);
   assert.equal(sh.includes("偏好设置"), true);
   assert.equal(sh.includes("数据管理"), true);
 
@@ -2611,3 +2622,35 @@ test("63. v3.1.0 (352) Deep Audit Plan B Closure: resolveMusicCardTarget export,
   const secTestKt = fs.readFileSync(path.resolve("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt"), "utf8");
   assert.ok((secTestKt.match(/@Test/g) || []).length >= 30, "SecurityHardeningTest must have at least 30 JVM unit tests");
 });
+
+test("64. v3.1.0 (352) follow-up closure: reader unavailable idle sync, onPause/visibility scan session clearing, auto_scan_/nat_scan_ ownership, and cross-JDK ServerSocket test server", () => {
+  const webDir = path.resolve("app/src/main/assets/web");
+  const nfcKt = fs.readFileSync(path.resolve("app/src/main/java/com/nfcvault/app/NfcSessionController.kt"), "utf8");
+  assert.equal(nfcKt.includes("private fun clearReadSessionInternal()"), true);
+  assert.equal((nfcKt.match(/clearReadSessionInternal\(\)/g) || []).length >= 4, true, "stateReceiver, onPause, deliverIncoming, and enableReaderMode catch must clear read session");
+  const catchBlock = nfcKt.slice(nfcKt.indexOf('Log.w(TAG, "enableReaderMode failed", e)'), nfcKt.indexOf('dispatchEvent("onReaderUnavailable"'));
+  assert.equal(catchBlock.includes("clearProToolInternal()"), true);
+  assert.equal(catchBlock.includes("clearReadSessionInternal()"), true);
+  assert.equal(catchBlock.includes("pushHardwareStatus()"), true, "enableReaderMode failure must push idle hardware status alongside onReaderUnavailable");
+  assert.equal(nfcKt.includes("if (!foreground || nfcMode != MODE_READ || scanSessionId != opScanSid) return"), true);
+
+  const readSrc = fs.readFileSync(path.join(webDir, "read_controller.mjs"), "utf8");
+  assert.equal(readSrc.includes("function setAutoScanMode(enabled)"), true);
+  assert.equal(readSrc.includes('startScanWithSession("auto_scan")'), true);
+  assert.equal(readSrc.includes('startScanWithSession("read_scan")'), true);
+
+  const appSrc = fs.readFileSync(path.join(webDir, "app.mjs"), "utf8");
+  assert.equal(appSrc.includes('document.addEventListener("visibilitychange"'), true);
+  assert.equal(appSrc.includes('scanSid.startsWith("auto_scan_")'), true);
+  assert.equal(appSrc.includes('scanSid.startsWith("nat_scan_")'), true);
+  const unavailBlock = appSrc.slice(appSrc.indexOf("onReaderUnavailable()"), appSrc.indexOf("onIncomingTag(info)"));
+  assert.equal(unavailBlock.includes("ctrls.read?.clearActiveReadScanSessionId?.()"), true);
+  assert.equal(unavailBlock.includes("hwState.scanMode = false"), true);
+  assert.equal(unavailBlock.includes("ctrls.read?.updateScanUi?.()"), true);
+  assert.equal(unavailBlock.includes("ctrls.write?.updateWriteUi?.()"), true);
+
+  const secTestKt = fs.readFileSync(path.resolve("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt"), "utf8");
+  assert.equal(secTestKt.includes("com.sun.net.httpserver"), false, "Unit tests must not depend on JDK-specific com.sun.net.httpserver");
+  assert.equal(secTestKt.includes("ServerSocket()"), true);
+});
+

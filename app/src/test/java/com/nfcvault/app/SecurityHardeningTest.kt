@@ -13,9 +13,10 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
-import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.file.Files
 import javax.crypto.KeyGenerator
 import java.net.URL
@@ -330,37 +331,80 @@ class SecurityHardeningTest {
         val serverBAuth = AtomicReference<String?>(null)
         val serverAFinalAuth = AtomicReference<String?>(null)
 
-        val serverA = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val serverB = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        try {
-            val portA = serverA.address.port
-            val portB = serverB.address.port
+        data class MiniResp(val status: Int, val reason: String, val headers: Map<String, String> = emptyMap(), val body: ByteArray = ByteArray(0))
+        class MiniHttpServer(private val handler: (String, Map<String, String>) -> MiniResp) : AutoCloseable {
+            private val socket = ServerSocket()
+            @Volatile private var running = true
+            val port: Int
+            private val thread: Thread
 
-            serverB.createContext("/steal") { ex ->
+            init {
+                socket.bind(InetSocketAddress("127.0.0.1", 0))
+                port = socket.localPort
+                thread = Thread {
+                    while (running) {
+                        val client: Socket = try { socket.accept() } catch (_: Exception) { break }
+                        try {
+                            client.soTimeout = 3000
+                            val reader = client.getInputStream().bufferedReader(Charsets.UTF_8)
+                            val requestLine = reader.readLine() ?: continue
+                            val path = requestLine.split(" ").getOrNull(1).orEmpty().substringBefore('?')
+                            val reqHeaders = mutableMapOf<String, String>()
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                val colon = line.indexOf(':')
+                                if (colon > 0) {
+                                    reqHeaders[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                                }
+                            }
+                            val resp = handler(path, reqHeaders)
+                            val out = client.getOutputStream()
+                            val headerText = buildString {
+                                append("HTTP/1.1 ").append(resp.status).append(' ').append(resp.reason).append("\r\n")
+                                for ((k, v) in resp.headers) append(k).append(": ").append(v).append("\r\n")
+                                append("Content-Length: ").append(resp.body.size).append("\r\n")
+                                append("Connection: close\r\n\r\n")
+                            }
+                            out.write(headerText.toByteArray(Charsets.US_ASCII))
+                            if (resp.body.isNotEmpty()) out.write(resp.body)
+                            out.flush()
+                        } finally {
+                            try { client.close() } catch (_: Exception) {}
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+
+            override fun close() {
+                running = false
+                try { socket.close() } catch (_: Exception) {}
+                thread.join(1000)
+            }
+        }
+
+        val serverB = MiniHttpServer { path, headers ->
+            if (path == "/steal") {
                 serverBHit.set(true)
-                serverBAuth.set(ex.requestHeaders.getFirst("Authorization"))
-                val body = "STOLEN".toByteArray(Charsets.UTF_8)
-                ex.sendResponseHeaders(200, body.size.toLong())
-                ex.responseBody.use { it.write(body) }
+                serverBAuth.set(headers["authorization"])
+                MiniResp(200, "OK", body = "STOLEN".toByteArray(Charsets.UTF_8))
+            } else {
+                MiniResp(404, "Not Found")
             }
-            serverA.createContext("/cross") { ex ->
-                ex.responseHeaders.add("Location", "http://127.0.0.1:$portB/steal")
-                ex.sendResponseHeaders(302, -1)
-                ex.close()
+        }
+        val serverA = MiniHttpServer { path, headers ->
+            when (path) {
+                "/cross" -> MiniResp(302, "Found", mapOf("Location" to "http://127.0.0.1:${serverB.port}/steal"))
+                "/same" -> MiniResp(307, "Temporary Redirect", mapOf("Location" to "/final"))
+                "/final" -> {
+                    serverAFinalAuth.set(headers["authorization"])
+                    MiniResp(200, "OK", body = "OK-WEBDAV".toByteArray(Charsets.UTF_8))
+                }
+                else -> MiniResp(404, "Not Found")
             }
-            serverA.createContext("/same") { ex ->
-                ex.responseHeaders.add("Location", "/final")
-                ex.sendResponseHeaders(307, -1)
-                ex.close()
-            }
-            serverA.createContext("/final") { ex ->
-                serverAFinalAuth.set(ex.requestHeaders.getFirst("Authorization"))
-                val body = "OK-WEBDAV".toByteArray(Charsets.UTF_8)
-                ex.sendResponseHeaders(200, body.size.toLong())
-                ex.responseBody.use { it.write(body) }
-            }
-            serverA.start()
-            serverB.start()
+        }
+        try {
+            val portA = serverA.port
 
             // Cross-origin redirect MUST be blocked before contacting serverB
             try {
@@ -390,8 +434,8 @@ class SecurityHardeningTest {
             assertEquals("OK-WEBDAV", String(okRes.body, Charsets.UTF_8))
             assertTrue(serverAFinalAuth.get()?.startsWith("Basic ") == true)
         } finally {
-            serverA.stop(0)
-            serverB.stop(0)
+            serverA.close()
+            serverB.close()
         }
     }
 

@@ -1388,7 +1388,7 @@ section.tab-panel.is-active {
 
 /* Landscape Split-View: Left = Wallet Stack, Right = Read / Write Segmented */
 @media (min-width: 720px), (orientation: landscape) and (min-width: 560px) {
-  .workspace > section.pane-primary.tab-panel {
+  .workspace > .pane-primary.tab-panel {
     display: flex;
     flex-direction: column;
     animation: none;
@@ -1424,11 +1424,11 @@ section.tab-panel.is-active {
     box-shadow: var(--shadow-thumb);
   }
 
-  .workspace .secondary-grid > section.tab-panel {
+  .workspace .secondary-grid > .tab-panel {
     display: none;
   }
 
-  .workspace .secondary-grid > section.tab-panel.is-split-active {
+  .workspace .secondary-grid > .tab-panel.is-split-active {
     display: block;
   }
 }
