@@ -14,7 +14,7 @@ import org.json.JSONObject
 import java.util.concurrent.ExecutorService
 
 /**
- * Encapsulates all 13 ActivityResult launchers (SAF file pickers, media/QR pickers,
+ * Encapsulates all 15 ActivityResult launchers (SAF file pickers, media/QR pickers,
  * camera/notification permission prompts) and archive export/preview/merge workflows
  * extracted from MainActivity. Must be instantiated before Activity STARTED state.
  */
@@ -50,31 +50,71 @@ internal class MainActivityPickers(
         return true
     }
 
-    private val m1DictImportLauncher =
-        activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            isPickingExternal = false
-            if (uri == null || isLockedOnPickerReturn()) {
-                dispatchEvent("onM1KeyDictFile", JSONObject().put("ok", false).put("cancel", true).toString())
-                return@registerForActivityResult
-            }
-            executeSafe(bgExecutor, "bg") {
-                val payload = ExternalFileIoHelper.importM1Dict(activity.contentResolver, uri, storeProvider())
-                dispatchEvent("onM1KeyDictFile", payload.toString())
-            }
+    private fun registerFileImport(
+        eventName: String,
+        executorLabel: String,
+        cancelPayload: JSONObject = JSONObject().put("cancel", true),
+        work: (Uri) -> JSONObject,
+    ) = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        isPickingExternal = false
+        if (uri == null || isLockedOnPickerReturn()) {
+            dispatchEvent(eventName, cancelPayload.toString())
+            return@registerForActivityResult
         }
+        executeSafe(bgExecutor, executorLabel) {
+            dispatchEvent(eventName, work(uri).toString())
+        }
+    }
 
-    private val m1DictExportLauncher =
-        activity.registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-            isPickingExternal = false
-            if (uri == null || isLockedOnPickerReturn()) {
-                dispatchEvent("onM1KeyDictFile", JSONObject().put("ok", false).put("cancel", true).toString())
-                return@registerForActivityResult
-            }
-            executeSafe(bgExecutor, "bg") {
-                val payload = ExternalFileIoHelper.exportM1Dict(activity.contentResolver, uri, storeProvider())
-                dispatchEvent("onM1KeyDictFile", payload.toString())
+    private fun <T> registerFileExport(
+        mimeType: String,
+        eventName: String,
+        executorLabel: String,
+        takePending: () -> T?,
+        cancelPayload: JSONObject = JSONObject().put("cancel", true),
+        work: (Uri, T) -> JSONObject,
+    ) = activity.registerForActivityResult(ActivityResultContracts.CreateDocument(mimeType)) { uri ->
+        isPickingExternal = false
+        val pending = takePending()
+        if (uri == null || pending == null || isLockedOnPickerReturn()) {
+            dispatchEvent(eventName, cancelPayload.toString())
+            return@registerForActivityResult
+        }
+        executeSafe(bgExecutor, executorLabel) {
+            dispatchEvent(eventName, work(uri, pending).toString())
+        }
+    }
+
+    private fun launchExternal(
+        onError: () -> Unit,
+        launch: () -> Unit,
+    ) {
+        activity.runOnUiThread {
+            isPickingExternal = true
+            try {
+                launch()
+            } catch (_: Exception) {
+                isPickingExternal = false
+                onError()
             }
         }
+    }
+
+    private val m1DictCancel = JSONObject().put("ok", false).put("cancel", true)
+
+    private val m1DictImportLauncher = registerFileImport("onM1KeyDictFile", "bg", m1DictCancel) { uri ->
+        ExternalFileIoHelper.importM1Dict(activity.contentResolver, uri, storeProvider())
+    }
+
+    private val m1DictExportLauncher = registerFileExport(
+        mimeType = "text/plain",
+        eventName = "onM1KeyDictFile",
+        executorLabel = "bg",
+        takePending = { Unit },
+        cancelPayload = m1DictCancel,
+    ) { uri, _ ->
+        ExternalFileIoHelper.exportM1Dict(activity.contentResolver, uri, storeProvider())
+    }
 
     private val notificationPermLauncher =
         activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -176,89 +216,44 @@ internal class MainActivityPickers(
             handleArchiveUri(exporting = false, uri = uri)
         }
 
-    private val mfdExportLauncher =
-        activity.registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-            isPickingExternal = false
-            val bytes = pendingMfdExportBytes
-            pendingMfdExportBytes = null
-            if (uri == null || bytes == null || isLockedOnPickerReturn()) {
-                dispatchEvent("onMfdFile", JSONObject().put("cancel", true).toString())
-                return@registerForActivityResult
-            }
-            executeSafe(bgExecutor, "bg") {
-                val res = ExternalFileIoHelper.exportMfd(activity.contentResolver, uri, bytes)
-                dispatchEvent("onMfdFile", res.toString())
-            }
-        }
+    private val mfdExportLauncher = registerFileExport(
+        mimeType = "application/octet-stream",
+        eventName = "onMfdFile",
+        executorLabel = "bg",
+        takePending = { pendingMfdExportBytes.also { pendingMfdExportBytes = null } },
+    ) { uri, bytes ->
+        ExternalFileIoHelper.exportMfd(activity.contentResolver, uri, bytes)
+    }
 
-    private val mfdImportLauncher =
-        activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            isPickingExternal = false
-            if (uri == null || isLockedOnPickerReturn()) {
-                dispatchEvent("onMfdFile", JSONObject().put("cancel", true).toString())
-                return@registerForActivityResult
-            }
-            executeSafe(bgExecutor, "bg") {
-                val res = ExternalFileIoHelper.importMfd(activity.contentResolver, uri)
-                dispatchEvent("onMfdFile", res.toString())
-            }
-        }
+    private val mfdImportLauncher = registerFileImport("onMfdFile", "bg") { uri ->
+        ExternalFileIoHelper.importMfd(activity.contentResolver, uri)
+    }
 
-    private val ntagBinExportLauncher =
-        activity.registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-            isPickingExternal = false
-            val bytes = pendingNtagBinExportBytes
-            pendingNtagBinExportBytes = null
-            if (uri == null || bytes == null || isLockedOnPickerReturn()) {
-                dispatchEvent("onNtagBinFile", JSONObject().put("cancel", true).toString())
-                return@registerForActivityResult
-            }
-            executeSafe(bgExecutor, "ntagBinExport") {
-                val res = ExternalFileIoHelper.exportNtagBin(activity.contentResolver, uri, bytes)
-                dispatchEvent("onNtagBinFile", res.toString())
-            }
-        }
+    private val ntagBinExportLauncher = registerFileExport(
+        mimeType = "application/octet-stream",
+        eventName = "onNtagBinFile",
+        executorLabel = "ntagBinExport",
+        takePending = { pendingNtagBinExportBytes.also { pendingNtagBinExportBytes = null } },
+    ) { uri, bytes ->
+        ExternalFileIoHelper.exportNtagBin(activity.contentResolver, uri, bytes)
+    }
 
-    private val ntagBinImportLauncher =
-        activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            isPickingExternal = false
-            if (uri == null || isLockedOnPickerReturn()) {
-                dispatchEvent("onNtagBinFile", JSONObject().put("cancel", true).toString())
-                return@registerForActivityResult
-            }
-            executeSafe(bgExecutor, "ntagBinImport") {
-                val res = ExternalFileIoHelper.importNtagBin(activity.contentResolver, uri)
-                dispatchEvent("onNtagBinFile", res.toString())
-            }
-        }
+    private val ntagBinImportLauncher = registerFileImport("onNtagBinFile", "ntagBinImport") { uri ->
+        ExternalFileIoHelper.importNtagBin(activity.contentResolver, uri)
+    }
 
-    private val serialCsvExportLauncher =
-        activity.registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-            isPickingExternal = false
-            val text = pendingCsvExportText
-            pendingCsvExportText = null
-            if (uri == null || text == null || isLockedOnPickerReturn()) {
-                dispatchEvent("onSerialCsvFile", JSONObject().put("cancel", true).toString())
-                return@registerForActivityResult
-            }
-            executeSafe(bgExecutor, "csvExport") {
-                val res = ExternalFileIoHelper.exportSerialCsv(activity.contentResolver, uri, text)
-                dispatchEvent("onSerialCsvFile", res.toString())
-            }
-        }
+    private val serialCsvExportLauncher = registerFileExport(
+        mimeType = "text/csv",
+        eventName = "onSerialCsvFile",
+        executorLabel = "csvExport",
+        takePending = { pendingCsvExportText.also { pendingCsvExportText = null } },
+    ) { uri, text ->
+        ExternalFileIoHelper.exportSerialCsv(activity.contentResolver, uri, text)
+    }
 
-    private val serialCsvImportLauncher =
-        activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            isPickingExternal = false
-            if (uri == null || isLockedOnPickerReturn()) {
-                dispatchEvent("onSerialCsvFile", JSONObject().put("cancel", true).toString())
-                return@registerForActivityResult
-            }
-            executeSafe(bgExecutor, "csvImport") {
-                val res = ExternalFileIoHelper.importSerialCsv(activity.contentResolver, uri)
-                dispatchEvent("onSerialCsvFile", res.toString())
-            }
-        }
+    private val serialCsvImportLauncher = registerFileImport("onSerialCsvFile", "csvImport") { uri ->
+        ExternalFileIoHelper.importSerialCsv(activity.contentResolver, uri)
+    }
 
     fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -267,105 +262,59 @@ internal class MainActivityPickers(
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                activity.runOnUiThread {
-                    isPickingExternal = true
-                    try {
-                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } catch (e: Exception) {
-                        isPickingExternal = false
-                        Log.w(TAG, "POST_NOTIFICATIONS launch failed", e)
-                    }
-                }
+                launchExternal(
+                    onError = { Log.w(TAG, "POST_NOTIFICATIONS launch failed") },
+                    launch = { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                )
             }
         }
     }
 
     fun launchCardImagePicker(target: String) {
         pendingImageTarget = if (target == "edit") "edit" else "create"
-        isPickingExternal = true
-        activity.runOnUiThread {
-            try {
-                imagePickerLauncher.launch("image/*")
-            } catch (_: Exception) {
-                isPickingExternal = false
+        launchExternal(
+            onError = {
                 dispatchEvent(
                     "onCardImagePicked",
                     JSONObject().put("target", pendingImageTarget).put("ok", false).toString()
                 )
-            }
-        }
+            },
+            launch = { imagePickerLauncher.launch("image/*") },
+        )
     }
 
-    fun launchM1DictImport() {
-        isPickingExternal = true
-        activity.runOnUiThread {
-            try {
-                m1DictImportLauncher.launch(arrayOf("*/*"))
-            } catch (_: Exception) {
-                isPickingExternal = false
-                dispatchEvent("onM1KeyDictFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString())
-            }
-        }
-    }
+    fun launchM1DictImport() = launchExternal(
+        onError = { dispatchEvent("onM1KeyDictFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString()) },
+        launch = { m1DictImportLauncher.launch(arrayOf("*/*")) },
+    )
 
-    fun launchM1DictExport() {
-        isPickingExternal = true
-        activity.runOnUiThread {
-            try {
-                m1DictExportLauncher.launch("nfcvault-m1-keys.dic")
-            } catch (_: Exception) {
-                isPickingExternal = false
-                dispatchEvent("onM1KeyDictFile", JSONObject().put("ok", false).put("message", "无法打开文件保存器").toString())
-            }
-        }
-    }
+    fun launchM1DictExport() = launchExternal(
+        onError = { dispatchEvent("onM1KeyDictFile", JSONObject().put("ok", false).put("message", "无法打开文件保存器").toString()) },
+        launch = { m1DictExportLauncher.launch("nfcvault-m1-keys.dic") },
+    )
 
-    fun launchQrImagePicker() {
-        isPickingExternal = true
-        activity.runOnUiThread {
-            try {
-                qrPickerLauncher.launch("image/*")
-            } catch (_: Exception) {
-                isPickingExternal = false
-                dispatchEvent(
-                    "onQrImage",
-                    JSONObject().put("error", "无法打开相册，请粘贴分享码").toString()
-                )
-            }
-        }
-    }
+    fun launchQrImagePicker() = launchExternal(
+        onError = { dispatchEvent("onQrImage", JSONObject().put("error", "无法打开相册，请粘贴分享码").toString()) },
+        launch = { qrPickerLauncher.launch("image/*") },
+    )
 
     fun launchQrScanner() {
         activity.runOnUiThread {
             if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 startQrScanActivityInternal()
             } else {
-                isPickingExternal = true
-                try {
-                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                } catch (_: Exception) {
-                    isPickingExternal = false
-                    dispatchEvent(
-                        "onQrImage",
-                        JSONObject().put("error", "无法请求相机权限，请改用相册选图").toString()
-                    )
-                }
+                launchExternal(
+                    onError = { dispatchEvent("onQrImage", JSONObject().put("error", "无法请求相机权限，请改用相册选图").toString()) },
+                    launch = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                )
             }
         }
     }
 
-    private fun startQrScanActivityInternal() {
-        isPickingExternal = true
-        try {
-            qrScanLauncher.launch(Intent(activity, QrScanActivity::class.java))
-        } catch (_: Exception) {
-            isPickingExternal = false
-            dispatchEvent(
-                "onQrImage",
-                JSONObject().put("error", "无法启动扫码页面，请改用相册选图").toString()
-            )
-        }
-    }
+    private fun startQrScanActivityInternal() = launchExternal(
+        onError = { dispatchEvent("onQrImage", JSONObject().put("error", "无法启动扫码页面，请改用相册选图").toString()) },
+        launch = { qrScanLauncher.launch(Intent(activity, QrScanActivity::class.java)) },
+    )
 
     fun launchArchivePicker(export: Boolean, password: String) {
         activity.runOnUiThread {
@@ -396,30 +345,22 @@ internal class MainActivityPickers(
             dispatchEvent("onMfdFile", JSONObject().put("ok", false).put("message", "无有效 Dump 数据可导出").toString())
             return
         }
-        activity.runOnUiThread {
-            pendingMfdExportBytes = bytes
-            isPickingExternal = true
-            try {
-                mfdExportLauncher.launch(fileName.ifBlank { "mifare-${System.currentTimeMillis()}.mfd" })
-            } catch (_: Exception) {
-                isPickingExternal = false
+        launchExternal(
+            onError = {
                 pendingMfdExportBytes = null
                 dispatchEvent("onMfdFile", JSONObject().put("ok", false).put("message", "无法打开文件保存器").toString())
-            }
-        }
+            },
+            launch = {
+                pendingMfdExportBytes = bytes
+                mfdExportLauncher.launch(fileName.ifBlank { "mifare-${System.currentTimeMillis()}.mfd" })
+            },
+        )
     }
 
-    fun launchMfdImport() {
-        activity.runOnUiThread {
-            isPickingExternal = true
-            try {
-                mfdImportLauncher.launch(arrayOf("*/*"))
-            } catch (_: Exception) {
-                isPickingExternal = false
-                dispatchEvent("onMfdFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString())
-            }
-        }
-    }
+    fun launchMfdImport() = launchExternal(
+        onError = { dispatchEvent("onMfdFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString()) },
+        launch = { mfdImportLauncher.launch(arrayOf("*/*")) },
+    )
 
     fun launchNtagBinExport(dumpBase64: String, fileName: String) {
         val bytes = try { Base64.decode(dumpBase64, Base64.DEFAULT) } catch (_: Exception) { null }
@@ -427,60 +368,44 @@ internal class MainActivityPickers(
             dispatchEvent("onNtagBinFile", JSONObject().put("ok", false).put("message", "暂无可导出的 NTAG 转储数据").toString())
             return
         }
-        activity.runOnUiThread {
-            pendingNtagBinExportBytes = bytes
-            isPickingExternal = true
-            try {
-                ntagBinExportLauncher.launch(fileName.ifBlank { "ntag-${System.currentTimeMillis()}.bin" })
-            } catch (_: Exception) {
-                isPickingExternal = false
+        launchExternal(
+            onError = {
                 pendingNtagBinExportBytes = null
                 dispatchEvent("onNtagBinFile", JSONObject().put("ok", false).put("message", "无法打开文件保存器").toString())
-            }
-        }
+            },
+            launch = {
+                pendingNtagBinExportBytes = bytes
+                ntagBinExportLauncher.launch(fileName.ifBlank { "ntag-${System.currentTimeMillis()}.bin" })
+            },
+        )
     }
 
-    fun launchNtagBinImport() {
-        activity.runOnUiThread {
-            isPickingExternal = true
-            try {
-                ntagBinImportLauncher.launch(arrayOf("*/*"))
-            } catch (_: Exception) {
-                isPickingExternal = false
-                dispatchEvent("onNtagBinFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString())
-            }
-        }
-    }
+    fun launchNtagBinImport() = launchExternal(
+        onError = { dispatchEvent("onNtagBinFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString()) },
+        launch = { ntagBinImportLauncher.launch(arrayOf("*/*")) },
+    )
 
     fun launchSerialCsvExport(csvText: String, fileName: String) {
         if (csvText.isBlank()) {
             dispatchEvent("onSerialCsvFile", JSONObject().put("ok", false).put("message", "暂无可导出的清单条目").toString())
             return
         }
-        activity.runOnUiThread {
-            pendingCsvExportText = csvText
-            isPickingExternal = true
-            try {
-                serialCsvExportLauncher.launch(fileName.ifBlank { "nfcvault-batch-${System.currentTimeMillis()}.csv" })
-            } catch (_: Exception) {
-                isPickingExternal = false
+        launchExternal(
+            onError = {
                 pendingCsvExportText = null
                 dispatchEvent("onSerialCsvFile", JSONObject().put("ok", false).put("message", "无法打开文件保存器").toString())
-            }
-        }
+            },
+            launch = {
+                pendingCsvExportText = csvText
+                serialCsvExportLauncher.launch(fileName.ifBlank { "nfcvault-batch-${System.currentTimeMillis()}.csv" })
+            },
+        )
     }
 
-    fun launchSerialCsvImport() {
-        activity.runOnUiThread {
-            isPickingExternal = true
-            try {
-                serialCsvImportLauncher.launch(arrayOf("text/*", "application/vnd.ms-excel", "*/*"))
-            } catch (_: Exception) {
-                isPickingExternal = false
-                dispatchEvent("onSerialCsvFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString())
-            }
-        }
-    }
+    fun launchSerialCsvImport() = launchExternal(
+        onError = { dispatchEvent("onSerialCsvFile", JSONObject().put("ok", false).put("message", "无法打开文件选择器").toString()) },
+        launch = { serialCsvImportLauncher.launch(arrayOf("text/*", "application/vnd.ms-excel", "*/*")) },
+    )
 
     fun finishArchiveMerge(commit: Boolean) {
         if (!commit) {

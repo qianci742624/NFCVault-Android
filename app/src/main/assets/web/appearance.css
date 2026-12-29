@@ -565,3 +565,411 @@ select {
 html, body {
   touch-action: pan-x pan-y;
 }
+
+/* ==========================================================================
+   Visible Border & Focus Ring for Card Text-Pattern Input
+   ========================================================================== */
+#edit-sheet #edit-pattern-text {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1.5px solid color-mix(in srgb, var(--text) 20%, transparent);
+  color: var(--text);
+  font-size: 0.90625rem;
+  box-shadow: inset 0 1px 2px rgba(15, 20, 32, 0.04);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+#edit-sheet #edit-pattern-text::placeholder {
+  color: var(--muted);
+}
+#edit-sheet #edit-pattern-text:focus,
+#edit-sheet #edit-pattern-text:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+:root[data-effective="dark"] #edit-sheet #edit-pattern-text {
+  background: color-mix(in srgb, var(--surface) 78%, #000000);
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: none;
+}
+
+/* ==========================================================================
+   Settings -> 新建卡片颜色纹理 Default Card Color Grid
+   ========================================================================== */
+.look-card-defaults {
+  background: var(--surface);
+  border-radius: var(--group);
+  padding: 14px 14px 16px;
+}
+.look-sub-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-inline: 2px;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+.look-default-pill {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+.card-color-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 12px 6px;
+  justify-items: center;
+}
+.card-color-grid .card-color-dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: clamp(34px, 9.5vw, 40px);
+  height: clamp(34px, 9.5vw, 40px);
+  border-radius: 50%;
+  background: var(--card-color, var(--well));
+  color: #ffffff;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+.card-color-grid .card-color-dot:active {
+  transform: scale(0.92);
+}
+.card-color-grid .card-color-dot.is-light {
+  color: #1f2024;
+  box-shadow: inset 0 0 0 1px rgba(22, 22, 21, 0.14);
+}
+:root[data-effective="dark"] :is(.card-color-dot[data-theme-card="obsidian"], #edit-swatches .swatch[data-theme-card="obsidian"], .cp-preset-dot[data-color-hex="#24262b"]) {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
+}
+.card-color-grid .card-color-dot.card-color-auto {
+  background: linear-gradient(135deg, #eaeaf0, #d8dceb);
+  color: var(--text);
+  font-size: 0.6875rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  box-shadow: inset 0 0 0 1.5px var(--hairline-strong);
+}
+:root[data-effective="dark"] .card-color-grid .card-color-dot.card-color-auto {
+  background: linear-gradient(135deg, #2b2c33, #3c3e48);
+  color: #f4f4f8;
+}
+.card-color-grid .card-color-dot.card-color-auto span {
+  line-height: 1;
+}
+.card-color-grid .card-color-dot[aria-pressed="true"] {
+  outline: 2.5px solid var(--card-color, var(--accent));
+  outline-offset: 2.5px;
+}
+.card-color-grid .card-color-dot.card-color-auto[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-primary);
+  outline-color: var(--accent);
+  box-shadow: none;
+}
+.card-color-grid .card-color-dot.is-light[aria-pressed="true"] {
+  outline-color: var(--accent);
+}
+.card-color-grid .card-color-dot:not(.card-color-auto)[aria-pressed="true"]::after {
+  content: "";
+  width: 14px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 0 2.5px 2.5px;
+  transform: translateY(-1.5px) rotate(-45deg);
+}
+.card-color-grid .card-color-dot.swatch-picker {
+  background: conic-gradient(from 0deg, #ff3b30, #ff9500, #ffcc00, #34c759, #007aff, #5856d6, #af52de, #ff2d55, #ff3b30);
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.58);
+}
+.card-color-grid .card-color-dot.swatch-picker.is-custom-active {
+  background: var(--custom-swatch, #1677ff);
+  outline-color: var(--custom-swatch, var(--accent));
+  box-shadow: none;
+}
+.swatch-picker.is-custom-active::after {
+  content: "";
+  width: 14px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 0 2.5px 2.5px;
+  transform: translateY(-1.5px) rotate(-45deg);
+}
+#edit-custom-color-swatch {
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+#edit-custom-color-swatch.is-custom-active {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+}
+#edit-custom-color-swatch.is-custom-active::after {
+  width: 14px;
+  height: 7px;
+}
+#edit-swatches .swatch.is-selected {
+  color: #ffffff;
+}
+#edit-swatches .swatch:is([data-theme-card="pearl"], [data-theme-card="sand"]).is-selected {
+  color: #1f2024;
+}
+
+/* ==========================================================================
+   Polished In-App Color Picker Bottom Sheet (#color-picker-dialog)
+   ========================================================================== */
+dialog.color-picker-dialog,
+dialog.modal-sheet-dialog.color-picker-dialog {
+  background: var(--surface);
+  color: var(--text);
+  padding: 12px 18px calc(20px + var(--safe-bottom));
+  max-width: 440px;
+}
+.cp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 2px 12px;
+}
+.cp-head h3 {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 680;
+  color: var(--text);
+}
+.cp-card-preview {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 54px;
+  padding: 0 16px;
+  border-radius: 16px;
+  margin-bottom: 14px;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 6px 18px rgba(15, 20, 32, 0.12);
+  overflow: hidden;
+  transition: color 140ms ease;
+}
+.cp-card-preview::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(125deg, rgba(255, 255, 255, 0.16), transparent 55%, rgba(0, 0, 0, 0.10));
+  pointer-events: none;
+}
+.cp-card-preview[data-ink="dark"] {
+  color: #1f2024;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), inset 0 0 0 1px rgba(22, 22, 21, 0.10);
+}
+.cp-card-preview-left {
+  position: relative;
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-right: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9375rem;
+  font-weight: 680;
+  letter-spacing: -0.015em;
+}
+.cp-preview-hex {
+  position: relative;
+  flex: none;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  opacity: 0.9;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+}
+.cp-card-preview[data-ink="dark"] .cp-preview-hex {
+  background: rgba(0, 0, 0, 0.09);
+}
+.cp-sv-pad {
+  position: relative;
+  width: 100%;
+  height: 176px;
+  border-radius: 18px;
+  background:
+    linear-gradient(to top, #000000, transparent),
+    linear-gradient(to right, #ffffff, var(--cp-hue, #1677ff));
+  box-shadow: inset 0 0 0 1px rgba(15, 20, 32, 0.08);
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cp-sv-thumb {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34), inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.cp-hue-bar {
+  position: relative;
+  width: 100%;
+  height: 22px;
+  margin-top: 14px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #ff0000 0%,
+    #ffff00 17%,
+    #00ff00 33%,
+    #00ffff 50%,
+    #0000ff 67%,
+    #ff00ff 83%,
+    #ff0000 100%
+  );
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  touch-action: none;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cp-hue-thumb {
+  position: absolute;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32), inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.cp-presets {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 10px;
+  justify-items: center;
+  margin-top: 16px;
+}
+.cp-preset-dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  background: var(--cp-dot, #1677ff);
+  color: #ffffff;
+  cursor: pointer;
+  transition: transform 130ms ease;
+}
+.cp-preset-dot:active {
+  transform: scale(0.9);
+}
+.cp-preset-dot.is-light {
+  color: #1f2024;
+  box-shadow: inset 0 0 0 1px rgba(22, 22, 21, 0.14);
+}
+.cp-preset-dot.is-selected {
+  outline: 2.5px solid var(--accent);
+  outline-offset: 2px;
+}
+.cp-preset-dot.is-selected::after {
+  content: "";
+  width: 12px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 0 2.3px 2.3px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.cp-hex-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+}
+.cp-hex-field {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 14px;
+  background: var(--well);
+  border: 1.5px solid var(--hairline-strong);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.cp-hex-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.cp-hex-prefix {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+#color-picker-hex {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0;
+  outline: none;
+  box-shadow: none;
+}
+#color-picker-hex.is-invalid {
+  color: var(--danger, #d13b47);
+}
+.cp-rgb-label {
+  flex: none;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  color: var(--muted);
+  background: var(--well);
+  padding: 6px 10px;
+  border-radius: 12px;
+}
+.cp-error {
+  margin: 6px 4px 0;
+  font-size: 0.75rem;
+  color: var(--danger, #d13b47);
+}
+.cp-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.35fr;
+  gap: 10px;
+  margin-top: 16px;
+}
+.cp-actions button {
+  height: 46px;
+  border-radius: 999px;
+  font-size: 0.9375rem;
+  font-weight: 640;
+}
+

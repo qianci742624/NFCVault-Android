@@ -168,11 +168,46 @@ export function getGlyphBitmapUrl(glyph, theme, sameTone = false) {
   glyphBitmapCache.set(key, url);
   return url;
 }
+export const CARD_THEME_META = Object.freeze([
+  { key: "copper", label: "赤铜金属", hex: "#b5633a" },
+  { key: "obsidian", label: "曜石黑", hex: "#24262b" },
+  { key: "sage", label: "鼠尾草绿", hex: "#2b6e5d" },
+  { key: "glacier", label: "冰川蓝", hex: "#32618c" },
+  { key: "alipay", label: "支付宝蓝", hex: "#1677ff" },
+  { key: "sand", label: "香槟金", hex: "#e3d6bc" },
+  { key: "clay", label: "赤陶棕", hex: "#915249" },
+  { key: "pearl", label: "珍珠白", hex: "#e7e6e1" },
+  { key: "wechat", label: "微信绿", hex: "#07c160" },
+  { key: "crimson", label: "绯红", hex: "#d13b47" },
+  { key: "indigo", label: "靛紫", hex: "#5856d6" },
+  { key: "amber", label: "琥珀橙", hex: "#d97724" },
+  { key: "teal", label: "湖青", hex: "#0f8f9e" },
+]);
+export const CARD_THEME_LABELS = Object.fromEntries(CARD_THEME_META.map((m) => [m.key, m.label]));
+export function normalizeCardColor(v) {
+  const raw = String(v || "").trim();
+  if (!raw || raw === "auto") return "auto";
+  if (Object.prototype.hasOwnProperty.call(CARD_THEME_HEX, raw)) return raw;
+  if (isHexColor(raw)) return raw.toLowerCase();
+  return "auto";
+}
+export function getDefaultCardColor() {
+  if (typeof document === "undefined") return "auto";
+  return normalizeCardColor(document.documentElement?.dataset?.defaultCardColor || "auto");
+}
+export function hasExplicitDefaultCardColor() {
+  return getDefaultCardColor() !== "auto";
+}
+export function getDefaultCardTheme(list = []) {
+  const pref = getDefaultCardColor();
+  return pref !== "auto" ? pref : pickNextCardTheme(list);
+}
 export function normalizeCardPattern(v) {
   return VALID_CARD_PATTERNS.has(v) ? v : "none";
 }
 export function getDefaultCardPattern() {
-  return normalizeCardPattern(document.documentElement.dataset.defaultCardPattern || "none");
+  if (typeof document === "undefined") return "none";
+  return normalizeCardPattern(document.documentElement?.dataset?.defaultCardPattern || "none");
 }
 export const DEFAULT_BG_STYLE = {
   opacity: 100,
@@ -221,12 +256,15 @@ export function applyCardBgStyle(cardEl, imgEl, scrimEl, rawStyle, hasCustomBg) 
     return;
   }
   const st = normalizeBgStyle(rawStyle);
-  const effectiveInk = st.ink === "auto" ? "light" : st.ink;
+  // Auto ink: switch to dark text when image is heavily faded into the white veil with light top scrim
+  const effectiveInk = st.ink === "auto"
+    ? ((st.opacity <= 55 && st.scrim <= 20) ? "dark" : "light")
+    : st.ink;
   cardEl.dataset.bgInk = effectiveInk;
   cardEl.classList.toggle("is-pure-image", st.hideName);
-  // Blend translucent images into the card's theme color instead of milky gray / stack bleed
+  // Blend translucent custom backgrounds into clean white (#ffffff) while preventing stack bleed
   if (st.opacity < 100) {
-    cardEl.style.background = "var(--card-color, #24262b)";
+    cardEl.style.background = "#ffffff";
   } else {
     cardEl.style.removeProperty("background");
   }
@@ -264,6 +302,7 @@ export function createAppState() {
     disclaimerOpen: false,
     disclaimerMandatory: false,
     selectSheetOpen: false,
+    colorPickerOpen: false,
     isPageScrollLocked: false,
     lockedScrollY: 0,
     pendingTask: null,

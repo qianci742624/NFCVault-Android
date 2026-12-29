@@ -7,7 +7,9 @@ import { setupLayouts } from "./layouts.mjs";
 import {
   commitCardsTransaction,
   createWriteSessionController,
+  isScopedUnavailableInfo,
   logError,
+  matchesUnavailableScope,
   normalizeCardPrivacy,
   parseStoredCardsJson,
   persistCardsRaw,
@@ -19,11 +21,12 @@ import { createLabController } from "./lab.mjs";
 import { createProToolsController } from "./pro_tools.mjs";
 import {
   createAppState,
-  pickNextCardTheme,
+  getDefaultCardTheme,
   repairCardPayloadFromNdef,
   resolveShortcutActionOutcome,
 } from "./app_state.mjs";
 import { createCustomSelectController } from "./custom_select.mjs";
+import { createColorPickerController } from "./color_picker.mjs";
 import { createShareQrController } from "./share_qr.mjs";
 import { createEmulationController } from "./emulation_controller.mjs";
 import { createWalletController } from "./wallet_controller.mjs";
@@ -193,6 +196,7 @@ function syncPageScrollLock() {
   // Fullscreen stage (#focus-stage) is full-viewport fixed + touch-action:none + touchmove-guarded,
   // so NEVER mutate body position:fixed on focus open/close (eliminates Frame-0 full-page reflow & scroll jump!).
   const hasOverlay = Boolean(
+    appState.colorPickerOpen ||
     appState.selectSheetOpen ||
     appState.disclaimerOpen ||
     appState.cardMenuOpen ||
@@ -228,14 +232,14 @@ document.addEventListener("touchmove", (e) => {
   let node = e.target;
   while (node && node !== document.body && node !== document.documentElement) {
     if (node instanceof Element) {
-      const style = window.getComputedStyle(node);
-      const oy = style.overflowY;
-      const ox = style.overflowX;
-      if ((oy === "auto" || oy === "scroll") && node.scrollHeight > node.clientHeight + 1) {
-        return;
-      }
-      if ((ox === "auto" || ox === "scroll") && node.scrollWidth > node.clientWidth + 1) {
-        return;
+      const canScrollY = node.scrollHeight > node.clientHeight + 1;
+      const canScrollX = node.scrollWidth > node.clientWidth + 1;
+      if (canScrollY || canScrollX) {
+        const style = window.getComputedStyle(node);
+        const oy = style.overflowY;
+        const ox = style.overflowX;
+        if (canScrollY && (oy === "auto" || oy === "scroll")) return;
+        if (canScrollX && (ox === "auto" || ox === "scroll")) return;
       }
     }
     node = node.parentNode;
@@ -366,13 +370,14 @@ function initSmoothDetailsAccordions() {
 function syncBackInterceptor() {
   syncPageScrollLock();
   const inSubTab = !landscapeMedia.matches && appState.currentTab !== "cards";
-  const shouldIntercept = appState.selectSheetOpen || appState.disclaimerOpen || appState.cardMenuOpen || appState.bgEditorOpen || Boolean(ctrls.proTools?.isToolSheetOpen?.()) || panel.open || task.open || appState.editSheetOpen || appState.settingsSheetOpen || appState.detail !== null || Boolean(appState.focusCardId) || inSubTab;
+  const shouldIntercept = appState.colorPickerOpen || appState.selectSheetOpen || appState.disclaimerOpen || appState.cardMenuOpen || appState.bgEditorOpen || Boolean(ctrls.proTools?.isToolSheetOpen?.()) || panel.open || task.open || appState.editSheetOpen || appState.settingsSheetOpen || appState.detail !== null || Boolean(appState.focusCardId) || inSubTab;
   try {
     bridge?.setBackInterceptEnabled?.(shouldIntercept);
   } catch (err) { logError("app", err); }
 }
 
 function handleNativeBack() {
+  if (appState.colorPickerOpen) { ctrls.colorPicker?.close?.(); return; }
   if (appState.selectSheetOpen) { ctrls.customSelect?.closeSelectSheet?.(); return; }
   if (appState.disclaimerOpen) { if (!appState.disclaimerMandatory) ctrls.settings?.closeDisclaimerModal?.(); return; }
   if (task.open) return dismissTask();
@@ -533,10 +538,41 @@ function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
   }
 }
 
+let resumeRepaintRaf = 0;
+function recoverResumeSurface() {
+  if (document.hidden) return;
+  // Clear any background-throttled fullscreen closing animation or stuck backdrop
+  if (!appState.focusCardId) {
+    const stageEl = el("focus-stage");
+    if (stageEl) {
+      stageEl.classList.remove("is-open", "is-closing");
+      stageEl.setAttribute("aria-hidden", "true");
+    }
+    rootEl.classList.remove("is-focus-open", "simulating");
+    ctrls.motion?.clearFlight?.();
+  }
+  // Trigger a guaranteed, zero-layout-shift GPU compositor frame commit (fixes Android WebView blank surface on resume)
+  const shell = document.querySelector(".shell");
+  if (!shell) return;
+  if (resumeRepaintRaf) cancelAnimationFrame(resumeRepaintRaf);
+  shell.style.opacity = "0.998";
+  resumeRepaintRaf = requestAnimationFrame(() => {
+    resumeRepaintRaf = requestAnimationFrame(() => {
+      resumeRepaintRaf = 0;
+      shell.style.opacity = "";
+    });
+  });
+}
+
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     ctrls.read?.clearActiveReadScanSessionId?.();
+  } else {
+    recoverResumeSurface();
   }
+});
+window.addEventListener("pageshow", () => {
+  recoverResumeSurface();
 });
 
 function selectTab(name, armHardware = true, forceArmWrite = false) {
@@ -632,6 +668,13 @@ ctrls.customSelect = runBootStep("createCustomSelect", () => createCustomSelectC
   syncBackInterceptor,
 }));
 
+ctrls.colorPicker = runBootStep("createColorPicker", () => createColorPickerController({
+  el,
+  appState,
+  syncBackInterceptor,
+  emitHaptic,
+}));
+
 ctrls.settings = runBootStep("createSettings", () => createSettingsController({
   el,
   rootEl,
@@ -658,6 +701,8 @@ ctrls.settings = runBootStep("createSettings", () => createSettingsController({
   reconcileEmulation: (hint) => ctrls.emulation?.reconcileEmulation?.(hint),
   changeUid: (card, restoreId, pendingHce) => ctrls.emulation?.changeUid?.(card, restoreId, pendingHce),
   showShareQr: (card, back) => ctrls.shareQr?.showShareQr?.(card, back),
+  openColorPicker: (opts) => ctrls.colorPicker?.open?.(opts),
+  onDefaultCardAppearanceChange: () => ctrls.read?.setCreateSwatch?.(getDefaultCardTheme(appState.cards)),
   stopLabTools,
   getLabCtrl: () => ctrls.lab,
   getProToolsCtrl: () => ctrls.proTools,
@@ -776,15 +821,20 @@ ctrls.cardEditor = runBootStep("createCardEditor", () => createCardEditorControl
   selectTab,
   selectSplitTab,
   showShareQr: (card, back) => ctrls.shareQr?.showShareQr?.(card, back),
+  openColorPicker: (opts) => ctrls.colorPicker?.open?.(opts),
   getProToolsCtrl: () => ctrls.proTools,
 }));
 
 // ---------------------------------------------------------------------------
 // 4. Native Bridge Event Bus (window.__vaultEvents)
 // ---------------------------------------------------------------------------
+let writeFlashTimer = 0;
+let tapTimer = 0;
+
 window.__vaultEvents = {
   onArchive: (info) => ctrls.settings?.archiveResult?.(info),
   onSystemAppearanceChanged: () => window.refreshAppearance?.(),
+  onHostResumed: () => recoverResumeSurface(),
   onBackPressed() {
     handleNativeBack();
   },
@@ -825,16 +875,19 @@ window.__vaultEvents = {
   },
 
   onReaderUnavailable(info = null) {
-    const hasScoped = Boolean(info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId));
+    const hasScoped = isScopedUnavailableInfo(info);
     const readHandled = Boolean(ctrls.read?.handleReaderUnavailable?.(info));
     const labHandled = Boolean(ctrls.lab?.handleReaderUnavailable?.(info));
     const proHandled = Boolean(ctrls.proTools?.handleReaderUnavailable?.(info));
     const activeWrite = writeSessionCtrl.getActive();
-    const matchesWrite = !hasScoped || (
-      (!info.mode || info.mode === "write") &&
-      (!info.writeSessionId || !activeWrite?.sessionId || info.writeSessionId === activeWrite.sessionId)
-    );
-    if (matchesWrite && (hwState.writeMode || writeSessionCtrl.isLocked())) {
+    const matchesWrite = matchesUnavailableScope(info, {
+      modes: ["write"],
+      sessionKey: "writeSessionId",
+      activeSessionId: activeWrite?.sessionId || "",
+    });
+    const writeActive = Boolean(hwState.writeMode || writeSessionCtrl.isLocked());
+    const writeHandled = Boolean(matchesWrite && writeActive);
+    if (writeHandled) {
       writeSessionCtrl.stop();
       hwState.writeMode = false;
       ctrls.write?.updateWriteUi?.();
@@ -842,7 +895,7 @@ window.__vaultEvents = {
     if (!hasScoped || readHandled) {
       ctrls.read?.setFormStatus?.("读写模式启动失败，请检查系统 NFC 后重试", true);
     }
-    if (!hasScoped || readHandled || labHandled || proHandled || matchesWrite) {
+    if (!hasScoped || readHandled || labHandled || proHandled || writeHandled) {
       showToast("读写模式启动失败，请检查系统 NFC 后重试", true);
     }
   },
@@ -873,14 +926,19 @@ window.__vaultEvents = {
     const activeSid = ctrls.read?.getActiveReadScanSessionId?.() || "";
     const isOwnedReadSession =
       scanSid.startsWith("read_scan_") ||
-      scanSid.startsWith("auto_scan_");
-    // Frontend-allocated sessions (read_scan_ / auto_scan_) enforce strict ownership; fallback nat_scan_ deliveries pass through when idle.
+      scanSid.startsWith("auto_scan_") ||
+      scanSid.startsWith("nat_scan_");
+    // Sessioned reads (manual, auto, or native) enforce strict single-shot ownership; empty scanSessionId (onIncomingTag) still passes through.
     if (scanSid && (activeSid || isOwnedReadSession) && scanSid !== activeSid) {
       return;
     }
     ctrls.read?.clearActiveReadScanSessionId?.();
     ctrls.read?.recordRead?.(info);
-    if (hwState.scanMode) { try { bridge?.setScanMode?.(false); } catch (err) { logError("app", err); } }
+    if (hwState.scanMode) {
+      hwState.scanMode = false;
+      ctrls.read?.updateScanUi?.();
+      try { bridge?.setScanMode?.(false); } catch (err) { logError("app", err); }
+    }
     if (panel.open || task.open) return;
     ctrls.read?.applyScannedInfoToForm?.(info, false);
   },
@@ -954,8 +1012,8 @@ window.__vaultEvents = {
       el("write-result-msg").textContent = res?.message || "写入失败，请重新贴近贴纸";
     }
 
-    clearTimeout(window.__writeFlashTimer);
-    window.__writeFlashTimer = setTimeout(() => {
+    clearTimeout(writeFlashTimer);
+    writeFlashTimer = setTimeout(() => {
       radar.classList.remove("is-success", "is-error");
     }, 2400);
   },
@@ -980,8 +1038,8 @@ window.__vaultEvents = {
     if (activeInline && !appState.focusCardId) {
       triggerInlineTapFeedback(activeInline);
     }
-    clearTimeout(window.__tapTimer);
-    window.__tapTimer = setTimeout(() => {
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => {
       beacon?.classList.remove("is-tapped");
     }, 1450);
   },
@@ -1091,6 +1149,14 @@ runBootStep("applySettings", () => ctrls.settings?.applySettings?.());
 runBootStep("initSmoothDetailsAccordions", () => initSmoothDetailsAccordions());
 runBootStep("loadCards", () => loadCards());
 
+function selectWriteWithCard(cardId) {
+  appState.pendingStickerSync = null;
+  appState.selectedWriteSourceId = cardId;
+  ctrls.write?.renderWriteSources?.();
+  if (landscapeMedia.matches) selectSplitTab("write", true, true);
+  else selectTab("write", true, true);
+}
+
 ctrls.lab = runBootStep("createLab", () => createLabController({
   el,
   rootEl,
@@ -1106,13 +1172,7 @@ ctrls.lab = runBootStep("createLab", () => createLabController({
   onInlineFormMutated: () => ctrls.read?.updateClearButtonState?.(),
   setFormStatus: (msg, err) => ctrls.read?.setFormStatus?.(msg, err),
   stopProTools: (silent) => ctrls.proTools?.stopProTools?.(silent),
-  selectWriteWithCard(cardId) {
-    appState.pendingStickerSync = null;
-    appState.selectedWriteSourceId = cardId;
-    ctrls.write?.renderWriteSources?.();
-    if (landscapeMedia.matches) selectSplitTab("write", true, true);
-    else selectTab("write", true, true);
-  },
+  selectWriteWithCard,
 }));
 
 ctrls.proTools = runBootStep("createProTools", () => createProToolsController({
@@ -1137,13 +1197,7 @@ ctrls.proTools = runBootStep("createProTools", () => createProToolsController({
     showToast(`已填充「${el("card-name").value}」`, false);
     el("card-name")?.scrollIntoView?.({ block: "center", behavior: "smooth" });
   },
-  selectWriteWithCard(cardId) {
-    appState.pendingStickerSync = null;
-    appState.selectedWriteSourceId = cardId;
-    ctrls.write?.renderWriteSources?.();
-    if (landscapeMedia.matches) selectSplitTab("write", true, true);
-    else selectTab("write", true, true);
-  },
+  selectWriteWithCard,
   syncSticker: (id, snap) => ctrls.write?.syncSticker?.(id, snap),
   triggerCardLocalById(cardId) {
     const c = appState.cards.find((x) => x.id === cardId);
@@ -1208,7 +1262,7 @@ ctrls.sync = runBootStep("initSync", () => initSyncAndSecurity({
 // 6. Cold-Start Boot Sequence (fail-safe: NEVER strands html.is-booting or hides dock)
 // ---------------------------------------------------------------------------
   runBootStep("renderWallet", () => ctrls.wallet?.renderWallet?.());
-  runBootStep("setCreateSwatch", () => ctrls.read?.setCreateSwatch?.(pickNextCardTheme(appState.cards)));
+  runBootStep("setCreateSwatch", () => ctrls.read?.setCreateSwatch?.(getDefaultCardTheme(appState.cards)));
   runBootStep("renderCreateBgPreview", () => ctrls.cardEditor?.renderCreateBgPreview?.());
   runBootStep("updateScanUi", () => ctrls.read?.updateScanUi?.());
   runBootStep("renderWriteSources", () => ctrls.write?.renderWriteSources?.());

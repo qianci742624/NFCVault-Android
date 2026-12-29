@@ -395,11 +395,11 @@ internal class NfcSessionController(
         }
 
         if (mode == MODE_WRITE) {
-            var opBytes: ByteArray? = null
-            var opLabel = ""
-            var opSessionId = ""
-            var opExpectedTag: JSONObject? = null
-            var opId = 0L
+            val opBytes: ByteArray?
+            val opLabel: String
+            val opSessionId: String
+            val opExpectedTag: JSONObject?
+            val opId: Long
             synchronized(this) {
                 if (!foreground || nfcMode != MODE_WRITE) return
                 opBytes = pendingWriteBytes ?: return

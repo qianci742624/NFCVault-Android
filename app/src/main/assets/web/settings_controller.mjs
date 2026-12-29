@@ -10,6 +10,7 @@ import {
   THEME_KEY,
   base64ByteLength,
   getDefaultCardPattern,
+  getDefaultCardTheme,
   kindLabel,
   normalizeCardPattern,
 } from "./app_state.mjs";
@@ -41,6 +42,8 @@ export function createSettingsController(ctx) {
     reconcileEmulation,
     changeUid,
     showShareQr,
+    openColorPicker,
+    onDefaultCardAppearanceChange,
     stopLabTools,
     getLabCtrl,
     getProToolsCtrl,
@@ -192,7 +195,9 @@ export function createSettingsController(ctx) {
     onEffectiveChange(mode, isDark, bgHex) {
       try { bridge?.onThemeChanged?.(mode, isDark, bgHex || ""); } catch (err) { logError("app", err); }
     },
-    onHaptic() {},
+    onHaptic() { emitHaptic?.(false); },
+    openColorPicker,
+    onDefaultCardAppearanceChange,
   });
   const themeButtons = [...document.querySelectorAll(".theme-btn")];
 
@@ -521,6 +526,7 @@ export function createSettingsController(ctx) {
           }
         : {
             ...card,
+            theme: card.theme || getDefaultCardTheme(appState.cards),
             pattern: card.pattern ? normalizeCardPattern(card.pattern) : getDefaultCardPattern(),
           };
       const candidateImagesToClean = oldBg && oldBg !== next.bgImage ? [oldBg] : [];

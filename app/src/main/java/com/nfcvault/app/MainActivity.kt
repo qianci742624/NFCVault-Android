@@ -80,6 +80,16 @@ class MainActivity : AppCompatActivity() {
     private var currentSurfaceBg: Int = Color.parseColor("#111113")
     private val mainHandler = Handler(Looper.getMainLooper())
     private val launchVeilFallbackRunnable = Runnable { revealWebViewIfNeeded(forceImmediate = true) }
+    private val compositorNudgeRunnable = Runnable {
+        if (isFinishing || isDestroyed || !::webView.isInitialized) return@Runnable
+        if (::lockVeil.isInitialized && lockVeil.visibility == View.VISIBLE) return@Runnable
+        webView.onResume()
+        webView.resumeTimers()
+        webView.requestLayout()
+        webView.invalidate()
+        webView.postInvalidateOnAnimation()
+        if (::rootContainer.isInitialized) rootContainer.invalidate()
+    }
     private val lockTimeoutSurfaceRefreshRunnable = Runnable {
         WalletWidgetProvider.requestUpdate(applicationContext)
         NfcQuickTileService.requestTileRefresh(applicationContext)
@@ -319,6 +329,7 @@ class MainActivity : AppCompatActivity() {
             lockVeil.visibility = View.GONE
             webView.visibility = View.VISIBLE
             ensureWebViewEntryLoaded()
+            nudgeWebViewCompositor()
             replayPendingLockedIntents()
         }
         WalletWidgetProvider.requestUpdate(applicationContext)
@@ -396,6 +407,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun scheduleLaunchVeilFallback(delayMs: Long) {
         mainHandler.removeCallbacks(launchVeilFallbackRunnable)
+        mainHandler.removeCallbacks(compositorNudgeRunnable)
         mainHandler.postDelayed(launchVeilFallbackRunnable, delayMs)
     }
 
@@ -427,6 +439,38 @@ class MainActivity : AppCompatActivity() {
         enforceAppLock()
     }
 
+    private fun nudgeWebViewCompositor() {
+        if (isFinishing || isDestroyed || !::webView.isInitialized) return
+        if (::lockVeil.isInitialized && lockVeil.visibility == View.VISIBLE) return
+        webView.onResume()
+        webView.resumeTimers()
+        if (uiFirstFrameReady || pageFinished) {
+            dismissLaunchVeil()
+            webView.visibility = View.VISIBLE
+            webView.alpha = 1f
+        }
+        webView.post {
+            if (isFinishing || isDestroyed || !::webView.isInitialized) return@post
+            webView.requestLayout()
+            webView.invalidate()
+            webView.postInvalidateOnAnimation()
+            if (::rootContainer.isInitialized) rootContainer.invalidate()
+        }
+        mainHandler.removeCallbacks(compositorNudgeRunnable)
+        mainHandler.postDelayed(compositorNudgeRunnable, 70L)
+        if (pageFinished) {
+            dispatchEvent("onHostResumed", "{}")
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::webView.isInitialized) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         pickers.isPickingExternal = false
@@ -435,16 +479,13 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try { getSystemService(AutofillManager::class.java)?.cancel() } catch (e: Exception) { Log.w(TAG, "AutofillManager.cancel failed", e) }
         }
-        if (::webView.isInitialized) {
-            webView.onResume()
-            webView.resumeTimers()
-        }
         if (uiFirstFrameReady || pageFinished) {
             commitWebViewVisible()
         } else if (webViewEntryLoaded) {
             scheduleLaunchVeilFallback(240L)
         }
         enforceAppLock()
+        nudgeWebViewCompositor()
         nfcController.onResume()
     }
 
@@ -456,6 +497,7 @@ class MainActivity : AppCompatActivity() {
             } else if (webViewEntryLoaded) {
                 scheduleLaunchVeilFallback(240L)
             }
+            nudgeWebViewCompositor()
             if (::nfcController.isInitialized) {
                 nfcController.syncExternalStateOnFocus()
             }
@@ -490,7 +532,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        mainHandler.removeCallbacks(compositorNudgeRunnable)
         if (!isChangingConfigurations) {
+            // Pair webView.onPause() on background stop so Chromium cleanly re-acquires GPU surface on next onResume()
+            if (::webView.isInitialized) {
+                webView.onPause()
+            }
             appLockManager.onAppBackgrounded()
             if (appLockManager.isEnabled()) {
                 mainHandler.removeCallbacks(lockTimeoutSurfaceRefreshRunnable)

@@ -4,8 +4,13 @@
  * pro_batch, pro_automation and re-exports pure helpers from pro_pure.mjs.
  */
 import { bridge, hwState, registerVaultEvents } from "./nfc.mjs";
-import { logError } from "./storage.mjs";
-import { generateCardId } from "./app_state.mjs";
+import { logError, matchesUnavailableScope } from "./storage.mjs";
+import {
+  generateCardId,
+  getDefaultCardColor,
+  getDefaultCardPattern,
+  hasExplicitDefaultCardColor,
+} from "./app_state.mjs";
 import {
   SERIAL_MAX_ITEMS,
   PAYMENT_PROVIDER_CONFIG,
@@ -233,8 +238,8 @@ export function createProToolsController(ctx) {
       multiRecords: recs,
       autoSteps: steps,
       ndefBase64,
-      theme,
-      pattern: rootEl?.dataset?.defaultCardPattern || "none",
+      theme: hasExplicitDefaultCardColor() ? getDefaultCardColor() : theme,
+      pattern: getDefaultCardPattern(),
       bgImage: "",
       bgStyle: null,
       hideInfo: false,
@@ -505,11 +510,11 @@ export function createProToolsController(ctx) {
   function handleReaderUnavailable(info) {
     let handled = Boolean(sub.batch?.handleReaderUnavailable?.(info));
     if (activeProTool) {
-      const hasScoped = Boolean(info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId));
-      const matchesPro = !hasScoped || (
-        (!info.mode || info.mode === "pro_tool") &&
-        (!info.proSessionId || info.proSessionId === activeProSessionId)
-      );
+      const matchesPro = matchesUnavailableScope(info, {
+        modes: ["pro", "pro_tool"],
+        sessionKey: "proSessionId",
+        activeSessionId: activeProSessionId,
+      });
       if (matchesPro) {
         const failedTool = activeProTool;
         activeProTool = "";

@@ -3,7 +3,7 @@
  * Unidirectional DAG Level 2 (extracted from pro_tools.mjs in v3.1.0 build 349).
  */
 import { bridge, hwState } from "./nfc.mjs";
-import { escapeHtml } from "./storage.mjs";
+import { escapeHtml, matchesUnavailableScope } from "./storage.mjs";
 import {
   SERIAL_MAX_ITEMS,
   buildSerialQueueSpec,
@@ -375,10 +375,12 @@ export function createProBatchController(ctx) {
 
   function handleReaderUnavailable(info) {
     if (!serialMachine.active) return false;
-    const hasScoped = Boolean(info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId));
-    if (hasScoped) {
-      if (info.mode && info.mode !== "write") return false;
-      if (info.writeSessionId && info.writeSessionId !== serialMachine.attemptSessionId) return false;
+    if (!matchesUnavailableScope(info, {
+      modes: ["write"],
+      sessionKey: "writeSessionId",
+      activeSessionId: serialMachine.attemptSessionId,
+    })) {
+      return false;
     }
     clearSerialTimer();
     applySerialTransition({ type: "ARM_FAIL" });

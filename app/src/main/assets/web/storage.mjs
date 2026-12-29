@@ -405,3 +405,30 @@ export function cleanupOrphanBgImages({ candidateFiles, cards, deleteFn }) {
   }
   return removed;
 }
+
+export function isScopedUnavailableInfo(info) {
+  return Boolean(
+    info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId)
+  );
+}
+
+/**
+ * Checks whether an onReaderUnavailable payload applies to a controller's active session.
+ * Rejects stale payloads carrying a session ID when the controller is idle or owns a different ID.
+ */
+export function matchesUnavailableScope(
+  info,
+  { modes = [], sessionKey = "", activeSessionId = "", requireActiveWhenModeOnly = false } = {}
+) {
+  if (!isScopedUnavailableInfo(info)) return true;
+  if (info.mode && modes.length > 0 && !modes.includes(info.mode)) return false;
+  if (sessionKey) {
+    const incomingSid = String(info[sessionKey] || "");
+    if (incomingSid) {
+      return Boolean(activeSessionId) && incomingSid === activeSessionId;
+    }
+    if (requireActiveWhenModeOnly && !activeSessionId) return false;
+  }
+  return true;
+}
+

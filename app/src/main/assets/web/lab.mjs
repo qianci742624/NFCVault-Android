@@ -4,8 +4,13 @@
  */
 
 import { bridge, hwState, registerVaultEvents } from "./nfc.mjs";
-import { logError } from "./storage.mjs";
-import { generateCardId } from "./app_state.mjs";
+import { logError, matchesUnavailableScope } from "./storage.mjs";
+import {
+  generateCardId,
+  getDefaultCardColor,
+  getDefaultCardPattern,
+  hasExplicitDefaultCardColor,
+} from "./app_state.mjs";
 
 export function parseSharedLinkText(rawInput) {
   const raw = String(rawInput || "").trim();
@@ -364,8 +369,8 @@ export function createLabController(ctx) {
       name,
       kind: "url",
       summary: resolved.finalUri,
-      theme: resolved.theme,
-      pattern: rootEl.dataset.defaultCardPattern || "none",
+      theme: hasExplicitDefaultCardColor() ? getDefaultCardColor() : resolved.theme,
+      pattern: getDefaultCardPattern(),
       payloadText: resolved.finalUri,
       aarPkg: resolved.aarPkg || "",
       ndefBase64: b64,
@@ -517,8 +522,8 @@ export function createLabController(ctx) {
       name: built.name,
       kind: built.kind,
       summary: built.payloadText,
-      theme: labHceKind === "vcard" ? "alipay" : "sage",
-      pattern: rootEl.dataset.defaultCardPattern || "none",
+      theme: hasExplicitDefaultCardColor() ? getDefaultCardColor() : (labHceKind === "vcard" ? "alipay" : "sage"),
+      pattern: getDefaultCardPattern(),
       payloadText: built.payloadText,
       wifiPass: built.wifiPass || "",
       vcName: built.vcName || "",
@@ -674,10 +679,12 @@ export function createLabController(ctx) {
 
   function handleReaderUnavailable(info) {
     if (!labMode) return false;
-    const hasScoped = Boolean(info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId));
-    if (hasScoped) {
-      if (info.mode && info.mode !== "write") return false;
-      if (info.writeSessionId && info.writeSessionId !== labWriteSessionId) return false;
+    if (!matchesUnavailableScope(info, {
+      modes: ["write"],
+      sessionKey: "writeSessionId",
+      activeSessionId: labWriteSessionId,
+    })) {
+      return false;
     }
     const prevMode = labMode;
     labMode = "";

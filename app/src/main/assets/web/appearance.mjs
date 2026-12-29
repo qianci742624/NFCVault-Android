@@ -1,3 +1,5 @@
+import { CARD_THEME_LABELS, CARD_THEME_META, isHexColor, isLightHex, normalizeCardColor } from "./app_state.mjs";
+
 const byId = id => document.getElementById(id);
 const root = document.documentElement;
 const storageKey = "vault-look-v1";
@@ -5,7 +7,7 @@ const colors = ["#4d608c","#ec4946","#087ff1","#c530dd","#f92a60","#fc8e27","#ff
 const styles = {vivid:"鲜明",tinted:"染色",soft:"柔和",mono:"单色"};
 const cardPatterns = {none:"关闭",chevron:"折线",topo:"等高线",wave:"波纹",glyph:"文字"};
 const fonts = {default:["默认",'-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", system-ui, sans-serif'],sans:["无衬线",'Roboto, "Noto Sans CJK SC", sans-serif'],serif:["衬线",'"Noto Serif CJK SC", Georgia, serif'],mono:["等宽",'"SF Mono", ui-monospace, Menlo, Consolas, monospace']};
-const defaults = {black:"normal",color:colors[0],style:"vivid",cardPattern:"none",dock:"float",icons:false,font:"default",size:"system",scale:100};
+const defaults = {black:"normal",color:colors[0],style:"vivid",cardColor:"auto",cardPattern:"none",dock:"float",icons:false,font:"default",size:"system",scale:100};
 const clamp = n => Math.min(140,Math.max(80,n));
 const hex = value => /^#[0-9a-f]{6}$/i.test(value);
 const mix = (a,b,t) => "#" + [1,3,5].map(i => Math.round(parseInt(a.slice(i,i+2),16)*(1-t)+parseInt(b.slice(i,i+2),16)*t).toString(16).padStart(2,"0")).join("");
@@ -41,11 +43,25 @@ function segments(key,values) {
   return '<div class="look-segments">'+Object.entries(values).map(([value,label])=>
     '<button type="button" data-key="'+key+'" value="'+value+'">'+label+'</button>').join("")+'</div>';
 }
-export function setupAppearance({ onEffectiveChange, onHaptic } = {}) {
+function buildCardColorGridHtml() {
+  const autoBtn = '<button type="button" class="card-color-dot card-color-auto" data-key="cardColor" value="auto" aria-label="自动轮换" title="自动轮换"><span>自动</span></button>';
+  const presetBtns = CARD_THEME_META.map((m) =>
+    '<button type="button" class="card-color-dot'+(isLightHex(m.hex)?" is-light":"")+'" data-key="cardColor" data-theme-card="'+m.key+'" value="'+m.key+'" aria-label="'+m.label+'" title="'+m.label+'"></button>'
+  ).join("");
+  const customBtn = '<button type="button" id="default-card-custom-color" class="card-color-dot swatch-picker" aria-label="自定义默认卡片颜色" title="自定义颜色"></button>';
+  return '<div class="look-card-defaults">'
+    + '<div class="look-sub-inline"><span>默认颜色</span><span id="default-card-color-label" class="look-default-pill">自动轮换</span></div>'
+    + '<div id="default-card-palette" class="card-color-grid">'+autoBtn+presetBtns+customBtn+'</div>'
+    + '</div>'
+    + '<div class="look-sub">默认纹理</div>'
+    + segments("cardPattern",cardPatterns);
+}
+export function setupAppearance({ onEffectiveChange, onHaptic, openColorPicker, onDefaultCardAppearanceChange } = {}) {
   let state = {...defaults}, system = {};
   try { Object.assign(state,JSON.parse(localStorage.getItem(storageKey))); } catch (err) { console.warn("[NFCVault:appearance.load]", err); }
   if (!Object.prototype.hasOwnProperty.call(fonts,state.font)) state.font="default";
   if (!Object.prototype.hasOwnProperty.call(styles,state.style)) state.style="vivid";
+  state.cardColor = normalizeCardColor(state.cardColor);
   if (!Object.prototype.hasOwnProperty.call(cardPatterns,state.cardPattern)) state.cardPattern="none";
   state.scale=clamp(Number(state.scale)||100);
   function readSystem() {
@@ -57,7 +73,7 @@ export function setupAppearance({ onEffectiveChange, onHaptic } = {}) {
     section("mode","主题模式",rows("theme",{auto:"自动",light:"浅色",dark:"深色"}))+
     section("black","纯黑模式",rows("black",{normal:"标准",black:"纯黑"}))+
     section("color","主题色彩",'<div id="palette"></div><div id="custom-editor" hidden><label>自定义颜色 <input id="custom-hex" spellcheck="false" maxlength="7" placeholder="#4D608C"></label><button type="button" id="hex-ok">应用</button></div><div class="look-sub">配色风格</div>'+segments("style",styles),'<button id="reset-color" aria-label="重置颜色" type="button">↺</button>')+
-    section("pattern","新建卡面纹理",segments("cardPattern",cardPatterns))+
+    section("pattern","新建卡片颜色纹理",buildCardColorGridHtml(),'<button id="reset-card-defaults" aria-label="重置新建卡片默认外观" type="button">↺</button>')+
     section("dock","底栏",rows("dock",{float:"悬浮",fixed:"固定"}))+
     section("motion","选项卡动画",rows("motion",{slide:"滑动",fade:"淡入",off:"关闭动画"}))+
     section("font","字体",segments("font",Object.fromEntries(Object.entries(fonts).map(([k,v])=>[k,v[0]]))))+
@@ -83,6 +99,9 @@ export function setupAppearance({ onEffectiveChange, onHaptic } = {}) {
   function update(key,value) {
     state[key]=value;
     save();refresh();
+    if (key==="cardColor" || key==="cardPattern") {
+      onDefaultCardAppearanceChange?.(state.cardColor, state.cardPattern);
+    }
     onHaptic?.();
   }
   groups.addEventListener("click",e=>{
@@ -91,12 +110,44 @@ export function setupAppearance({ onEffectiveChange, onHaptic } = {}) {
     update(btn.dataset.key,btn.value);
   });
   byId("reset-color").onclick=()=>{state.style="vivid"; update("color",colors[0]);};
+  byId("reset-card-defaults").onclick=()=>{
+    state.cardColor="auto";
+    state.cardPattern="none";
+    save();refresh();
+    onDefaultCardAppearanceChange?.(state.cardColor, state.cardPattern);
+    onHaptic?.();
+  };
   byId("custom-color").onclick=()=>{
+    if (typeof openColorPicker === "function") {
+      openColorPicker({
+        title: "自定义主题色",
+        initialHex: hex(state.color) ? state.color : colors[0],
+        previewText: "主题预览",
+        presets: colors,
+        onConfirm: (picked) => {
+          update("color", picked.toLowerCase());
+          const editor = byId("custom-editor");
+          if (editor) editor.hidden = true;
+        },
+      });
+      return;
+    }
     const editor=byId("custom-editor");
     editor.hidden=!editor.hidden;
     if (!editor.hidden) {
       byId("custom-hex").value=hex(state.color)?state.color:colors[0];
       byId("custom-hex").focus();
+    }
+  };
+  byId("default-card-custom-color").onclick=()=>{
+    const initial = isHexColor(state.cardColor) ? state.cardColor : (CARD_THEME_META.find(m => m.key === state.cardColor)?.hex || "#1677ff");
+    if (typeof openColorPicker === "function") {
+      openColorPicker({
+        title: "新建卡片默认颜色",
+        initialHex: initial,
+        previewText: "NFC 卡片",
+        onConfirm: (picked) => update("cardColor", picked.toLowerCase()),
+      });
     }
   };
   byId("hex-ok").onclick=()=>{
@@ -132,6 +183,7 @@ export function setupAppearance({ onEffectiveChange, onHaptic } = {}) {
     root.style.fontSize=16*scale/100+"px";
     root.style.colorScheme=dark?"dark":"light";
     root.dataset.dock=state.dock;
+    root.dataset.defaultCardColor=state.cardColor;
     root.dataset.defaultCardPattern=state.cardPattern;
     delete root.dataset.glass;
     root.classList.remove("filled");
@@ -143,6 +195,23 @@ export function setupAppearance({ onEffectiveChange, onHaptic } = {}) {
     const custom=!choices.includes(state.color);
     byId("custom-color").setAttribute("aria-pressed",String(custom));
     byId("custom-color").textContent=custom?"":"＋";
+    const cardCustomBtn = byId("default-card-custom-color");
+    const cardIsCustomHex = isHexColor(state.cardColor);
+    if (cardCustomBtn) {
+      cardCustomBtn.classList.toggle("is-custom-active", cardIsCustomHex);
+      cardCustomBtn.classList.toggle("is-light", cardIsCustomHex && isLightHex(state.cardColor));
+      cardCustomBtn.setAttribute("aria-pressed", String(cardIsCustomHex));
+      if (cardIsCustomHex) cardCustomBtn.style.setProperty("--custom-swatch", state.cardColor.toLowerCase());
+      else cardCustomBtn.style.removeProperty("--custom-swatch");
+    }
+    const cardColorLabel = byId("default-card-color-label");
+    if (cardColorLabel) {
+      cardColorLabel.textContent = state.cardColor === "auto"
+        ? "自动轮换"
+        : (cardIsCustomHex ? state.cardColor.toUpperCase() : (CARD_THEME_LABELS[state.cardColor] || "自动轮换"));
+    }
+    const resetCardBtn = byId("reset-card-defaults");
+    if (resetCardBtn) resetCardBtn.hidden = state.cardColor === "auto" && state.cardPattern === "none";
     slider.disabled=state.size==="system";
     slider.value=scale;
     byId("reset-scale").hidden=slider.disabled || scale===100;

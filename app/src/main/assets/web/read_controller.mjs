@@ -3,21 +3,25 @@
  * Unidirectional DAG Level 2.
  */
 import { bridge, hwState } from "./nfc.mjs";
-import { logError } from "./storage.mjs";
+import { isScopedUnavailableInfo, logError, matchesUnavailableScope } from "./storage.mjs";
 import { createHistoryStore } from "./history.mjs";
 import { parseSharedLinkText } from "./lab.mjs";
 import {
   CARD_THEMES,
+  CARD_THEME_HEX,
   DEFAULT_BG_STYLE,
   base64ByteLength,
   findExistingCardForScan,
   generateCardId,
+  getDefaultCardColor,
   getDefaultCardPattern,
+  getDefaultCardTheme,
+  hasExplicitDefaultCardColor,
+  isHexColor,
   kindLabel,
   nextAutoCardName,
   normalizeBgStyle,
   normalizeUidInput,
-  pickNextCardTheme,
   utf8ByteLength,
 } from "./app_state.mjs";
 
@@ -47,7 +51,12 @@ export function createReadController(ctx) {
   } = ctx;
 
   function setCreateSwatch(theme) {
-    appState.selectedSwatch = CARD_THEMES.includes(theme) ? theme : pickNextCardTheme(appState.cards);
+    const t = String(theme || "").trim();
+    if (t && (CARD_THEMES.includes(t) || Object.prototype.hasOwnProperty.call(CARD_THEME_HEX, t) || isHexColor(t))) {
+      appState.selectedSwatch = isHexColor(t) ? t.toLowerCase() : t;
+    } else {
+      appState.selectedSwatch = getDefaultCardTheme(appState.cards);
+    }
     for (const s of document.querySelectorAll("#create-swatches .swatch")) {
       const selected = s.dataset.themeCard === appState.selectedSwatch;
       s.classList.toggle("is-selected", selected);
@@ -410,7 +419,7 @@ export function createReadController(ctx) {
     getProToolsCtrl()?.renderReadTransitCard?.(null);
     if (el("scan-generic-rows")) el("scan-generic-rows").hidden = false;
     syncReadHeroCard();
-    setCreateSwatch(pickNextCardTheme(appState.cards));
+    setCreateSwatch(getDefaultCardTheme(appState.cards));
     setFormStatus(showFeedback ? "已清除当前填写内容" : "", false);
     updateClearButtonState();
     renderWriteSources();
@@ -577,7 +586,7 @@ export function createReadController(ctx) {
       pinned: false,
       maxSize: 0,
       writable: null,
-      theme: "alipay",
+      theme: hasExplicitDefaultCardColor() ? getDefaultCardColor() : "alipay",
       pattern: getDefaultCardPattern(),
       bgImage: appState.createBgFile,
       bgStyle: appState.createBgFile ? normalizeBgStyle(appState.createBgStyle) : null,
@@ -701,7 +710,7 @@ export function createReadController(ctx) {
       pinned: false,
       maxSize: appState.scannedData?.maxSize || 0,
       writable: appState.scannedData?.maxSize ? appState.scannedData.writable : null,
-      theme: appState.selectedSwatch,
+      theme: appState.selectedSwatch || getDefaultCardTheme(appState.cards),
       pattern: getDefaultCardPattern(),
       bgImage: appState.createBgFile,
       bgStyle: appState.createBgFile ? normalizeBgStyle(appState.createBgStyle) : null,
@@ -765,7 +774,7 @@ export function createReadController(ctx) {
       id: "__draft__",
       name: card.name || "临时卡片",
       sub: card.summary || card.payloadText || "临时 NDEF 数据",
-      theme: card.theme || "glacier",
+      theme: card.theme || getDefaultCardTheme(appState.cards),
       size: base64ByteLength(card.ndefBase64),
       writable: true,
       ndefBase64: card.ndefBase64,
@@ -1084,10 +1093,16 @@ export function createReadController(ctx) {
     getActiveReadScanSessionId: () => activeReadScanSessionId,
     clearActiveReadScanSessionId: () => { activeReadScanSessionId = ""; },
     handleReaderUnavailable(info) {
-      const hasScoped = Boolean(info && (info.mode || info.writeSessionId || info.proSessionId || info.scanSessionId));
+      const hasScoped = isScopedUnavailableInfo(info);
       if (hasScoped) {
-        if (info.mode && info.mode !== "read") return false;
-        if (info.scanSessionId && activeReadScanSessionId && info.scanSessionId !== activeReadScanSessionId) return false;
+        if (!matchesUnavailableScope(info, {
+          modes: ["read"],
+          sessionKey: "scanSessionId",
+          activeSessionId: activeReadScanSessionId,
+        })) {
+          return false;
+        }
+        if (!info.scanSessionId && !hwState.scanMode) return false;
       }
       activeReadScanSessionId = "";
       hwState.scanMode = false;

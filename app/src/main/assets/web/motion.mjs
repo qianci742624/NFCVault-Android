@@ -107,11 +107,13 @@ export function buildSynchronizedMorphKeyframes({
   startRadius,
   endRadius,
   nameSpec = null,
+  ghostScaleBase = 0,
   waveSpec = null,
   steps = 20,
 }) {
   const cardFrames = [];
   const nameFrames = nameSpec ? [] : null;
+  const ghostNameFrames = (nameSpec && ghostScaleBase > 0) ? [] : null;
   const waveFrames = waveSpec ? [] : null;
 
   for (let i = 0; i <= steps; i++) {
@@ -131,6 +133,12 @@ export function buildSynchronizedMorphKeyframes({
       const vScale = nameSpec.startScale + (nameSpec.endScale - nameSpec.startScale) * p;
       const cTf = computeChildCounterTransform(cRect, nameSpec.targetRect, targetRect, frame, vScale, "top-left");
       nameFrames.push({ offset: u, transform: cTf.transform });
+      if (ghostNameFrames) {
+        // Exact same top-left origin & visual font size as targetName on every frame (zero drift, clipped inside #focus-card)
+        const gScale = vScale / ghostScaleBase;
+        const gTf = computeChildCounterTransform(cRect, nameSpec.targetRect, targetRect, frame, gScale, "top-left");
+        ghostNameFrames.push({ offset: u, transform: gTf.transform });
+      }
     }
     if (waveSpec) {
       const cRect = lerpRect(waveSpec.startRect, waveSpec.endRect, p);
@@ -140,7 +148,7 @@ export function buildSynchronizedMorphKeyframes({
     }
   }
 
-  return { cardFrames, nameFrames, waveFrames };
+  return { cardFrames, nameFrames, ghostNameFrames, waveFrames };
 }
 
 /**
@@ -346,7 +354,18 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
   let deckAnims = [];
   let childAnims = [];
   let chromeAnim = null;
+  let titleGhostEl = null;
+  let titleGhostAnim = null;
   let pendingCleanupRaf = 0;
+
+  function removeTitleGhost() {
+    titleGhostAnim?.cancel();
+    titleGhostAnim = null;
+    if (titleGhostEl) {
+      titleGhostEl.remove();
+      titleGhostEl = null;
+    }
+  }
 
   function cancelPendingCleanup() {
     if (pendingCleanupRaf) {
@@ -357,6 +376,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
 
   function cancelActiveAnimationsOnly() {
     cancelPendingCleanup();
+    removeTitleGhost();
     flight?.cancel();
     flight = null;
     activeMorph = null;
@@ -374,10 +394,13 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
     if (targetName) {
       targetName.style.transformOrigin = "";
       targetName.style.transform = "";
+      targetName.style.opacity = "";
+      targetName.style.willChange = "";
     }
     if (targetWave) {
       targetWave.style.transformOrigin = "";
       targetWave.style.transform = "";
+      targetWave.style.willChange = "";
     }
   }
 
@@ -423,7 +446,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
     // If a card is tapped mid-layout-switch, capture its live visual rect and stop layout settle.
     const takenRect = open ? (walletLayouts?.take?.(id) || null) : null;
 
-    if (!source || !target || !enabled()) {
+    if (!source || !target || !enabled() || document.hidden) {
       clearFlight();
       return;
     }
@@ -441,10 +464,20 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
     let liveMorphState = null;
     const liveSiblingStates = new Map();
     let liveMastheadState = null;
+    let liveNameOpacity = null;
+    let liveGhostOpacity = null;
 
     if (wasInFlight && isSameCard) {
       const activeHero = (flightLayoutMode === "stack" && flightPhase === "closing") ? source : target;
       liveHeroRect = activeHero.getBoundingClientRect();
+      if (targetName) {
+        const nOp = parseFloat(getComputedStyle(targetName).opacity);
+        if (Number.isFinite(nOp)) liveNameOpacity = nOp;
+      }
+      if (titleGhostEl) {
+        const gOp = parseFloat(getComputedStyle(titleGhostEl).opacity);
+        if (Number.isFinite(gOp)) liveGhostOpacity = gOp;
+      }
       if (flightLayoutMode !== "stack" && activeMorph && flight) {
         const u = flight.effect?.getComputedTiming?.()?.progress;
         if (Number.isFinite(u)) {
@@ -513,9 +546,25 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
     const tNameRect = targetName ? targetName.getBoundingClientRect() : null;
     const sWaveRect = sourceWave ? sourceWave.getBoundingClientRect() : null;
     const tWaveRect = targetWave ? targetWave.getBoundingClientRect() : null;
+    const sourceNameCs = sourceName ? getComputedStyle(sourceName) : null;
+    const targetNameCs = targetName ? getComputedStyle(targetName) : null;
+    const sourceFontPx = sourceNameCs ? (parseFloat(sourceNameCs.fontSize) || 16) : 16;
+    const targetFontPx = targetNameCs ? (parseFloat(targetNameCs.fontSize) || 16) : 16;
     const nameVisualScale = (sourceName && targetName && sNameRect?.width && tNameRect?.width)
-      ? ((parseFloat(getComputedStyle(sourceName).fontSize) || 16) / (parseFloat(getComputedStyle(targetName).fontSize) || 16))
+      ? (sourceFontPx / targetFontPx)
       : 1;
+    const isMultiLineSourceName = Boolean(sNameRect && sNameRect.height > sourceFontPx * 1.55);
+    const isTruncatedName = Boolean(
+      sourceName && targetName &&
+      (sourceName.scrollWidth > sourceName.clientWidth + 1 || targetName.scrollWidth > targetName.clientWidth + 1)
+    );
+    const nameWidthRatioDiff = (sNameRect?.width && tNameRect?.width)
+      ? Math.abs((sNameRect.width / tNameRect.width) - nameVisualScale)
+      : 0;
+    const useNameFadeThrough = !isStack && Boolean(
+      sourceName && targetName && sourceNameCs && sNameRect?.width && tNameRect?.width &&
+      (isMultiLineSourceName || (isTruncatedName && nameWidthRatioDiff > 0.14))
+    );
     const waveVisualScale = (sWaveRect?.width && tWaveRect?.width)
       ? (sWaveRect.width / tWaveRect.width)
       : 1;
@@ -538,6 +587,57 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
     flightCardId = id;
     flightSource = source;
     flightLayoutMode = layoutMode;
+
+    function spawnLockedTitleGhost(ghostTransformFrames, opacityFrames, dur, fillMode) {
+      if (!sourceName || !sourceNameCs || !sNameRect || !tNameRect || !ghostTransformFrames?.length) return;
+      const ghost = sourceName.cloneNode(true);
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.removeAttribute("id");
+      const gs = ghost.style;
+      // Mount inside #focus-card at the exact resting top-left of #focus-card-name so it shares
+      // #focus-card's GPU compositor coordinate space AND animated clip-path (zero drift, zero bleed).
+      gs.position = "absolute";
+      gs.left = `${(tNameRect.left - b.left).toFixed(2)}px`;
+      gs.top = `${(tNameRect.top - b.top).toFixed(2)}px`;
+      gs.width = `${sNameRect.width.toFixed(2)}px`;
+      gs.height = isMultiLineSourceName ? "auto" : `${sNameRect.height.toFixed(2)}px`;
+      gs.boxSizing = "border-box";
+      gs.margin = "0";
+      gs.padding = "0";
+      gs.pointerEvents = "none";
+      gs.zIndex = "3";
+      gs.transformOrigin = "0 0";
+      gs.willChange = "transform, opacity";
+      gs.fontSize = sourceNameCs.fontSize;
+      gs.fontWeight = sourceNameCs.fontWeight;
+      gs.fontFamily = sourceNameCs.fontFamily;
+      gs.lineHeight = sourceNameCs.lineHeight;
+      gs.letterSpacing = sourceNameCs.letterSpacing;
+      gs.color = targetNameCs?.color || sourceNameCs.color;
+      gs.textAlign = sourceNameCs.textAlign;
+      if (isMultiLineSourceName) {
+        gs.display = "-webkit-box";
+        gs.webkitBoxOrient = "vertical";
+        gs.webkitLineClamp = (sourceNameCs.webkitLineClamp && sourceNameCs.webkitLineClamp !== "none") ? sourceNameCs.webkitLineClamp : "2";
+        gs.whiteSpace = "normal";
+        gs.overflowWrap = sourceNameCs.overflowWrap || "anywhere";
+        gs.overflow = "hidden";
+        gs.textOverflow = "ellipsis";
+      } else {
+        gs.display = "block";
+        gs.whiteSpace = sourceNameCs.whiteSpace;
+        gs.overflowWrap = sourceNameCs.overflowWrap;
+        gs.overflow = sourceNameCs.overflow;
+        gs.textOverflow = sourceNameCs.textOverflow;
+      }
+      gs.webkitFontSmoothing = "antialiased";
+      gs.textRendering = "auto";
+      target.append(ghost);
+      titleGhostEl = ghost;
+
+      titleGhostAnim = ghost.animate(ghostTransformFrames, { duration: dur, easing: "linear", fill: fillMode });
+      childAnims.push(ghost.animate(opacityFrames, { duration: dur, easing: "linear", fill: fillMode }));
+    }
 
     // -----------------------------------------------------------------------
     // NON-STACK LAYOUTS (list / grid): exact slot-matching Container Transform
@@ -583,11 +683,12 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
           startRadius: startRad,
           endRadius: focusRadius,
           nameSpec,
+          ghostScaleBase: useNameFadeThrough ? nameVisualScale : 0,
           waveSpec,
-          steps: 12,
+          steps: 20,
         };
         activeMorph = morphSpec;
-        const { cardFrames, nameFrames, waveFrames } = buildSynchronizedMorphKeyframes(morphSpec);
+        const { cardFrames, nameFrames, ghostNameFrames, waveFrames } = buildSynchronizedMorphKeyframes(morphSpec);
 
         target.style.borderRadius = "0px";
         target.style.willChange = "transform, clip-path";
@@ -603,10 +704,46 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
 
         if (nameFrames) {
           targetName.style.transformOrigin = "0 0";
+          targetName.style.willChange = useNameFadeThrough ? "transform, opacity" : "transform";
           childAnims.push(targetName.animate(nameFrames, { duration: dur, easing: "linear", fill: "none" }));
+          if (useNameFadeThrough && ghostNameFrames) {
+            const startOp = liveNameOpacity !== null ? liveNameOpacity : 0;
+            const ghostStartOp = liveGhostOpacity !== null
+              ? liveGhostOpacity
+              : (liveNameOpacity !== null ? Math.min(1, Math.max(0, 1 - liveNameOpacity)) : 1);
+            spawnLockedTitleGhost(
+              ghostNameFrames,
+              [
+                { opacity: ghostStartOp, offset: 0 },
+                { opacity: ghostStartOp * 0.52, offset: 0.18 },
+                { opacity: 0, offset: 0.36 },
+                { opacity: 0, offset: 1 },
+              ],
+              dur,
+              "forwards"
+            );
+            childAnims.push(targetName.animate(
+              liveNameOpacity !== null
+                ? [
+                    { opacity: startOp, offset: 0 },
+                    { opacity: Math.max(startOp, 0.72), offset: 0.28 },
+                    { opacity: 1, offset: 0.50 },
+                    { opacity: 1, offset: 1 },
+                  ]
+                : [
+                    { opacity: 0, offset: 0 },
+                    { opacity: 0.12, offset: 0.10 },
+                    { opacity: 0.72, offset: 0.26 },
+                    { opacity: 1, offset: 0.48 },
+                    { opacity: 1, offset: 1 },
+                  ],
+              { duration: dur, easing: "linear", fill: "none" }
+            ));
+          }
         }
         if (waveFrames) {
           targetWave.style.transformOrigin = "center";
+          targetWave.style.willChange = "transform";
           childAnims.push(targetWave.animate(waveFrames, { duration: dur, easing: "linear", fill: "none" }));
         }
 
@@ -617,6 +754,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
             flight = null;
             activeMorph = null;
             flightPhase = "open";
+            removeTitleGhost();
             target.style.borderRadius = "";
             target.style.willChange = "";
             resetFocusChildStyles();
@@ -669,11 +807,12 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
           startRadius: startRad,
           endRadius: slotRadius,
           nameSpec,
+          ghostScaleBase: useNameFadeThrough ? nameVisualScale : 0,
           waveSpec,
-          steps: 12,
+          steps: 20,
         };
         activeMorph = morphSpec;
-        const { cardFrames, nameFrames, waveFrames } = buildSynchronizedMorphKeyframes(morphSpec);
+        const { cardFrames, nameFrames, ghostNameFrames, waveFrames } = buildSynchronizedMorphKeyframes(morphSpec);
 
         target.style.borderRadius = "0px";
         target.style.willChange = "transform, clip-path";
@@ -689,10 +828,40 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
 
         if (nameFrames) {
           targetName.style.transformOrigin = "0 0";
+          targetName.style.willChange = useNameFadeThrough ? "transform, opacity" : "transform";
           childAnims.push(targetName.animate(nameFrames, { duration: dur, easing: "linear", fill: "forwards" }));
+          if (useNameFadeThrough && ghostNameFrames) {
+            const startOp = liveNameOpacity !== null ? liveNameOpacity : 1;
+            const ghostStartOp = liveGhostOpacity !== null
+              ? liveGhostOpacity
+              : (liveNameOpacity !== null ? Math.min(1, Math.max(0, 1 - liveNameOpacity)) : 0);
+            spawnLockedTitleGhost(
+              ghostNameFrames,
+              [
+                { opacity: ghostStartOp, offset: 0 },
+                { opacity: Math.max(ghostStartOp, 0.10), offset: 0.10 },
+                { opacity: Math.max(ghostStartOp, 0.70), offset: 0.30 },
+                { opacity: 1, offset: 0.52 },
+                { opacity: 1, offset: 1 },
+              ],
+              dur,
+              "forwards"
+            );
+            childAnims.push(targetName.animate(
+              [
+                { opacity: startOp, offset: 0 },
+                { opacity: startOp * 0.88, offset: 0.08 },
+                { opacity: startOp * 0.38, offset: 0.26 },
+                { opacity: 0, offset: 0.44 },
+                { opacity: 0, offset: 1 },
+              ],
+              { duration: dur, easing: "linear", fill: "forwards" }
+            ));
+          }
         }
         if (waveFrames) {
           targetWave.style.transformOrigin = "center";
+          targetWave.style.willChange = "transform";
           childAnims.push(targetWave.animate(waveFrames, { duration: dur, easing: "linear", fill: "forwards" }));
         }
 
@@ -705,6 +874,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
           flightPhase = "idle";
           flightCardId = null;
           source.classList.remove("is-flight-source");
+          removeTitleGhost();
           flightSource = null;
           stage?.classList.remove("is-closing");
           // Release fill:forwards one frame after stage hides to prevent any end-frame flash

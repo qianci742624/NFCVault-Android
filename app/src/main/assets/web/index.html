@@ -851,9 +851,7 @@
               <button type="button" class="swatch" data-theme-card="indigo" aria-label="靛紫"></button>
               <button type="button" class="swatch" data-theme-card="amber" aria-label="琥珀橙"></button>
               <button type="button" class="swatch" data-theme-card="teal" aria-label="湖青"></button>
-              <label class="swatch swatch-picker" id="edit-custom-color-swatch" aria-label="自定义调色盘" title="自定义颜色">
-                <input type="color" id="edit-custom-color-input" value="#1677ff" aria-label="选择自定义卡片颜色">
-              </label>
+              <button type="button" class="swatch swatch-picker" id="edit-custom-color-swatch" aria-label="自定义调色盘" title="自定义颜色"></button>
             </div>
           </div>
 
@@ -1966,6 +1964,38 @@
       <button type="button" id="select-sheet-close" class="select-sheet-close" aria-label="关闭">×</button>
     </header>
     <div id="select-sheet-list" class="select-sheet-list" role="listbox"></div>
+  </dialog>
+
+  <!-- Unified In-App Color Picker Bottom Sheet (replaces Android WebView native color input dialog) -->
+  <dialog id="color-picker-dialog" class="modal-sheet-dialog color-picker-dialog" aria-labelledby="color-picker-title">
+    <div class="sheet-handle modal-sheet-handle" aria-hidden="true"></div>
+    <header class="cp-head">
+      <h3 id="color-picker-title">自定义颜色</h3>
+      <button type="button" id="color-picker-close" class="select-sheet-close" aria-label="关闭">×</button>
+    </header>
+    <div id="color-picker-preview-card" class="cp-card-preview" data-ink="light">
+      <span class="cp-card-preview-left" id="color-picker-preview-label">NFC 卡片</span>
+      <span id="color-picker-preview-hex" class="cp-preview-hex">#1677FF</span>
+    </div>
+    <div id="color-picker-sv" class="cp-sv-pad" role="slider" aria-label="饱和度与明度" tabindex="0">
+      <span id="color-picker-sv-thumb" class="cp-sv-thumb" aria-hidden="true"></span>
+    </div>
+    <div id="color-picker-hue" class="cp-hue-bar" role="slider" aria-label="色相" tabindex="0">
+      <span id="color-picker-hue-thumb" class="cp-hue-thumb" aria-hidden="true"></span>
+    </div>
+    <div id="color-picker-presets" class="cp-presets" role="group" aria-label="快捷颜色"></div>
+    <div class="cp-hex-row">
+      <label class="cp-hex-field" for="color-picker-hex">
+        <span class="cp-hex-prefix" aria-hidden="true">#</span>
+        <input id="color-picker-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none" placeholder="1677FF" aria-label="十六进制色值">
+      </label>
+      <span id="color-picker-rgb" class="cp-rgb-label">RGB 22, 119, 255</span>
+    </div>
+    <p id="color-picker-error" class="cp-error" hidden></p>
+    <div class="cp-actions">
+      <button type="button" id="color-picker-cancel" class="btn-ghost">取消</button>
+      <button type="button" id="color-picker-confirm" class="btn-primary">应用颜色</button>
+    </div>
   </dialog>
 
   <!-- Floating navigation -->

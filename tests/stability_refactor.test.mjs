@@ -9,6 +9,8 @@ import {
   createWriteSessionController,
   deleteImageIfUnused,
   escapeHtml,
+  isScopedUnavailableInfo,
+  matchesUnavailableScope,
   normalizeCardPrivacy,
   parseStoredCardsJson,
   validateCardEncoding,
@@ -416,9 +418,19 @@ test("6. Motion geometry, layout grid slot math & Scheme A fullscreen 1:1 carous
     targetRect: { left: 18, top: 120, width: 356, height: 224 },
     startRadius: 18,
     endRadius: 20,
-    steps: 12,
+    nameSpec: {
+      startRect: { left: 28, top: 214, width: 110, height: 34 },
+      endRect: { left: 38, top: 138, width: 260, height: 22 },
+      targetRect: { left: 38, top: 138, width: 260, height: 22 },
+      startScale: 0.78,
+      endScale: 1,
+    },
+    ghostScaleBase: 0.78,
+    steps: 20,
   });
-  assert.equal(morph.cardFrames.length, 13);
+  assert.equal(morph.cardFrames.length, 21);
+  assert.equal(morph.nameFrames.length, 21);
+  assert.equal(morph.ghostNameFrames.length, 21);
 
   // Layouts
   assert.equal(normalizeLayoutMode("grid"), "grid");
@@ -546,6 +558,10 @@ test("8. Web ES module DAG (0 cycles), zero duplicate top-level declarations, 10
   assert.equal(readWeb("styles.css").includes("html::-webkit-scrollbar,"), true, "Main scrollbars must be hidden cleanly");
   assert.equal(readWeb("app.mjs").includes("function syncDocumentTouchGuard()"), false, "Scrolling touchmove listener reverted to stable 356 behavior");
   assert.equal(readWeb("app.mjs").includes("function initSmoothDetailsAccordions()"), true, "All <details> accordions must share unified smooth expand/collapse animation");
+  assert.equal(readWeb("app.mjs").includes("onHostResumed: () => recoverResumeSurface()"), true, "Host resume must clear stale focus overlays and force WebView compositor frame commit");
+  assert.equal(readWeb("motion.mjs").includes("function spawnLockedTitleGhost("), true, "Multi-line title transition ghost must mount inside #focus-card on synchronized morph track");
+  assert.equal(readWeb("motion.mjs").includes("if (!source || !target || !enabled() || document.hidden)"), true, "Focus animations must skip cleanly when document is backgrounded");
+  assert.equal(readWeb("app_state.mjs").includes('cardEl.style.background = "#ffffff";'), true, "Translucent custom card backgrounds must blend into clean white backing");
   assert.equal(readWeb("styles.css").includes(".write-fold-collapse {"), true, "Write sources fold must use unified 0fr<->1fr collapse transition");
   assert.equal(readWeb("write_controller.mjs").includes('extraWrap.classList.toggle("is-collapsed"'), true, "Write sources expand/collapse must animate in-place without rebuilding DOM");
   assert.equal(readWeb("card_editor_controller.mjs").includes("if (sheetEl) sheetEl.scrollTop = 0;"), true, "Edit card sheet must reset scrollTop on every open");
@@ -629,19 +645,35 @@ test("9. Fullscreen UX & scan/write session ownership: zero stack-close flash, S
   assert.equal(emuSrc.includes("samples.length > 2 && nowT - samples[0].t > 100"), true);
   assert.equal(extractBraceBlock(emuSrc, "function renderFocusStage(").includes("if (!focusSwitchVisualLock)"), true);
 
-  // Scan session ownership: read_scan_/auto_scan_ owned, nat_scan_ NOT falsely dropped, reader unavailable resets UI
+  // Scan session ownership: read_scan_/auto_scan_/nat_scan_ owned, empty scanSessionId (onIncomingTag) allowed, reader unavailable resets UI
   const appSrc = readWeb("app.mjs");
   const onScanned = extractBraceBlock(appSrc, "onTagScanned(info)");
   assert.equal(onScanned.includes('scanSid.startsWith("read_scan_")'), true);
   assert.equal(onScanned.includes('scanSid.startsWith("auto_scan_")'), true);
-  assert.equal(onScanned.includes('scanSid.startsWith("nat_scan_")'), false, "Fallback nat_scan_ must not be dropped as foreign owned session");
+  assert.equal(onScanned.includes('scanSid.startsWith("nat_scan_")'), true, "Fallback nat_scan_ must also obey session ownership when idle or stopped");
+  assert.equal(onScanned.includes("hwState.scanMode = false"), true, "onTagScanned must immediately clear scanMode UI state");
+  assert.equal(appSrc.includes("window.__writeFlashTimer"), false, "Timer handles must stay module-scoped");
+  assert.equal(appSrc.includes("window.__tapTimer"), false, "Timer handles must stay module-scoped");
   const onUnavail = extractBraceBlock(appSrc, "onReaderUnavailable(info = null)");
   assert.equal(onUnavail.includes("ctrls.lab?.handleReaderUnavailable?.(info)"), true);
   assert.equal(onUnavail.includes("ctrls.proTools?.handleReaderUnavailable?.(info)"), true);
   assert.equal(readWeb("pro_batch.mjs").includes("const encodeKind = serialMachine.kind || serialKind;"), true);
   assert.equal(onUnavail.includes("ctrls.read?.handleReaderUnavailable?.(info)"), true);
   assert.equal(readWeb("read_controller.mjs").includes("handleReaderUnavailable(info)"), true);
+  assert.equal(readWeb("pro_tools.mjs").includes('modes: ["pro", "pro_tool"]'), true, "Pro tool unavailable handler must match native MODE_PRO_TOOL = 'pro'");
   assert.equal(extractBraceBlock(appSrc, "onTagWritten(res)").includes("if (res?.aborted || res?.label"), false, "Write failure path must unconditionally stop session");
+
+  // Behavioral tests for shared matchesUnavailableScope helper
+  assert.equal(isScopedUnavailableInfo(null), false);
+  assert.equal(isScopedUnavailableInfo({}), false);
+  assert.equal(isScopedUnavailableInfo({ mode: "pro", proSessionId: "p1" }), true);
+  assert.equal(matchesUnavailableScope(null, { modes: ["pro"], sessionKey: "proSessionId", activeSessionId: "" }), true);
+  assert.equal(matchesUnavailableScope({ mode: "pro", proSessionId: "p1" }, { modes: ["pro", "pro_tool"], sessionKey: "proSessionId", activeSessionId: "p1" }), true);
+  assert.equal(matchesUnavailableScope({ mode: "pro_tool", proSessionId: "p1" }, { modes: ["pro", "pro_tool"], sessionKey: "proSessionId", activeSessionId: "p1" }), true);
+  assert.equal(matchesUnavailableScope({ mode: "pro", proSessionId: "p1" }, { modes: ["pro", "pro_tool"], sessionKey: "proSessionId", activeSessionId: "p2" }), false);
+  assert.equal(matchesUnavailableScope({ mode: "read", scanSessionId: "read_scan_stale" }, { modes: ["read"], sessionKey: "scanSessionId", activeSessionId: "" }), false, "Stale scoped session must NOT hit idle controller");
+  assert.equal(matchesUnavailableScope({ mode: "write", writeSessionId: "w_old" }, { modes: ["write"], sessionKey: "writeSessionId", activeSessionId: "" }), false);
+  assert.equal(matchesUnavailableScope({ mode: "read" }, { modes: ["write"], sessionKey: "writeSessionId", activeSessionId: "w1" }), false);
 
   // Cross-end proSessionId parity & NFC hardware teardown on error
   const nfcKt = readKt("NfcSessionController.kt");
@@ -677,6 +709,8 @@ test("10. AppLock defense-in-depth: VaultWebBridge whitelist matrix, MainActivit
   const pickersKt = readKt("MainActivityPickers.kt");
   assert.equal(mainKt.includes("WindowManager.LayoutParams.FLAG_SECURE"), true);
   assert.equal(mainKt.includes("isVerticalScrollBarEnabled = false"), true, "WebView native vertical scrollbar must be disabled");
+  assert.equal(mainKt.includes("private fun nudgeWebViewCompositor()"), true, "MainActivity must nudge WebView compositor on foreground resume");
+  assert.equal(mainKt.includes("webView.onPause()"), true, "MainActivity must pair webView.onPause() in onStop() so Chromium re-acquires GPU surface on resume");
   assert.equal(mainKt.includes("private val pickers = MainActivityPickers("), true);
   assert.ok(mainKt.split("\n").length < 1150, "MainActivity.kt should stay lean after SAF picker extraction");
   assert.equal(pickersKt.includes("private fun isLockedOnPickerReturn(): Boolean"), true);
@@ -756,7 +790,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 358"), true);
+  assert.equal(gradle.includes("versionCode = 359"), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);
@@ -771,3 +805,39 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
   assert.ok((secTestKt.match(/@Test/g) || []).length >= 35, "SecurityHardeningTest must have at least 35 JVM unit tests");
 });
+
+test("12. Default card color helpers & in-app color picker HSV/RGB/Hex conversion roundtrip", async () => {
+  const {
+    CARD_THEME_HEX,
+    CARD_THEME_META,
+    normalizeCardColor,
+    getDefaultCardColor,
+    getDefaultCardTheme,
+  } = await import("../app/src/main/assets/web/app_state.mjs");
+  const {
+    normalizeHexInput,
+    hexToRgb,
+    rgbToHex,
+    rgbToHsv,
+    hsvToRgb,
+  } = await import("../app/src/main/assets/web/color_picker.mjs");
+
+  assert.equal(CARD_THEME_META.length, Object.keys(CARD_THEME_HEX).length);
+  assert.equal(normalizeCardColor(""), "auto");
+  assert.equal(normalizeCardColor("invalid-theme"), "auto");
+  assert.equal(normalizeCardColor("teal"), "teal");
+  assert.equal(normalizeCardColor("#E11D48"), "#e11d48");
+  assert.equal(getDefaultCardColor(), "auto");
+  assert.ok(Object.keys(CARD_THEME_HEX).includes(getDefaultCardTheme([{ theme: "copper" }])));
+
+  assert.equal(normalizeHexInput("#abc"), "#aabbcc");
+  assert.equal(normalizeHexInput("0EA5E9"), "#0ea5e9");
+  assert.equal(normalizeHexInput("12Z"), "");
+  for (const hex of ["#1677ff", "#e11d48", "#f5c542", "#24262b", "#e7e6e1", "#07c160"]) {
+    const rgb = hexToRgb(hex);
+    const hsv = rgbToHsv(rgb.r, rgb.g, rgb.b);
+    const back = hsvToRgb(hsv.h, hsv.s, hsv.v);
+    assert.equal(rgbToHex(back.r, back.g, back.b), hex, `HSV roundtrip failed for ${hex}`);
+  }
+});
+

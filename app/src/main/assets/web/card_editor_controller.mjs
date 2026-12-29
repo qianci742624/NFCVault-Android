@@ -49,6 +49,7 @@ export function createCardEditorController(ctx) {
     selectTab,
     selectSplitTab,
     showShareQr,
+    openColorPicker,
     getProToolsCtrl,
   } = ctx;
 
@@ -282,14 +283,13 @@ export function createCardEditorController(ctx) {
       s.setAttribute("aria-pressed", String(selected));
     }
     const picker = el("edit-custom-color-swatch");
-    const pickerInput = el("edit-custom-color-input");
-    if (picker && pickerInput) {
+    if (picker) {
       picker.classList.toggle("is-custom-active", isCustom);
       picker.classList.toggle("is-selected", isCustom);
+      picker.setAttribute("aria-pressed", String(isCustom));
       if (isCustom) {
         picker.style.setProperty("--custom-swatch", editSwatch.toLowerCase());
         picker.style.color = isLightHex(editSwatch) ? "#1f2024" : "#ffffff";
-        pickerInput.value = editSwatch.toLowerCase();
       } else {
         picker.style.removeProperty("--custom-swatch");
         picker.style.color = "#ffffff";
@@ -316,12 +316,19 @@ export function createCardEditorController(ctx) {
     }
   }
 
-  for (const sw of document.querySelectorAll("#edit-swatches button.swatch")) {
+  for (const sw of document.querySelectorAll("#edit-swatches button.swatch[data-theme-card]")) {
     sw.addEventListener("click", () => setEditSwatch(sw.dataset.themeCard));
   }
-  el("edit-custom-color-input")?.addEventListener("input", (e) => {
-    const val = String(e.target.value || "").trim().toLowerCase();
-    if (isHexColor(val)) setEditSwatch(val);
+  el("edit-custom-color-swatch")?.addEventListener("click", () => {
+    const initial = isHexColor(editSwatch)
+      ? editSwatch
+      : (CARD_THEME_HEX[editSwatch] || "#1677ff");
+    openColorPicker?.({
+      title: "自定义卡片颜色",
+      initialHex: initial,
+      previewText: (el("edit-name")?.value || "").trim() || "NFC 卡片",
+      onConfirm: (picked) => setEditSwatch(picked),
+    });
   });
 
   function setEditPattern(pat) {

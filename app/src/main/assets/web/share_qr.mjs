@@ -11,9 +11,9 @@ import {
   copyTextFallback,
   describeCardNdef,
   generateCardId,
+  getDefaultCardTheme,
   isHexColor,
   kindLabel,
-  pickNextCardTheme,
 } from "./app_state.mjs";
 
 export const SHARE_QR_MAX_ENCODED_BYTES = 32 * 1024;
@@ -290,7 +290,7 @@ export function createShareQrController(ctx) {
     try {
       const candidate = await parseCardShareCode(raw);
       if (!candidate.theme || !isAllowedShareTheme(candidate.theme)) {
-        candidate.theme = pickNextCardTheme(appState.cards);
+        candidate.theme = getDefaultCardTheme(appState.cards);
       }
       if (candidate.kind === "wifi" && !candidate.wifiPass && candidate.ndefBase64) {
         try { candidate.wifiPass = bridge?.extractWifiPass?.(candidate.ndefBase64) || ""; } catch (err) { logError("app", err); }
