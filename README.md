@@ -88,7 +88,7 @@ app/src/main/
 
 ## 许可证
 
-[MIT](LICENSE)
+[GPL-3.0](LICENSE)
 
 ## 第三方开源组件
 
