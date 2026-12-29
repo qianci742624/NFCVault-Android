@@ -9,7 +9,6 @@ import android.content.IntentFilter
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.cardemulation.CardEmulation
-import android.service.quicksettings.TileService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -553,14 +552,7 @@ internal class NfcSessionController(
     }
 
     fun requestQuickTileUpdate() {
-        try {
-            TileService.requestListeningState(
-                activity.applicationContext,
-                ComponentName(activity.applicationContext, NfcQuickTileService::class.java)
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "QuickTile requestListeningState failed", e)
-        }
+        NfcQuickTileService.requestTileRefresh(activity.applicationContext)
     }
 
     fun setScanMode(enabled: Boolean) {

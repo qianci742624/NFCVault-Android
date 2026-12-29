@@ -328,7 +328,10 @@ test("4. Write session controller: locks switching, settling retry guard, stale/
   assert.equal(ctrl.start({ sourceId: "cardA", label: "门禁A", ndefBase64: "QUFB", operation: "write" }, () => true).reason, "settling");
   assert.equal(ctrl.resolveCallback({ ok: true, opId: 1, label: "write" }).matched, false);
   assert.equal(ctrl.resolveCallback({ ok: true, sessionId: s1.session.sessionId, opId: 1, label: "batch" }).matched, false);
-  assert.equal(ctrl.resolveCallback({ ok: true, sessionId: s1.session.sessionId, opId: 7, label: "write" }).matched, true);
+  const settled = ctrl.resolveCallback({ ok: true, sessionId: s1.session.sessionId, opId: 7, label: "write" });
+  assert.equal(settled.matched, true);
+  assert.equal(settled.fromSettling, true);
+  assert.equal(ctrl.isBusy(), false);
   assert.equal(ctrl.resolveCallback({ ok: true, sessionId: s1.session.sessionId, opId: 7, label: "write" }).matched, false);
 
   const snap = { uid: "04:AA:BB:CC", maxSize: 137, writable: true };
@@ -554,7 +557,7 @@ test("8. Web ES module DAG (0 cycles), zero duplicate top-level declarations, 10
   assert.equal(readWeb("sync.mjs").includes("} else if (!ok && isDownloadOp) {"), true, "Failed WebDAV upload must not dismiss active download preview panel");
   assert.equal(readWeb("sync.mjs").includes("bridge?.finishWebDavRestore?.(Boolean(commit), boundOpId)"), true, "WebDAV confirm/cancel must pass opId to native");
   assert.equal(readWeb("sync.mjs").includes("persistedWebDav.autoSync"), true, "Auto-upload scheduler must follow last persisted WebDAV config");
-  assert.equal(readWeb("styles.css").includes(".focus-card .card-wave-badge .nfc-wave-icon {\n  transition: none;"), true, "Fullscreen wave icon must disable color transition to avoid swipe flash");
+  assert.match(readWeb("styles.css"), /\.focus-card\s+\.card-wave-badge\s+\.nfc-wave-icon\s*\{[^}]*transition:\s*none;/, "Fullscreen wave icon must disable color transition to avoid swipe flash");
   assert.equal(readWeb("styles.css").includes("html::-webkit-scrollbar,"), true, "Main scrollbars must be hidden cleanly");
   assert.equal(readWeb("app.mjs").includes("function syncDocumentTouchGuard()"), false, "Scrolling touchmove listener reverted to stable 356 behavior");
   assert.equal(readWeb("app.mjs").includes("function initSmoothDetailsAccordions()"), true, "All <details> accordions must share unified smooth expand/collapse animation");
@@ -645,15 +648,23 @@ test("9. Fullscreen UX & scan/write session ownership: zero stack-close flash, S
   assert.equal(emuSrc.includes("samples.length > 2 && nowT - samples[0].t > 100"), true);
   assert.equal(extractBraceBlock(emuSrc, "function renderFocusStage(").includes("if (!focusSwitchVisualLock)"), true);
 
-  // Scan session ownership: read_scan_/auto_scan_/nat_scan_ owned, empty scanSessionId (onIncomingTag) allowed, reader unavailable resets UI
+  // Scan session ownership: read_scan_/auto_scan_ owned, nat_scan_ allowed ONLY during active legacy setScanMode(true) fallback, empty scanSessionId (onIncomingTag) allowed
   const appSrc = readWeb("app.mjs");
   const onScanned = extractBraceBlock(appSrc, "onTagScanned(info)");
   assert.equal(onScanned.includes('scanSid.startsWith("read_scan_")'), true);
   assert.equal(onScanned.includes('scanSid.startsWith("auto_scan_")'), true);
-  assert.equal(onScanned.includes('scanSid.startsWith("nat_scan_")'), true, "Fallback nat_scan_ must also obey session ownership when idle or stopped");
+  assert.equal(onScanned.includes("isLegacyFallbackScan"), true, "Fallback nat_scan_ must pass only during active legacy setScanMode(true) fallback");
+  assert.equal(onScanned.includes('typeof bridge?.startScanSession !== "function"'), true);
+  assert.equal(onScanned.includes("Boolean(hwState.scanMode)"), true);
   assert.equal(onScanned.includes("hwState.scanMode = false"), true, "onTagScanned must immediately clear scanMode UI state");
   assert.equal(appSrc.includes("window.__writeFlashTimer"), false, "Timer handles must stay module-scoped");
   assert.equal(appSrc.includes("window.__tapTimer"), false, "Timer handles must stay module-scoped");
+  assert.equal(extractBraceBlock(appSrc, "function showToast(").includes("bridge?.showToast?.(text, true)"), true, "Error showToast must surface via native Toast");
+  assert.equal(readWeb("sync.mjs").includes("if (isDownloadOp && resOpId > 0 && !activeRestoreOpId && settledRestoreOpIds.has(resOpId)) return;"), true, "Settled WebDAV cancel/download receipt must not unlock next pending download");
+  assert.equal(readWeb("write_controller.mjs").includes("applyCardThemeVisual(swatch, it.theme);"), true, "Write source swatch must render custom hex card themes");
+  assert.equal(readWeb("write_controller.mjs").includes("轻点开始写入，将标签靠近设备背面"), true);
+  assert.equal(readWeb("index.html").includes("选择卡片后，轻点开始写入"), true);
+  assert.equal(readWeb("color_picker.mjs").includes('if (!bare.includes("#") && (bare.length === 3 || bare.length === 6))'), true, "Color picker input must match 3/6-char confirm parser and reject 7-char/internal-#");
   const onUnavail = extractBraceBlock(appSrc, "onReaderUnavailable(info = null)");
   assert.equal(onUnavail.includes("ctrls.lab?.handleReaderUnavailable?.(info)"), true);
   assert.equal(onUnavail.includes("ctrls.proTools?.handleReaderUnavailable?.(info)"), true);
@@ -681,6 +692,9 @@ test("9. Fullscreen UX & scan/write session ownership: zero stack-close flash, S
   assert.equal(readWeb("pro_tools.mjs").includes("proSessionId: sid"), true);
   assert.equal(nfcKt.includes("private fun clearReadSessionInternal()"), true);
   assert.equal(nfcKt.includes("!isChangingConfigurations && !store.isBackgroundEmulationEnabled() && !store.isTileKeepAliveActive()"), true);
+  assert.equal(nfcKt.includes("TileService.requestListeningState("), false, "NfcSessionController must reuse NfcQuickTileService.requestTileRefresh");
+  assert.equal(readKt("HceKeepAliveService.kt").includes("TileService.requestListeningState("), false, "HceKeepAliveService must reuse NfcQuickTileService.requestTileRefresh");
+  assert.equal(extractBraceBlock(readKt("NfcQuickTileService.kt"), "override fun onClick()").includes("TrampolineExecutors.shared.execute"), true, "Tile onClick must decrypt vault off the main thread");
 });
 
 // =============================================================================
@@ -790,11 +804,27 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 359"), true);
+  assert.equal(gradle.includes("versionCode = 360"), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);
   assert.equal(fs.existsSync(path.resolve("app/src/main/assets/LICENSE-ZXING.txt")), false);
+
+  // Unified v360 smooth scrolling & gesture guardrails
+  const walletJs = readWeb("wallet_controller.mjs");
+  assert.equal(walletJs.includes("pressTimer"), true, "wallet_controller must delay .is-pressing via pressTimer");
+  assert.equal(walletJs.includes("setCardTouchGuard"), true, "wallet_controller must attach card touchmove only when armed");
+  assert.equal(walletJs.includes('stack.querySelector(".wallet-card.is-armed")'), false, "pull-to-fan must not querySelector is-armed per touchmove frame");
+  assert.equal(walletJs.includes("detachPullMove"), true, "pull-to-fan must attach/detach touchmove on demand");
+  const stylesCss = readWeb("styles.css");
+  const layoutsCss = readWeb("layouts.css");
+  const walletCardBase = extractBraceBlock(stylesCss, ".wallet-card {");
+  assert.equal(walletCardBase.includes("will-change: transform"), false, ".wallet-card base rule must not hold static will-change: transform");
+  assert.equal(stylesCss.includes("dialog.modal-sheet-dialog::-webkit-scrollbar"), true, "modal dialogs must hide scrollbars");
+  assert.equal(layoutsCss.includes(".pane-primary > .masthead"), true, "portrait cards masthead must be unified sticky");
+  assert.equal(layoutsCss.includes('[data-panel="read"] > .panel-masthead'), true, "portrait read masthead must be unified sticky");
+  assert.equal(layoutsCss.includes('[data-panel="write"] > .panel-masthead'), true, "portrait write masthead must be unified sticky");
+  assert.equal(stylesCss.includes(".sheet-head.tool-detail-head::before"), true, "tool detail header must use 7-stop gradient fade");
   const ci = readCached(".github/workflows/build-apk.yml");
   assert.equal(ci.includes("node --test tests/stability_refactor.test.mjs"), true);
   assert.equal(ci.includes("./gradlew"), true);

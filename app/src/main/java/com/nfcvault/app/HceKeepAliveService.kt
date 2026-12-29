@@ -8,13 +8,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -205,15 +203,7 @@ class HceKeepAliveService : Service() {
         }
 
         fun requestTileRefresh(context: Context) {
-            try {
-                val appCtx = context.applicationContext
-                TileService.requestListeningState(
-                    appCtx,
-                    ComponentName(appCtx, NfcQuickTileService::class.java)
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "requestTileRefresh failed", e)
-            }
+            NfcQuickTileService.requestTileRefresh(context)
         }
 
         internal fun resolveNotificationContent(locked: Boolean, cardName: String): Pair<String, String> {

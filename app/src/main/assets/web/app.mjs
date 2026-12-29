@@ -97,7 +97,10 @@ function surfaceBootErrorsIfAny() {
 }
 
 function showToast(msg, error = false) {
-  if (error && msg) console.warn("[NFCVault:notice]", msg);
+  const text = String(msg || "").trim();
+  if (!text || !error) return;
+  console.warn("[NFCVault:notice]", text);
+  try { bridge?.showToast?.(text, true); } catch (err) { logError("app.toast", err); }
 }
 
 function emitHaptic(heavy = false) {
@@ -531,7 +534,14 @@ function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
       ctrls.write?.maybeAutoArmWrite?.(forceArmWrite);
     }
   } else {
+    const hadWrite = Boolean(hwState.writeMode || writeSessionCtrl.isBusy());
+    if (hadWrite) {
+      writeSessionCtrl.stop();
+      hwState.writeMode = false;
+      hwState.writeLabel = "";
+    }
     bridge?.stopWriteMode();
+    if (hadWrite) ctrls.write?.updateWriteUi?.();
     if (armHardware) {
       ctrls.read?.setAutoScanMode?.(Boolean(appState.userSettings.autoRead && !hwState.activeHceId));
     }
@@ -615,7 +625,14 @@ function selectTab(name, armHardware = true, forceArmWrite = false) {
   } else {
     // Leave scanning and writing when navigating to cards or settings.
     if (!landscapeMedia.matches) {
+      const hadWrite = Boolean(hwState.writeMode || writeSessionCtrl.isBusy());
+      if (hadWrite) {
+        writeSessionCtrl.stop();
+        hwState.writeMode = false;
+        hwState.writeLabel = "";
+      }
       bridge?.stopWriteMode();
+      if (hadWrite) ctrls.write?.updateWriteUi?.();
       ctrls.read?.setAutoScanMode?.(false);
     }
   }
@@ -879,17 +896,21 @@ window.__vaultEvents = {
     const readHandled = Boolean(ctrls.read?.handleReaderUnavailable?.(info));
     const labHandled = Boolean(ctrls.lab?.handleReaderUnavailable?.(info));
     const proHandled = Boolean(ctrls.proTools?.handleReaderUnavailable?.(info));
-    const activeWrite = writeSessionCtrl.getActive();
+    const activeWrite = writeSessionCtrl.getActive() || writeSessionCtrl.getSettling();
     const matchesWrite = matchesUnavailableScope(info, {
       modes: ["write"],
       sessionKey: "writeSessionId",
       activeSessionId: activeWrite?.sessionId || "",
     });
-    const writeActive = Boolean(hwState.writeMode || writeSessionCtrl.isLocked());
+    // Idle may arrive before the reader failure. Only a scoped ID can end reconciliation.
+    const writeActive = writeSessionCtrl.isSettling()
+      ? Boolean(info?.writeSessionId)
+      : Boolean(hwState.writeMode || writeSessionCtrl.isLocked());
     const writeHandled = Boolean(matchesWrite && writeActive);
     if (writeHandled) {
       writeSessionCtrl.stop();
       hwState.writeMode = false;
+      hwState.writeLabel = "";
       ctrls.write?.updateWriteUi?.();
     }
     if (!hasScoped || readHandled) {
@@ -924,12 +945,17 @@ window.__vaultEvents = {
     const scanSid = String(info?.scanSessionId || "");
     if (scanSid.startsWith("lab_scan_")) return;
     const activeSid = ctrls.read?.getActiveReadScanSessionId?.() || "";
+    const isLegacyFallbackScan =
+      scanSid.startsWith("nat_scan_") &&
+      typeof bridge?.startScanSession !== "function" &&
+      Boolean(hwState.scanMode) &&
+      !activeSid;
     const isOwnedReadSession =
       scanSid.startsWith("read_scan_") ||
       scanSid.startsWith("auto_scan_") ||
       scanSid.startsWith("nat_scan_");
-    // Sessioned reads (manual, auto, or native) enforce strict single-shot ownership; empty scanSessionId (onIncomingTag) still passes through.
-    if (scanSid && (activeSid || isOwnedReadSession) && scanSid !== activeSid) {
+    // Sessioned reads (manual, auto, native) enforce strict single-shot ownership; empty scanSessionId (onIncomingTag) and active legacy setScanMode(true) fallback still pass through.
+    if (scanSid && !isLegacyFallbackScan && (activeSid || isOwnedReadSession) && scanSid !== activeSid) {
       return;
     }
     ctrls.read?.clearActiveReadScanSessionId?.();
@@ -969,6 +995,7 @@ window.__vaultEvents = {
     const bar = el("write-result-bar");
     const radar = el("write-radar");
     const ok = Boolean(res?.ok);
+    if (resolvedCb.fromSettling) ctrls.write?.updateWriteUi?.();
 
     bar.hidden = false;
     bar.dataset.ok = String(ok);
@@ -979,6 +1006,9 @@ window.__vaultEvents = {
     const isCardWrite = res?.label === "batch" || res?.label === "write";
     if (ok && !isCardWrite) {
       writeSessionCtrl.stop();
+      hwState.writeMode = false;
+      hwState.writeLabel = "";
+      ctrls.write?.updateWriteUi?.();
       el("write-result-msg").textContent = res.message;
     } else if (ok) {
       const writtenSourceId = resolvedCb.matched ? resolvedCb.session.sourceId : "";
@@ -991,15 +1021,23 @@ window.__vaultEvents = {
         }
       }
       const prefix = writtenLabel ? `「${writtenLabel}」` : "";
+      const msg = el("write-result-msg");
+      msg.textContent = prefix + res.message;
+      if (res.uid) {
+        const uid = document.createElement("span");
+        uid.className = "write-result-uid";
+        uid.textContent = ` · UID ${res.uid}`;
+        msg.append(uid);
+      }
       if (res.label === "write") {
         // Single-shot targeted sync completed: clear pending target & stop session
         appState.pendingStickerSync = null;
         writeSessionCtrl.stop();
-        el("write-result-msg").textContent = `${prefix}${res.message}${res.uid ? ` · UID ${res.uid}` : ""}（已完成指定同步并停止）`;
+        msg.append("（已完成指定同步并停止）");
         ctrls.write?.updateWriteUi?.();
       } else {
         appState.writeSessionCount += 1;
-        el("write-result-msg").textContent = `${prefix}${res.message}${res.uid ? ` · UID ${res.uid}` : ""}（可移开或继续贴下一张）`;
+        msg.append(resolvedCb.fromSettling ? "（写入已结束）" : "（可移开或继续贴下一张）");
         el("write-count-badge").hidden = false;
         el("write-count-badge").textContent = `已写 ${appState.writeSessionCount} 张`;
       }

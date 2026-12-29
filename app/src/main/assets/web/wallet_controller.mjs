@@ -108,11 +108,14 @@ export function createWalletController(ctx) {
 
   const boundStackCards = new WeakSet();
   const boundSimpleGestureEls = new WeakSet();
+  let anyCardArmed = false;
 
   function bindStackCardGestures(cardEl, cardIndex, card, visibleCards = appState.cards) {
     if (!cardEl || boundStackCards.has(cardEl)) return;
     boundStackCards.add(cardEl);
     let holdTimer = null;
+    let pressTimer = null;
+    let cardTouchGuardBound = false;
     let armed = false;
     let dragging = false;
     let cancelledByScroll = false;
@@ -126,7 +129,24 @@ export function createWalletController(ctx) {
     let slots = [];
     let targetIndex = cardIndex;
 
-    const clearTimer = () => {
+    const onArmedTouchMove = (e) => {
+      if (armed || dragging) {
+        e.preventDefault();
+      }
+    };
+
+    const setCardTouchGuard = (on) => {
+      if (on === cardTouchGuardBound) return;
+      cardTouchGuardBound = on;
+      if (on) {
+        cardEl.addEventListener("touchmove", onArmedTouchMove, { passive: false });
+      } else {
+        cardEl.removeEventListener("touchmove", onArmedTouchMove);
+      }
+    };
+
+    const clearTimers = () => {
+      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
       if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
     };
 
@@ -172,6 +192,9 @@ export function createWalletController(ctx) {
     };
 
     const finishDrag = (commit) => {
+      clearTimers();
+      setCardTouchGuard(false);
+      anyCardArmed = false;
       if (stackEl) stackEl.classList.remove("is-dragging-active");
       cardEl.classList.remove("is-dragging");
       for (const sib of siblingEls) sib.style.transform = "";
@@ -202,16 +225,10 @@ export function createWalletController(ctx) {
       renderWriteSources();
     };
 
-    // Prevent Android WebView from hijacking vertical drag into page scroll once armed
-    cardEl.addEventListener("touchmove", (e) => {
-      if (armed || dragging) {
-        e.preventDefault();
-      }
-    }, { passive: false });
-
     cardEl.addEventListener("pointerdown", (e) => {
       if (e.button && e.button !== 0) return;
       if (e.target.closest(".quick-emulate-btn")) return;
+      clearTimers();
       activePointerId = e.pointerId;
       startX = e.clientX;
       startY = e.clientY;
@@ -219,10 +236,18 @@ export function createWalletController(ctx) {
       dragging = false;
       cancelledByScroll = false;
 
-      cardEl.classList.add("is-pressing");
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (activePointerId !== null && !cancelledByScroll && !armed && !dragging) {
+          cardEl.classList.add("is-pressing");
+        }
+      }, 75);
       holdTimer = setTimeout(() => {
         holdTimer = null;
+        if (activePointerId === null || cancelledByScroll) return;
         armed = true;
+        anyCardArmed = true;
+        setCardTouchGuard(true);
         cardEl.classList.remove("is-pressing");
         cardEl.classList.add("is-armed");
         try { cardEl.setPointerCapture(activePointerId); } catch (err) { logError("app", err); }
@@ -249,9 +274,9 @@ export function createWalletController(ctx) {
         }
         return;
       }
-      if (dx > 10 || dy > 10) {
+      if (dx > 6 || dy > 6) {
         cancelledByScroll = true;
-        clearTimer();
+        clearTimers();
         cardEl.classList.remove("is-pressing");
       }
     });
@@ -259,11 +284,16 @@ export function createWalletController(ctx) {
     cardEl.addEventListener("pointerup", (e) => {
       if (e.pointerId !== activePointerId) return;
       activePointerId = null;
-      clearTimer();
+      clearTimers();
+      setCardTouchGuard(false);
       cardEl.classList.remove("is-pressing", "is-armed");
 
       if (dragging) { finishDrag(true); return; }
-      if (armed) { armed = false; return; }
+      if (armed) {
+        armed = false;
+        anyCardArmed = false;
+        return;
+      }
 
       if (!cancelledByScroll) {
         if (appState.focusCardId === card.id) {
@@ -277,11 +307,13 @@ export function createWalletController(ctx) {
     cardEl.addEventListener("pointercancel", (e) => {
       if (e.pointerId !== activePointerId) return;
       activePointerId = null;
-      clearTimer();
+      clearTimers();
+      setCardTouchGuard(false);
       cardEl.classList.remove("is-pressing", "is-armed");
-      if (dragging) finishDrag(false);
-      else if (armed) closeCardMenu();
+      if (dragging) { finishDrag(false); return; }
+      if (armed) closeCardMenu();
       armed = false;
+      anyCardArmed = false;
     });
   }
 
@@ -492,19 +524,30 @@ export function createWalletController(ctx) {
   }
 
   // ---------------------------------------------------------------------------
-  // Elastic pull-down card-stack fan-out (bounded gap expansion + spring back)
+  // Elastic pull-down card-stack fan-out (bounded gap expansion + spring back, zero overhead off-top)
   (() => {
     const pane = document.querySelector(".pane-primary");
     if (!pane) return;
     let startX = 0;
     let startY = 0;
     let pulling = false;
-    let lockedOut = false;
+    let pullMoveBound = false;
+    let scroller = null;
     let activeCards = [];
+    let settlingCards = [];
     let settleTimer = null;
 
     const clearSettle = () => {
-      if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      if (settlingCards.length) {
+        for (const c of settlingCards) {
+          c.style.willChange = "";
+        }
+        settlingCards = [];
+      }
     };
 
     const resetPull = (animate) => {
@@ -520,16 +563,20 @@ export function createWalletController(ctx) {
           } else {
             c.style.transition = "";
             c.style.transform = "";
+            c.style.willChange = "";
           }
         }
         if (animate) {
           const snapshot = activeCards;
+          settlingCards = snapshot;
           settleTimer = setTimeout(() => {
             settleTimer = null;
+            settlingCards = [];
             if (el("wallet-stack")?.classList.contains("is-dragging-active")) return;
             for (const c of snapshot) {
               c.style.transition = "";
               c.style.transform = "";
+              c.style.willChange = "";
             }
           }, 440);
         }
@@ -538,41 +585,44 @@ export function createWalletController(ctx) {
       pulling = false;
     };
 
-    pane.addEventListener("touchstart", (e) => {
-      if (rootEl.dataset.layout && rootEl.dataset.layout !== "stack") { lockedOut = true; return; }
-      if (e.touches.length !== 1) { lockedOut = true; return; }
-      if (appState.focusCardId || appState.cardMenuOpen || appState.editSheetOpen || appState.bgEditorOpen || appState.settingsSheetOpen || panel.open || task.open) {
-        lockedOut = true;
-        return;
-      }
-      if (el("wallet-stack")?.classList.contains("is-dragging-active")) {
-        lockedOut = true;
-        return;
-      }
-      clearSettle();
-      startX = e.touches[0].clientX;
-      startY = e.touches[0].clientY;
-      pulling = false;
-      lockedOut = false;
-      activeCards = [];
-    }, { passive: true });
+    const detachPullMove = () => {
+      if (!pullMoveBound) return;
+      pullMoveBound = false;
+      pane.removeEventListener("touchmove", onPullTouchMove);
+    };
 
-    pane.addEventListener("touchmove", (e) => {
-      if (lockedOut || e.touches.length !== 1) return;
-      const stack = el("wallet-stack");
-      if (!stack || stack.classList.contains("is-dragging-active") || stack.querySelector(".wallet-card.is-armed") || appState.cardMenuOpen) {
+    const onPullTouchMove = (e) => {
+      if (e.touches.length !== 1) {
         if (pulling) resetPull(false);
-        lockedOut = true;
+        detachPullMove();
+        return;
+      }
+      const stack = el("wallet-stack");
+      if (!stack || anyCardArmed || stack.classList.contains("is-dragging-active") || appState.cardMenuOpen) {
+        if (pulling) resetPull(false);
+        detachPullMove();
         return;
       }
       const dx = e.touches[0].clientX - startX;
       const dy = e.touches[0].clientY - startY;
       if (!pulling) {
-        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) { lockedOut = true; return; }
+        if ((Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) || dy < -4) {
+          detachPullMove();
+          return;
+        }
         if (dy <= 8) return;
-        if (getScrollContainer().scrollTop > 1) { lockedOut = true; return; }
-        activeCards = [...stack.querySelectorAll(".wallet-card")];
-        if (!activeCards.length) { lockedOut = true; return; }
+        if (!scroller || scroller.scrollTop > 1) {
+          detachPullMove();
+          return;
+        }
+        activeCards = [...stack.querySelectorAll(".wallet-card")].slice(0, 8);
+        if (!activeCards.length) {
+          detachPullMove();
+          return;
+        }
+        for (const c of activeCards) {
+          c.style.willChange = "transform";
+        }
         pulling = true;
       }
       if (dy <= 0) {
@@ -593,17 +643,39 @@ export function createWalletController(ctx) {
         activeCards[i].style.transition = "none";
         activeCards[i].style.transform = `translate3d(0, ${y.toFixed(1)}px, 0)`;
       }
-    }, { passive: false });
+    };
 
-    pane.addEventListener("touchend", () => {
-      if (pulling) resetPull(true);
-      lockedOut = false;
+    const attachPullMove = () => {
+      if (pullMoveBound) return;
+      pullMoveBound = true;
+      pane.addEventListener("touchmove", onPullTouchMove, { passive: false });
+    };
+
+    pane.addEventListener("touchstart", (e) => {
+      detachPullMove();
+      if (rootEl.dataset.layout && rootEl.dataset.layout !== "stack") return;
+      if (e.touches.length !== 1) return;
+      if (appState.focusCardId || appState.cardMenuOpen || appState.editSheetOpen || appState.bgEditorOpen || appState.settingsSheetOpen || panel.open || task.open) {
+        return;
+      }
+      if (anyCardArmed || el("wallet-stack")?.classList.contains("is-dragging-active")) return;
+      scroller = getScrollContainer();
+      if (scroller.scrollTop > 1) return;
+      clearSettle();
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      pulling = false;
+      activeCards = [];
+      attachPullMove();
     }, { passive: true });
 
-    pane.addEventListener("touchcancel", () => {
-      if (pulling) resetPull(true);
-      lockedOut = false;
-    }, { passive: true });
+    const endPull = (animate) => {
+      detachPullMove();
+      if (pulling) resetPull(animate);
+    };
+
+    pane.addEventListener("touchend", () => endPull(true), { passive: true });
+    pane.addEventListener("touchcancel", () => endPull(false), { passive: true });
   })();
 
   function getDistinctCardGroups() {

@@ -224,10 +224,8 @@ export function createColorPickerController(ctx) {
 
   hexInput?.addEventListener("input", () => {
     const raw = hexInput.value.trim();
-    const cleaned = raw.replace(/[^0-9a-fA-F#]/g, "");
-    if (cleaned !== raw) hexInput.value = cleaned;
-    const bare = cleaned.replace(/^#/, "");
-    if (bare.length === 6) {
+    const bare = raw.replace(/^#/, "");
+    if (!bare.includes("#") && (bare.length === 3 || bare.length === 6)) {
       const norm = normalizeHexInput(bare);
       if (norm) {
         const rgb = hexToRgb(norm);
@@ -236,10 +234,10 @@ export function createColorPickerController(ctx) {
         return;
       }
     }
-    if (bare.length > 0 && bare.length < 6) {
-      if (errEl) { errEl.textContent = "请输入 6 位十六进制色值"; errEl.hidden = false; }
+    if (bare.length > 0) {
+      if (errEl) { errEl.textContent = "请输入 3 位或 6 位十六进制色值"; errEl.hidden = false; }
       hexInput.classList.add("is-invalid");
-    } else if (bare.length === 0) {
+    } else {
       if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
       hexInput.classList.remove("is-invalid");
     }
@@ -264,9 +262,9 @@ export function createColorPickerController(ctx) {
 
   function handleConfirm() {
     const raw = (hexInput?.value || "").trim();
-    const norm = raw ? normalizeHexInput(raw) : activeHex;
+    const norm = normalizeHexInput(raw);
     if (!norm || !isHexColor(norm)) {
-      if (errEl) { errEl.textContent = "请输入有效的 6 位色值（如 1677FF）"; errEl.hidden = false; }
+      if (errEl) { errEl.textContent = "请输入有效的 3 位或 6 位色值（如 1677FF）"; errEl.hidden = false; }
       hexInput?.classList.add("is-invalid");
       hexInput?.focus();
       return;

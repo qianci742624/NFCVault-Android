@@ -72,7 +72,7 @@ export function setupAppearance({ onEffectiveChange, onHaptic, openColorPicker, 
   groups.innerHTML =
     section("mode","主题模式",rows("theme",{auto:"自动",light:"浅色",dark:"深色"}))+
     section("black","纯黑模式",rows("black",{normal:"标准",black:"纯黑"}))+
-    section("color","主题色彩",'<div id="palette"></div><div id="custom-editor" hidden><label>自定义颜色 <input id="custom-hex" spellcheck="false" maxlength="7" placeholder="#4D608C"></label><button type="button" id="hex-ok">应用</button></div><div class="look-sub">配色风格</div>'+segments("style",styles),'<button id="reset-color" aria-label="重置颜色" type="button">↺</button>')+
+    section("color","主题色彩",'<div id="palette"></div><div class="look-sub">配色风格</div>'+segments("style",styles),'<button id="reset-color" aria-label="重置颜色" type="button">↺</button>')+
     section("pattern","新建卡片颜色纹理",buildCardColorGridHtml(),'<button id="reset-card-defaults" aria-label="重置新建卡片默认外观" type="button">↺</button>')+
     section("dock","底栏",rows("dock",{float:"悬浮",fixed:"固定"}))+
     section("motion","选项卡动画",rows("motion",{slide:"滑动",fade:"淡入",off:"关闭动画"}))+
@@ -118,45 +118,23 @@ export function setupAppearance({ onEffectiveChange, onHaptic, openColorPicker, 
     onHaptic?.();
   };
   byId("custom-color").onclick=()=>{
-    if (typeof openColorPicker === "function") {
-      openColorPicker({
-        title: "自定义主题色",
-        initialHex: hex(state.color) ? state.color : colors[0],
-        previewText: "主题预览",
-        presets: colors,
-        onConfirm: (picked) => {
-          update("color", picked.toLowerCase());
-          const editor = byId("custom-editor");
-          if (editor) editor.hidden = true;
-        },
-      });
-      return;
-    }
-    const editor=byId("custom-editor");
-    editor.hidden=!editor.hidden;
-    if (!editor.hidden) {
-      byId("custom-hex").value=hex(state.color)?state.color:colors[0];
-      byId("custom-hex").focus();
-    }
+    openColorPicker?.({
+      title: "自定义主题色",
+      initialHex: hex(state.color) ? state.color : colors[0],
+      previewText: "主题预览",
+      presets: colors,
+      onConfirm: (picked) => update("color", picked.toLowerCase()),
+    });
   };
   byId("default-card-custom-color").onclick=()=>{
     const initial = isHexColor(state.cardColor) ? state.cardColor : (CARD_THEME_META.find(m => m.key === state.cardColor)?.hex || "#1677ff");
-    if (typeof openColorPicker === "function") {
-      openColorPicker({
-        title: "新建卡片默认颜色",
-        initialHex: initial,
-        previewText: "NFC 卡片",
-        onConfirm: (picked) => update("cardColor", picked.toLowerCase()),
-      });
-    }
+    openColorPicker?.({
+      title: "新建卡片默认颜色",
+      initialHex: initial,
+      previewText: "NFC 卡片",
+      onConfirm: (picked) => update("cardColor", picked.toLowerCase()),
+    });
   };
-  byId("hex-ok").onclick=()=>{
-    const field=byId("custom-hex");
-    const c="#"+field.value.trim().replace(/^#/,"");
-    if (!hex(c)) { field.setCustomValidity("请输入六位十六进制颜色"); field.reportValidity(); return; }
-    update("color",c.toLowerCase()); byId("custom-editor").hidden=true;
-  };
-  byId("custom-hex").oninput=e=>e.target.setCustomValidity("");
   byId("reset-scale").onclick=()=>update("scale",100);
   function preview(value) {
     byId("scale-value").textContent=value+"%";

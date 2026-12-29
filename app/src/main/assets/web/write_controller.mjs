@@ -126,7 +126,7 @@ export function createWriteController(ctx) {
   appState.scannedWriteDismissed = false;
 
   el("new-source").onclick = () => {
-    if (hwState.writeMode || writeSessionCtrl.isLocked()) return;
+    if (sourcesLocked()) return;
     if (appState.scannedData) setScanPreviewCompact(true);
     if (landscapeMedia.matches) selectSplitTab("read", false);
     else selectTab("read", false);
@@ -158,6 +158,10 @@ export function createWriteController(ctx) {
     return null;
   }
 
+  function sourcesLocked() {
+    return hwState.writeMode || writeSessionCtrl.isBusy();
+  }
+
   function updateWriteUi() {
     const armed = hwState.writeMode;
     const activeSession = writeSessionCtrl.getActive();
@@ -175,14 +179,15 @@ export function createWriteController(ctx) {
       radar.setAttribute("aria-pressed", String(armed));
       radar.setAttribute("aria-disabled", String(!canToggle));
     }
-    el("write-source-list").inert = armed;
-    el("new-source").disabled = armed;
-    el("write-format-btn").disabled = el("write-wipe-btn").disabled = armed || !hwState.nfcEnabled;
+    const locked = sourcesLocked();
+    el("write-source-list").inert = locked;
+    el("new-source").disabled = locked;
+    el("write-format-btn").disabled = el("write-wipe-btn").disabled = locked || !hwState.nfcEnabled;
 
     const syncUid = appState.pendingStickerSync && appState.pendingStickerSync.cardId === appState.selectedWriteSourceId
       ? appState.pendingStickerSync.expectedTag?.uid
       : "";
-    if (cancelSyncBtn) cancelSyncBtn.hidden = armed || !syncUid;
+    if (cancelSyncBtn) cancelSyncBtn.hidden = locked || !syncUid;
 
     if (!hwState.nfcEnabled) {
       title.textContent = "系统 NFC 未开启";
@@ -211,7 +216,7 @@ export function createWriteController(ctx) {
         : syncUid
         ? `待单次同步至标签 ${syncUid}（轻点此处重试）`
         : resolved
-          ? (selectedIsTemp ? "临时卡片（未保存至卡包）· 轻点此处开始写入" : "轻点此处开始写入，将标签靠近设备背面")
+          ? (selectedIsTemp ? "临时卡片（未保存至卡包）· 轻点开始写入" : "轻点开始写入，将标签靠近设备背面")
           : available
             ? "请在下方选择卡片，或点击「＋ 新建」前往读取页创建"
             : "点击「＋ 新建」前往读取页创建内容";
@@ -325,7 +330,7 @@ export function createWriteController(ctx) {
 
       const swatch = document.createElement("div");
       swatch.className = "source-swatch";
-      swatch.dataset.themeCard = it.theme;
+      applyCardThemeVisual(swatch, it.theme);
       if (it.bgImage) {
         const img = document.createElement("img");
         img.src = bgUrlFor(it.bgImage);
@@ -366,6 +371,7 @@ export function createWriteController(ctx) {
       let suppressClickUntil = 0;
       btn.addEventListener("click", () => {
         if (Date.now() < suppressClickUntil) { suppressClickUntil = 0; return; }
+        if (writeSessionCtrl.isSettling()) return;
         if (hwState.writeMode || writeSessionCtrl.isLocked()) {
           const active = writeSessionCtrl.getActive();
           const msg = active?.label ? `正在写入「${active.label}」，请先停止后再切换卡片` : "正在写入中，请先停止后再切换卡片";
@@ -393,7 +399,7 @@ export function createWriteController(ctx) {
         delBtn.className = "swipe-delete-btn";
         delBtn.textContent = "删除";
         const removeDraft = () => {
-          if (hwState.writeMode) return;
+          if (sourcesLocked()) return;
           if (it.id === "__draft__") {
             appState.writeDraft = null;
           } else if (it.id === "__scanned__") {
@@ -408,14 +414,21 @@ export function createWriteController(ctx) {
           removeDraft();
         });
 
-        let pid = null, sx = 0, sy = 0, baseOffset = 0, curOffset = 0, swiping = false;
+        let pid = null, sx = 0, sy = 0, baseOffset = 0, curOffset = 0, swiping = false, wcTimer = null;
         const setX = (x, animate = false) => {
           curOffset = x;
+          if (wcTimer) { clearTimeout(wcTimer); wcTimer = null; }
           btn.style.transition = animate ? "transform 200ms cubic-bezier(0.2, 0, 0, 1)" : "none";
           btn.style.transform = x ? `translate3d(${x}px, 0, 0)` : "";
+          if (animate) {
+            wcTimer = setTimeout(() => {
+              wcTimer = null;
+              if (!swiping) btn.style.willChange = "";
+            }, 220);
+          }
         };
         btn.addEventListener("pointerdown", (e) => {
-          if (hwState.writeMode || (e.button && e.button !== 0)) return;
+          if (sourcesLocked() || (e.button && e.button !== 0)) return;
           pid = e.pointerId;
           sx = e.clientX;
           sy = e.clientY;
@@ -430,6 +443,7 @@ export function createWriteController(ctx) {
             if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { pid = null; return; }
             if (Math.abs(dx) < 8) return;
             swiping = true;
+            btn.style.willChange = "transform";
             try { btn.setPointerCapture(pid); } catch (err) { logError("app", err); }
           }
           const next = Math.min(0, Math.max(-116, baseOffset + dx));
@@ -441,7 +455,13 @@ export function createWriteController(ctx) {
           if (!swiping) return;
           suppressClickUntil = Date.now() + 260;
           swiping = false;
+          if (e.type !== "pointerup" || sourcesLocked()) {
+            setX(sourcesLocked() ? 0 : baseOffset, true);
+            return;
+          }
           if (curOffset <= -102) {
+            if (wcTimer) { clearTimeout(wcTimer); wcTimer = null; }
+            btn.style.willChange = "";
             removeDraft();
           } else if (curOffset <= -36) {
             setX(-80, true);
@@ -599,6 +619,7 @@ export function createWriteController(ctx) {
   });
   el("write-cancel-sync")?.addEventListener("click", (e) => {
     e.stopPropagation();
+    if (sourcesLocked()) return;
     appState.pendingStickerSync = null;
     updateWriteUi();
     showToast("已退出单次指定同步", false);

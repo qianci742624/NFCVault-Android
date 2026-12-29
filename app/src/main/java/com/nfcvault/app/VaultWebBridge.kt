@@ -475,9 +475,9 @@ internal class VaultWebBridge(
     }
 
     @JavascriptInterface
-    fun syncWebDavUploadAsync() = requireUnlocked("syncWebDavUploadAsync") {
+    fun syncWebDavUploadAsync(): Long = requireUnlockedOr("syncWebDavUploadAsync", 0L) {
         val opId = webDavUploadOpSeq.incrementAndGet()
-        activity.executeSafe(webDavExecutor, "bridge.webdav.upload") {
+        val accepted = activity.executeSafe(webDavExecutor, "bridge.webdav.upload") {
             val snapshotJson = try {
                 archive.buildSnapshotWithImagesJson()
             } catch (e: Throwable) {
@@ -497,19 +497,20 @@ internal class VaultWebBridge(
             res.put("opId", opId)
             activity.dispatchEvent("onWebDavResult", res.toString())
         }
+        if (accepted) opId else 0L
     }
 
     /**
      * 安全拉取云端备份：解密后复用 VaultArchive 的预览、去重与并发变动检测，绝不直接覆盖本地卡库。
      */
     @JavascriptInterface
-    fun syncWebDavDownloadAsync() = requireUnlocked("syncWebDavDownloadAsync") {
+    fun syncWebDavDownloadAsync(): Boolean = requireUnlockedOr("syncWebDavDownloadAsync", false) {
         val opId = synchronized(webDavRestoreLock) {
             val next = webDavDownloadOpSeq.incrementAndGet()
             pendingWebDavDownloadOpId = next
             next
         }
-        activity.executeSafe(webDavExecutor, "bridge.webdav.download") {
+        val accepted = activity.executeSafe(webDavExecutor, "bridge.webdav.download") {
             val (plainJson, err) = webDavManager.downloadDecryptedJson()
             if (plainJson == null) {
                 val isCurrent = synchronized(webDavRestoreLock) {
@@ -567,15 +568,19 @@ internal class VaultWebBridge(
                 }
             }
         }
+        if (!accepted) synchronized(webDavRestoreLock) {
+            if (pendingWebDavDownloadOpId == opId) pendingWebDavDownloadOpId = 0L
+        }
+        accepted
     }
 
     @JavascriptInterface
-    fun finishWebDavRestore(commit: Boolean, requestedOpId: Long) {
+    fun finishWebDavRestore(commit: Boolean, requestedOpId: Long): Boolean {
         val opId = synchronized(webDavRestoreLock) {
             val active = pendingWebDavDownloadOpId
             val target = if (requestedOpId > 0L) requestedOpId else active
             if (target <= 0L || target != active || target == settledWebDavDownloadOpId) {
-                return
+                return false
             }
             settledWebDavDownloadOpId = target
             pendingWebDavDownloadOpId = 0L
@@ -587,19 +592,18 @@ internal class VaultWebBridge(
                 "onWebDavResult",
                 JSONObject().put("ok", false).put("opType", "download").put("opId", opId).put("cancelled", true).put("message", "应用已锁定，已取消云端恢复").toString()
             )
-            return
+            return true
         }
         if (!commit) {
-            activity.executeSafe(bgExecutor, "webdav.discard") {
+            return activity.executeSafe(bgExecutor, "webdav.discard") {
                 archive.discard(VaultArchive.SOURCE_WEBDAV, opId)
                 activity.dispatchEvent(
                     "onWebDavResult",
                     JSONObject().put("ok", true).put("opType", "download").put("opId", opId).put("cancelled", true).put("message", "已取消云端恢复").toString()
                 )
             }
-            return
         }
-        activity.executeSafe(bgExecutor, "webdav.merge") {
+        val accepted = activity.executeSafe(bgExecutor, "webdav.merge") {
             try {
                 val merged = archive.merge(VaultArchive.SOURCE_WEBDAV, opId)
                 activity.dispatchEvent(
@@ -624,6 +628,13 @@ internal class VaultWebBridge(
                 )
             }
         }
+        if (!accepted) {
+            synchronized(webDavRestoreLock) {
+                if (settledWebDavDownloadOpId == opId) settledWebDavDownloadOpId = 0L
+            }
+            archive.discard(VaultArchive.SOURCE_WEBDAV, opId)
+        }
+        return accepted
     }
 
     // --- Guarded: Pro Tools, Quick Tile, Desktop Shortcuts, SAF & HCE Sniffer ---
@@ -783,6 +794,18 @@ internal class VaultWebBridge(
         AutomationEngine.executeStepsAsync(activity, stepsJson, title.ifBlank { "组合任务" }, autoExecutor) { res ->
             if (res.optBoolean("ok")) activity.hapticTickAsync(false)
             activity.dispatchEvent("onAutomationResult", res.toString())
+        }
+    }
+
+    @JavascriptInterface
+    fun showToast(message: String, isError: Boolean) = requireUnlocked("showToast") {
+        val clean = message.trim().take(120)
+        if (clean.isEmpty()) return@requireUnlocked
+        val duration = if (isError) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT
+        activity.runOnUiThread {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                android.widget.Toast.makeText(activity.applicationContext, clean, duration).show()
+            }
         }
     }
 

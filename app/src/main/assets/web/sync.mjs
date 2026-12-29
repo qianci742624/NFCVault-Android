@@ -183,14 +183,38 @@ export function initSyncAndSecurity(ctx) {
   let restoreDecisionSent = false;
   let activeRestoreOpId = 0;
   const settledRestoreOpIds = new Set();
-  let latestUploadOpId = 0;
+  let activeUploadId = 0;
+  let uploadAgain = false;
   let latestDownloadOpId = 0;
   const persistedWebDav = { url: "", autoSync: false };
 
+  // The dialog is shared with local restore, card details and QR sharing.
+  let restoreRow = null;
+  function closeOwnPreview() {
+    const ownsPanel = restoreRow && vaultBody.contains(restoreRow);
+    restoreRow = null;
+    if (ownsPanel) closePanel();
+  }
+
   function setWebDavDownloadBusy(busy) {
     webdavRestoring = Boolean(busy);
-    const dlBtn = el("webdav-download");
-    if (dlBtn) dlBtn.disabled = webdavRestoring;
+    refreshTransferUi();
+  }
+
+  function refreshTransferUi() {
+    const busy = webdavRestoring || activeUploadId > 0;
+    for (const control of [el("webdav-download"), el("webdav-upload"), wAuto, wUrl, wUser, wPass, wKey]) {
+      if (control) control.disabled = busy;
+    }
+  }
+
+  function startUpload(silent) {
+    if (webdavRestoring || activeUploadId) return;
+    const id = Number(bridge?.syncWebDavUploadAsync?.());
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error("WebDAV upload not queued");
+    activeUploadId = id;
+    webdavSilentUpload = silent;
+    refreshTransferUi();
   }
 
   function rememberSettledOp(opId) {
@@ -206,10 +230,7 @@ export function initSyncAndSecurity(ctx) {
     isEnabled: () => Boolean(persistedWebDav.autoSync),
     isValidUrl: () => Boolean(persistedWebDav.url.startsWith("https://")),
     isReadOnly: () => Boolean(isReadOnly?.()) || webdavRestoring,
-    onUpload: () => {
-      webdavSilentUpload = true;
-      bridge?.syncWebDavUploadAsync?.();
-    },
+    onUpload: () => startUpload(true),
     onError: (err) => {
       webdavSilentUpload = false;
       logError("sync.autoWebDavUpload", err);
@@ -234,10 +255,15 @@ export function initSyncAndSecurity(ctx) {
   }
 
   function scheduleAutoWebDavUpload() {
+    if (activeUploadId) {
+      uploadAgain = Boolean(persistedWebDav.autoSync);
+      return uploadAgain;
+    }
     return autoUploadScheduler.schedule();
   }
 
   function cancelAutoWebDavUpload() {
+    uploadAgain = false;
     autoUploadScheduler.cancel();
   }
 
@@ -303,6 +329,7 @@ export function initSyncAndSecurity(ctx) {
     }
 
     el("webdav-upload")?.addEventListener("click", () => {
+      if (webdavRestoring || activeUploadId) return;
       if (isReadOnly?.()) {
         if (wStat) wStat.textContent = "本地卡库读取异常，已进入只读保护并禁止上传";
         showToast("卡库读取异常，已阻止上传以防覆盖云端备份", true);
@@ -316,15 +343,17 @@ export function initSyncAndSecurity(ctx) {
       if (!saveCfg()) return;
       if (wStat) wStat.textContent = "正在本地加密并上传…";
       try {
-        bridge?.syncWebDavUploadAsync?.();
+        cancelAutoWebDavUpload();
+        startUpload(false);
       } catch (err) {
+        if (wStat) wStat.textContent = "上传未启动，请重试";
         logError("sync.webdavUpload", err);
         showToast("无法启动 WebDAV 上传", true);
       }
     });
 
     el("webdav-download")?.addEventListener("click", () => {
-      if (webdavRestoring) return;
+      if (webdavRestoring || activeUploadId) return;
       cancelAutoWebDavUpload();
       if (!wUrl.value.trim().startsWith("https://")) {
         if (wStat) wStat.textContent = "请先填写 WebDAV 地址与口令";
@@ -340,9 +369,10 @@ export function initSyncAndSecurity(ctx) {
       }
       if (wStat) wStat.textContent = "正在从 WebDAV 拉取并解密预览…";
       try {
-        bridge?.syncWebDavDownloadAsync?.();
+        if (!bridge?.syncWebDavDownloadAsync?.()) throw new Error("WebDAV download not queued");
       } catch (err) {
         setWebDavDownloadBusy(false);
+        if (wStat) wStat.textContent = "下载未启动，请重试";
         logError("sync.webdavDownload", err);
         showToast("无法启动 WebDAV 拉取", true);
       }
@@ -353,14 +383,17 @@ export function initSyncAndSecurity(ctx) {
     onWebDavResult(res) {
       const resOpId = Number(res?.opId || 0);
       const isDownloadOp = res?.opType === "download" || Boolean(res?.preview) || res?.merged !== undefined || Boolean(res?.cancelled);
-      if (resOpId > 0) {
-        if (isDownloadOp) {
-          if (resOpId < latestDownloadOpId) return;
-          latestDownloadOpId = resOpId;
-        } else {
-          if (resOpId < latestUploadOpId) return;
-          latestUploadOpId = resOpId;
+      if (!isDownloadOp) {
+        if (!activeUploadId || resOpId !== activeUploadId) return;
+        activeUploadId = 0;
+        refreshTransferUi();
+        if (uploadAgain) {
+          uploadAgain = false;
+          scheduleAutoWebDavUpload();
         }
+      } else {
+        if (!webdavRestoring || resOpId < latestDownloadOpId) return;
+        if (resOpId > 0) latestDownloadOpId = resOpId;
       }
       const ok = Boolean(res?.ok);
 
@@ -370,6 +403,7 @@ export function initSyncAndSecurity(ctx) {
         if (resOpId > 0 && (settledRestoreOpIds.has(resOpId) || (activeRestoreOpId === resOpId && restoreDecisionSent))) {
           return;
         }
+        if (resOpId > 0 && activeRestoreOpId === resOpId) return;
         setWebDavDownloadBusy(true);
         activeRestoreOpId = resOpId;
         cancelAutoWebDavUpload();
@@ -380,11 +414,22 @@ export function initSyncAndSecurity(ctx) {
           restoreDecisionSent = true;
           rememberSettledOp(boundOpId);
           if (!commit) {
+            restoreRow = null;
+            if (wStat) wStat.textContent = "已取消云端恢复";
             if (activeRestoreOpId === boundOpId) activeRestoreOpId = 0;
             setWebDavDownloadBusy(false);
           }
           try {
-            bridge?.finishWebDavRestore?.(Boolean(commit), boundOpId);
+            const accepted = bridge?.finishWebDavRestore?.(Boolean(commit), boundOpId);
+            if (commit && accepted === false) {
+              restoreDecisionSent = false;
+              settledRestoreOpIds.delete(boundOpId);
+              activeRestoreOpId = 0;
+              setWebDavDownloadBusy(false);
+              if (wStat) wStat.textContent = "合并请求未被受理，请重新拉取预览";
+              showToast("合并请求未被受理，请重试", true);
+              return false;
+            }
           } catch (err) {
             if (commit) {
               restoreDecisionSent = false;
@@ -397,6 +442,11 @@ export function initSyncAndSecurity(ctx) {
           return true;
         };
 
+        if (el("vault-panel")?.open) {
+          finishRestoreOnce(false);
+          if (wStat) wStat.textContent = "其他操作进行中，已取消云端预览，请稍后重试";
+          return;
+        }
         const addCount = Number(res.add || 0);
         const skipCount = Number(res.skip || 0);
         const names = Array.isArray(res.names) ? res.names : [];
@@ -405,11 +455,16 @@ export function initSyncAndSecurity(ctx) {
         sheet("云端恢复预览", () => {
           finishRestoreOnce(false);
         });
+        restoreRow = row("将新增", `${addCount} 张`);
         vaultBody.append(
-          row("将新增", `${addCount} 张`),
+          restoreRow,
           row("已存在，跳过", `${skipCount} 张`),
           node("p", "按原顺序安全合并，绝不覆盖现有本地卡片；若预览期间本地卡包发生变动将自动中止。", "micro-note")
         );
+        const dismissBtn = action(addCount > 0 ? "取消" : "完成", () => {
+          if (!restoreDecisionSent) finishRestoreOnce(false);
+          closePanel();
+        });
         if (addCount > 0) {
           const confirmBtn = action(
             "确认合并",
@@ -419,6 +474,9 @@ export function initSyncAndSecurity(ctx) {
               if (wStat) wStat.textContent = "正在校验并合并云端卡片…";
               if (!finishRestoreOnce(true)) {
                 confirmBtn.disabled = false;
+              } else {
+                confirmBtn.textContent = "合并中…";
+                dismissBtn.textContent = "关闭";
               }
             },
             "btn-primary"
@@ -428,16 +486,12 @@ export function initSyncAndSecurity(ctx) {
             confirmBtn
           );
         }
-        vaultBody.append(
-          action(addCount > 0 ? "取消" : "完成", () => {
-            finishRestoreOnce(false);
-            closePanel();
-          })
-        );
+        vaultBody.append(dismissBtn);
         return;
       }
 
       // 合并完成 / 取消 / 上传完成 / 错误
+      if (isDownloadOp && resOpId > 0 && !activeRestoreOpId && settledRestoreOpIds.has(resOpId)) return;
       const isMatchingDownload = !resOpId || !activeRestoreOpId || resOpId === activeRestoreOpId;
       if (isDownloadOp && !isMatchingDownload) return;
       const msg = res?.message || (ok ? "WebDAV 同步完成" : "WebDAV 同步失败");
@@ -447,7 +501,7 @@ export function initSyncAndSecurity(ctx) {
         restoreDecisionSent = true;
         activeRestoreOpId = 0;
         setWebDavDownloadBusy(false);
-        closePanel();
+        closeOwnPreview();
         return;
       }
       if (ok && res?.merged !== undefined) {
@@ -455,7 +509,7 @@ export function initSyncAndSecurity(ctx) {
         restoreDecisionSent = true;
         activeRestoreOpId = 0;
         setWebDavDownloadBusy(false);
-        closePanel();
+        closeOwnPreview();
         reloadCards();
         renderWallet();
         renderWriteSources();
@@ -466,7 +520,7 @@ export function initSyncAndSecurity(ctx) {
         setWebDavDownloadBusy(false);
         if (wasRestoring) {
           restoreDecisionSent = true;
-          closePanel();
+          closeOwnPreview();
         }
       }
       const wasSilent = webdavSilentUpload;

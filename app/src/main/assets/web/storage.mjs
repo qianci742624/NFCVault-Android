@@ -382,7 +382,7 @@ export function createWriteSessionController() {
         clearSettlingTimer();
         settling = null;
       }
-      return { matched: true, stale: false, duplicate: false, session: target };
+      return { matched: true, stale: false, duplicate: false, session: target, fromSettling };
     },
     stop() {
       clearSettlingTimer();

@@ -58,18 +58,34 @@ class NfcQuickTileService : TileService() {
             return
         }
 
-        val target = resolveTargetCard(store)
-        if (target == null) {
-            val intent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val appCtx = applicationContext
+        TrampolineExecutors.shared.execute {
+            val target = resolveTargetCard(store)
+            mainHandler.post {
+                if (store.getActiveHceCardId().isNotEmpty()) {
+                    refreshTile()
+                    return@post
+                }
+                if (appLock.requiresUnlockForAction(isSafeDeactivation = false)) {
+                    val unlockIntent = Intent(this, ShortcutTriggerActivity::class.java).apply {
+                        action = ACTION_TILE_START_HCE
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
+                    launchActivityFromTile(unlockIntent, 2027)
+                    refreshTile()
+                    return@post
+                }
+                if (target == null) {
+                    val intent = Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    launchActivityFromTile(intent, 2026)
+                } else {
+                    activateCardForTile(appCtx, store, target)
+                }
+                refreshTile()
             }
-            launchActivityFromTile(intent, 2026)
-            refreshTile()
-            return
         }
-
-        activateCardForTile(applicationContext, store, target)
-        refreshTile()
     }
 
     private fun launchActivityFromTile(intent: Intent, requestCode: Int) {

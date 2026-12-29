@@ -57,11 +57,6 @@ export function createReadController(ctx) {
     } else {
       appState.selectedSwatch = getDefaultCardTheme(appState.cards);
     }
-    for (const s of document.querySelectorAll("#create-swatches .swatch")) {
-      const selected = s.dataset.themeCard === appState.selectedSwatch;
-      s.classList.toggle("is-selected", selected);
-      s.setAttribute("aria-pressed", String(selected));
-    }
   }
 
   function setScanPreviewCompact(compact) {
@@ -147,6 +142,7 @@ export function createReadController(ctx) {
           return false;
         }
       } else {
+        activeReadScanSessionId = "";
         bridge?.setScanMode?.(true);
       }
       return true;
@@ -531,16 +527,6 @@ export function createReadController(ctx) {
     emitHaptic(false);
     setKind("url");
   });
-
-  for (const sw of document.querySelectorAll("#create-swatches .swatch")) {
-    sw.addEventListener("click", () => {
-      appState.selectedSwatch = sw.dataset.themeCard;
-      for (const s of document.querySelectorAll("#create-swatches .swatch")) {
-        s.classList.toggle("is-selected", s === sw);
-        s.setAttribute("aria-pressed", String(s === sw));
-      }
-    });
-  }
 
   function setFormStatus(msg, error = false) {
     const node = el("form-status");
