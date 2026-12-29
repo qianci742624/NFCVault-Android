@@ -368,7 +368,14 @@ export function createWriteController(ctx) {
         if (Date.now() < suppressClickUntil) { suppressClickUntil = 0; return; }
         if (hwState.writeMode || writeSessionCtrl.isLocked()) {
           const active = writeSessionCtrl.getActive();
-          showToast(active?.label ? `正在写入「${active.label}」，请先停止后再切换卡片` : "正在写入中，请先停止后再切换卡片", true);
+          const msg = active?.label ? `正在写入「${active.label}」，请先停止后再切换卡片` : "正在写入中，请先停止后再切换卡片";
+          const bar = el("write-result-bar");
+          const msgEl = el("write-result-msg");
+          if (bar && msgEl) {
+            bar.hidden = false;
+            msgEl.textContent = msg;
+          }
+          showToast(msg, true);
           return;
         }
         appState.selectedWriteSourceId = it.id;

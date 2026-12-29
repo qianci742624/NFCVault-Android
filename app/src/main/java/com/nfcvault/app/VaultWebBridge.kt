@@ -41,7 +41,8 @@ internal class VaultWebBridge(
     private val bgExecutor: ExecutorService,
     private val nfcExecutor: ExecutorService,
     private val autoExecutor: ExecutorService = bgExecutor,
-    private val netExecutor: ExecutorService = bgExecutor,
+    private val webDavExecutor: ExecutorService = bgExecutor,
+    private val coverExecutor: ExecutorService = bgExecutor,
 ) {
     private val webDavUploadOpSeq = AtomicLong(0L)
     private val webDavDownloadOpSeq = AtomicLong(0L)
@@ -132,21 +133,13 @@ internal class VaultWebBridge(
 
     // --- Whitelist: pure stateless NDEF codecs (no storage / hardware side effects) ---
 
-    private fun findWscWifiPassword(message: android.nfc.NdefMessage): String {
-        val wscRec = message.records.firstOrNull { rec ->
-            rec.tnf == android.nfc.NdefRecord.TNF_MIME_MEDIA &&
-                String(rec.type, Charsets.UTF_8).equals("application/vnd.wfa.wsc", ignoreCase = true)
-        } ?: return ""
-        return NdefCodec.extractWifiCredentials(wscRec.payload).second
-    }
-
     @JavascriptInterface
     fun describeNdef(base64: String): String = try {
         val decoded = Base64.decode(base64, Base64.DEFAULT)
         val message = android.nfc.NdefMessage(decoded)
         val (kind, summary, value) = NdefCodec.summarizeNdef(message)
         val out = JSONObject().put("kind", kind).put("summary", summary).put("payloadText", value)
-        val wifiPass = findWscWifiPassword(message)
+        val wifiPass = NdefCodec.extractWifiPassword(message)
         if (wifiPass.isNotEmpty()) out.put("wifiPass", wifiPass)
         out.toString()
     } catch (e: Exception) {
@@ -198,7 +191,7 @@ internal class VaultWebBridge(
         return try {
             val decoded = Base64.decode(base64, Base64.DEFAULT)
             val message = android.nfc.NdefMessage(decoded)
-            findWscWifiPassword(message)
+            NdefCodec.extractWifiPassword(message)
         } catch (e: Exception) {
             Log.w(TAG, "extractWifiPass failed", e)
             ""
@@ -482,7 +475,7 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun syncWebDavUploadAsync() = requireUnlocked("syncWebDavUploadAsync") {
         val opId = webDavUploadOpSeq.incrementAndGet()
-        activity.executeSafe(netExecutor, "bridge.net.upload") {
+        activity.executeSafe(webDavExecutor, "bridge.webdav.upload") {
             val snapshotJson = try {
                 archive.buildSnapshotWithImagesJson()
             } catch (e: Throwable) {
@@ -511,7 +504,7 @@ internal class VaultWebBridge(
     fun syncWebDavDownloadAsync() = requireUnlocked("syncWebDavDownloadAsync") {
         val opId = webDavDownloadOpSeq.incrementAndGet()
         pendingWebDavDownloadOpId = opId
-        activity.executeSafe(netExecutor, "bridge.net.download") {
+        activity.executeSafe(webDavExecutor, "bridge.webdav.download") {
             val (plainJson, err) = webDavManager.downloadDecryptedJson()
             if (plainJson == null) {
                 activity.dispatchEvent(
@@ -546,14 +539,15 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun finishWebDavRestore(commit: Boolean) {
         val opId = pendingWebDavDownloadOpId
+        pendingWebDavDownloadOpId = 0L
         if (isAppLocked()) {
+            archive.discard(VaultArchive.SOURCE_WEBDAV)
             activity.dispatchEvent(
                 "onWebDavResult",
                 JSONObject().put("ok", false).put("opType", "download").put("opId", opId).put("cancelled", true).put("message", "应用已锁定，已取消云端恢复").toString()
             )
             return
         }
-        pendingWebDavDownloadOpId = 0L
         if (!commit) {
             activity.executeSafe(bgExecutor, "webdav.discard") {
                 archive.discard(VaultArchive.SOURCE_WEBDAV)
@@ -696,7 +690,7 @@ internal class VaultWebBridge(
 
     @JavascriptInterface
     fun fetchCoverImageAsync(url: String) = requireUnlocked("fetchCoverImageAsync") {
-        activity.executeSafe(netExecutor, "bridge.net.cover") {
+        activity.executeSafe(coverExecutor, "bridge.cover") {
             val (fileName, err) = imageStore.fetchCoverFromUrl(url)
             val payload = JSONObject().apply {
                 put("ok", fileName != null)

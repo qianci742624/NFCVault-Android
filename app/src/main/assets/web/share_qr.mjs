@@ -208,11 +208,16 @@ export function createShareQrController(ctx) {
       payload.b = [String(card.btMac || "").trim().slice(0, 17), String(card.btName || "").trim().slice(0, 48)];
     }
     if (Array.isArray(card.multiRecords) && card.multiRecords.length > 0) {
-      payload.r = card.multiRecords.slice(0, 6).map((x) => ({
-        type: String(x?.type || "url").slice(0, 16),
-        value1: String(x?.value1 || "").slice(0, 256),
-        value2: String(x?.value2 || "").slice(0, 256),
-      }));
+      payload.r = card.multiRecords.slice(0, 6).map((x) => {
+        const rec = {
+          type: String(x?.type || "url").slice(0, 16),
+          value1: String(x?.value1 || "").slice(0, 256),
+          value2: String(x?.value2 || "").slice(0, 256),
+        };
+        if (x?.value3) rec.value3 = String(x.value3).slice(0, 128);
+        if (x?.value4) rec.value4 = String(x.value4).slice(0, 128);
+        return rec;
+      });
     }
     if (card.ndefBase64) {
       payload.d = card.ndefBase64;

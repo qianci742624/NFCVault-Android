@@ -206,14 +206,6 @@ class CardImageStore(private val context: Context) {
         return null
     }
 
-    private fun isBlockedAddress(addr: InetAddress): Boolean {
-        return isBlockedNetworkAddress(addr)
-    }
-
-    private fun validateSafeHttpsUrl(rawUrl: String): URL? {
-        return resolveSafeTarget(rawUrl)?.url
-    }
-
     private fun downloadBounded(urlStr: String, maxBytes: Int): Pair<ByteArray, String>? {
         var current = urlStr
         for (hop in 0 until 4) {

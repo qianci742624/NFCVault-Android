@@ -391,3 +391,17 @@ export function createWriteSessionController() {
     },
   };
 }
+
+/**
+ * 在事务成功保存后，安全清理临时上传但未采用的背景图及旧背景图。
+ */
+export function cleanupOrphanBgImages({ candidateFiles, cards, deleteFn }) {
+  const unique = [...new Set((candidateFiles || []).filter(Boolean))];
+  const removed = [];
+  for (const f of unique) {
+    if (deleteImageIfUnused(f, cards, deleteFn)) {
+      removed.push(f);
+    }
+  }
+  return removed;
+}

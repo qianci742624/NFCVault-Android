@@ -90,7 +90,7 @@ class WidgetTriggerActivity : AppCompatActivity() {
 
         val kind = target.optString("kind", "")
         val name = target.optString("name", "NFC 卡片").ifBlank { "NFC 卡片" }
-        val maskToast = unlockedByTrampoline
+        val maskToast = unlockedByTrampoline || appLock.requiresUnlockForAction(isSafeDeactivation = false)
         if (kind == "auto") {
             val launched = AutomationEngine.executeByCardId(applicationContext, store, cardId, widgetExecutor) { res ->
                 val msg = if (maskToast) {

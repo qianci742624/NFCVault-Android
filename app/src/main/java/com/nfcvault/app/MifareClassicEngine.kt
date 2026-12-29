@@ -100,6 +100,8 @@ object MifareClassicEngine {
             }
             if (switched) auth.activeIsKeyB = !auth.activeIsKeyB
             switched
+        } catch (e: TagLostException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Sector $sector alternate key auth failed: ${e.message}", e)
             false
@@ -147,6 +149,8 @@ object MifareClassicEngine {
         if (!lastAuthWasBSuccess && foundABytes != null) {
             try {
                 mc.authenticateSectorWithKeyA(sector, foundABytes)
+            } catch (e: TagLostException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Sector $sector KeyA re-auth failed: ${e.message}", e)
             }
@@ -211,6 +215,8 @@ object MifareClassicEngine {
                             if (switchAlternateSectorKey(mc, sec, auth)) {
                                 try {
                                     mc.readBlock(absBlock)
+                                } catch (e2: TagLostException) {
+                                    throw e2
                                 } catch (e2: Exception) {
                                     Log.w(TAG, "Read block $absBlock retry failed: ${e2.message}", e2)
                                     null
@@ -425,6 +431,8 @@ object MifareClassicEngine {
                             try {
                                 mc.writeBlock(absBlock, blockData)
                                 written += 1
+                            } catch (e2: TagLostException) {
+                                throw e2
                             } catch (e2: Exception) {
                                 Log.w(TAG, "Write block $absBlock retry failed: ${e2.message}", e2)
                                 failed += 1

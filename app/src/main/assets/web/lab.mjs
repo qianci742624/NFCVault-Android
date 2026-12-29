@@ -224,7 +224,6 @@ export function createLabController(ctx) {
     node.classList.toggle("is-ok", state === "ok");
   }
 
-  function clearInspectResult() {}
 
   function syncLabButtons() {
     const lkBtn = el("lab-lock-btn");
@@ -252,9 +251,6 @@ export function createLabController(ctx) {
     if (!silent && prev) showToast("已退出当前贴纸工具", false);
   }
 
-  function handleLabTagScanned() {
-    return false;
-  }
 
   function handleLabTagWritten(res) {
     const resSid = String(res?.sessionId || "");
@@ -678,12 +674,9 @@ export function createLabController(ctx) {
 
   return {
     stopLabTools,
-    isScanActive: () => false,
     isWriteActive: () => labMode === "lock" || labMode === "wipe" || labMode === "format",
-    handleLabTagScanned,
     handleLabTagWritten,
     syncLabButtons,
-    clearInspectResult,
     clearTemplateForm,
     buildMusicCard: buildLabTemplateCard,
     maybeFetchMusicCover,

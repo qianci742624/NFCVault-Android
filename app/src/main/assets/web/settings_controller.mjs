@@ -132,7 +132,6 @@ export function createSettingsController(ctx) {
     if (appState.detail !== "3") {
       getProToolsCtrl()?.closeToolSheet?.();
       getLabCtrl()?.stopLabTools?.(true);
-      getLabCtrl()?.clearInspectResult?.();
       getProToolsCtrl()?.stopProTools?.(true);
       getProToolsCtrl()?.clearTransitQueryUi?.();
     }

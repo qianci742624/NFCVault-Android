@@ -123,6 +123,7 @@ export function createReadController(ctx) {
     activeReadScanSessionId = "";
     hwState.scanMode = false;
     updateScanUi();
+    setFormStatus("读取未启动，请返回应用后重试", true);
     showToast("读取未启动，请返回应用后重试", true);
   }
 

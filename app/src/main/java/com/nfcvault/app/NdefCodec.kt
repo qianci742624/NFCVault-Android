@@ -535,12 +535,7 @@ object NdefCodec {
             put("payloadText", payloadText)
             if (ndefKind == "wifi" && rawNdefBytes != null) {
                 val wifiPass = try {
-                    val msg = NdefMessage(rawNdefBytes)
-                    val wscRec = msg.records.firstOrNull { rec ->
-                        rec.tnf == NdefRecord.TNF_MIME_MEDIA &&
-                            String(rec.type, StandardCharsets.UTF_8).equals("application/vnd.wfa.wsc", ignoreCase = true)
-                    }
-                    if (wscRec != null) extractWifiCredentials(wscRec.payload).second else ""
+                    extractWifiPassword(NdefMessage(rawNdefBytes))
                 } catch (_: Exception) {
                     ""
                 }
@@ -671,6 +666,14 @@ object NdefCodec {
             i += len
         }
         return WscParseResult(true, ssid, pass)
+    }
+
+    fun extractWifiPassword(message: NdefMessage): String {
+        val wscRec = message.records.firstOrNull { rec ->
+            rec.tnf == NdefRecord.TNF_MIME_MEDIA &&
+                String(rec.type, StandardCharsets.UTF_8).equals("application/vnd.wfa.wsc", ignoreCase = true)
+        } ?: return ""
+        return extractWifiCredentials(wscRec.payload).second
     }
 
     fun extractWifiCredentials(data: ByteArray): Pair<String, String> {

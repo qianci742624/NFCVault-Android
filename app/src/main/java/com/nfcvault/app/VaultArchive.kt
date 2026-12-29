@@ -148,27 +148,7 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
     private fun previewCardsArray(backup: JSONArray, source: String): JSONObject {
         val snap = store.snapshot()
         val existing = JSONArray(snap)
-        val filtered = filterNewBackupCards(existing, backup) { c ->
-            val id = c.getString("id")
-            require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && c.getString("name").isNotBlank())
-            for (field in listOf("uid", "kind", "techs", "summary", "bgImage", "payloadText", "wifiPass", "sak", "ndefBase64", "theme")) {
-                require(!c.has(field) || c.get(field) is String)
-            }
-            if (c.has("bgStyle") && !c.isNull("bgStyle")) {
-                require(c.get("bgStyle") is JSONObject) { "bgStyle 必须为对象" }
-            }
-            if (c.has("multiRecords") && !c.isNull("multiRecords")) {
-                val mr = c.get("multiRecords")
-                require(mr is JSONArray && mr.length() <= 16) { "multiRecords 必须为不超过 16 项的数组" }
-            }
-            if (c.has("autoSteps") && !c.isNull("autoSteps")) {
-                require(c.optString("kind", "") == "auto") { "非自动化卡片不允许携带 autoSteps" }
-                val rawSteps = c.get("autoSteps")
-                require(rawSteps is JSONArray) { "autoSteps 必须为数组" }
-                val stepErr = AutomationEngine.validateStepsArray(rawSteps)
-                require(stepErr == null) { stepErr ?: "autoSteps 校验失败" }
-            }
-        }
+        val filtered = filterNewBackupCards(existing, backup, ::validateBackupCardObject)
         synchronized(pendingBySource) {
             pendingBySource[source] = PendingRestore(filtered.add, snap)
         }
@@ -273,6 +253,28 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
          *   wifiPass, vCard, Bluetooth, AAR, multiRecords, autoSteps) define uniqueness.
          * - Only when all substantive content fields are empty (placeholder card) does name disambiguate.
          */
+        internal fun validateBackupCardObject(c: JSONObject) {
+            val id = c.getString("id")
+            require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && c.getString("name").isNotBlank())
+            for (field in listOf("uid", "kind", "techs", "summary", "bgImage", "payloadText", "wifiPass", "sak", "ndefBase64", "theme")) {
+                require(!c.has(field) || c.get(field) is String)
+            }
+            if (c.has("bgStyle") && !c.isNull("bgStyle")) {
+                require(c.get("bgStyle") is JSONObject) { "bgStyle 必须为对象" }
+            }
+            if (c.has("multiRecords") && !c.isNull("multiRecords")) {
+                val mr = c.get("multiRecords")
+                require(mr is JSONArray && mr.length() <= 16) { "multiRecords 必须为不超过 16 项的数组" }
+            }
+            if (c.has("autoSteps") && !c.isNull("autoSteps")) {
+                require(c.optString("kind", "") == "auto") { "非自动化卡片不允许携带 autoSteps" }
+                val rawSteps = c.get("autoSteps")
+                require(rawSteps is JSONArray) { "autoSteps 必须为数组" }
+                val stepErr = AutomationEngine.validateStepsArray(rawSteps)
+                require(stepErr == null) { stepErr ?: "autoSteps 校验失败" }
+            }
+        }
+
         internal fun cardFingerprint(c: JSONObject): String {
             val kind = c.optString("kind", "").trim().lowercase()
             val uid = normalizeHexField(c.optString("uid", ""))

@@ -17,6 +17,7 @@ export function createProHardwareController(ctx) {
     lookupStickerAsset,
     makeCardShell,
     saveGeneratedCard,
+    applyCustomRootRf,
   } = ctx;
 
   let lastM1DumpB64 = "";
@@ -326,10 +327,12 @@ export function createProHardwareController(ctx) {
           el("sync-full-rf").checked = true;
           bridge?.setSyncFullRf?.(true);
         }
-        bridge?.stopHceEmulation?.();
-        bridge?.applyRootUidFullAsync?.("__custom_rf__", uid, sak, atqa, ats);
-        setStatus("root-status", "正在挂载全量射频参数…", "");
-        showToast("正在挂载全量射频参数…", false);
+        const ok = applyCustomRootRf?.({ uid, sak, atqa, ats });
+        if (ok === false) {
+          setStatus("root-status", "无法挂载射频参数，请检查系统 NFC 与 Root 权限", "error");
+        } else {
+          setStatus("root-status", "正在挂载全量射频参数…", "");
+        }
       }
     );
   });

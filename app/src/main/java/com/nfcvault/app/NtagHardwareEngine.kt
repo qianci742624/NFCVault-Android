@@ -232,13 +232,8 @@ object NtagHardwareEngine {
                 return fail("目标芯片未响应 GET_VERSION（降级识别为 16 页 Ultralight），拒绝截断回写 $dumpPages 页 .bin 数据")
             }
             // Reject silent truncation if .bin has non-zero user-page data beyond smaller target chip capacity (e.g. NTAG215 -> NTAG213)
-            if (dumpPages - 1 > spec.userEnd) {
-                val overflowStart = (spec.userEnd + 1) * 4
-                val overflowEnd = minOf(dumpBytes.size, (dumpPages - 5).coerceAtLeast(spec.userEnd + 1) * 4)
-                val hasNonZeroOverflow = (overflowStart until overflowEnd).any { dumpBytes[it].toInt() != 0 }
-                if (hasNonZeroOverflow) {
-                    return fail(".bin 包含超出 ${spec.model} 用户区（P${spec.userStart}..P${spec.userEnd}）的有效数据，已拦截写入以防截断损坏")
-                }
+            if (hasOverflowNonZeroData(dumpBytes, spec.userEnd)) {
+                return fail(".bin 包含超出 ${spec.model} 用户区（P${spec.userStart}..P${spec.userEnd}）的有效数据，已拦截写入以防截断损坏")
             }
             val startPage = spec.userStart
             val endPage = minOf(spec.userEnd, dumpPages - 1)
@@ -404,6 +399,14 @@ object NtagHardwareEngine {
         page == spec.cfg0Page || page == spec.cfg1Page -> "CFG"
         page == spec.pwdPage || page == spec.packPage -> "PWD/PACK"
         else -> "SYS"
+    }
+
+    internal fun hasOverflowNonZeroData(dumpBytes: ByteArray, userEnd: Int): Boolean {
+        val dumpPages = dumpBytes.size / 4
+        if (dumpPages - 1 <= userEnd) return false
+        val overflowStart = (userEnd + 1) * 4
+        val overflowEnd = minOf(dumpBytes.size, (dumpPages - 5).coerceAtLeast(userEnd + 1) * 4)
+        return (overflowStart until overflowEnd).any { dumpBytes[it].toInt() != 0 }
     }
 
     private fun fail(msg: String): JSONObject = JSONObject().apply {

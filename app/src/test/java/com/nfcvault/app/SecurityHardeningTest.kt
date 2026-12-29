@@ -148,17 +148,9 @@ class SecurityHardeningTest {
         val conn = CardImageStore.openPinnedHttpsConnection(target, loopback)
         try {
             conn.sslSocketFactory.createSocket("rebind.example", 443)
-            fail("Expected SecurityException for loopback socket connection")
+            fail("Expected SecurityException BEFORE any TCP connect to loopback")
         } catch (_: SecurityException) {
             // expected
-        } catch (_: java.io.IOException) {
-            // If connect(127.0.0.1:443) refused before wrapConnected, ensure createSocket(InetAddress, 443) blocks first:
-            try {
-                conn.sslSocketFactory.createSocket(loopback, 443)
-                fail("Expected SecurityException for loopback InetAddress")
-            } catch (_: SecurityException) {
-                // expected
-            }
         } finally {
             conn.disconnect()
         }
@@ -1042,9 +1034,66 @@ class SecurityHardeningTest {
         assertEquals("卡卡卡", trimmed)
         assertFalse(trimmed.contains('\uFFFD'))
     }
+
+    @Test
+    fun localTriggerEngineExtractsUrlFromNoSpaceChineseProse() {
+        val proseNoSpace = "快听这首歌https://music.163.com/#/song?id=123456"
+        assertEquals(
+            "https://music.163.com/#/song?id=123456",
+            LocalTriggerEngine.validateTriggerUriString(proseNoSpace)
+        )
+        assertEquals("https://example.com/path", LocalTriggerEngine.validateTriggerUriString("example.com/path"))
+    }
+
+    @Test
+    fun cardImageStoreConfigurePinnedSslParametersHandlesPublicIpAndIdn() {
+        val ipParams = javax.net.ssl.SSLParameters()
+        CardImageStore.configurePinnedSslParameters(ipParams, "93.184.216.34")
+        assertTrue("IP literal must not set SNIHostName", ipParams.serverNames.isNullOrEmpty())
+        assertEquals("HTTPS", ipParams.endpointIdentificationAlgorithm)
+
+        val idnParams = javax.net.ssl.SSLParameters()
+        CardImageStore.configurePinnedSslParameters(idnParams, "例子.测试")
+        assertEquals(1, idnParams.serverNames?.size ?: 0)
+        assertEquals("xn--fsqu00a.xn--0zwm56d", (idnParams.serverNames?.first() as javax.net.ssl.SNIHostName).asciiName)
+    }
+
+    @Test
+    fun vaultArchiveValidateBackupCardObjectChecksBgStyleAndMultiRecords() {
+        val valid = JSONObject()
+            .put("id", "c_valid")
+            .put("name", "Card")
+            .put("bgStyle", JSONObject().put("opacity", 90))
+            .put("multiRecords", JSONArray().put(JSONObject().put("type", "url").put("value1", "https://example.com")))
+        VaultArchive.validateBackupCardObject(valid)
+
+        val badBgStyle = JSONObject().put("id", "c_bad1").put("name", "Card").put("bgStyle", "not-an-object")
+        try {
+            VaultArchive.validateBackupCardObject(badBgStyle)
+            fail("Expected non-object bgStyle to be rejected")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        val badMulti = JSONObject().put("id", "c_bad2").put("name", "Card").put("multiRecords", "not-an-array")
+        try {
+            VaultArchive.validateBackupCardObject(badMulti)
+            fail("Expected non-array multiRecords to be rejected")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun ntagHardwareEngineOverflowDetectorCatchesNonZeroDataBeyondTargetUserEnd() {
+        // 135-page NTAG215 dump (540 bytes) with non-zero payload on page 42 -> writing to NTAG213 (userEnd=39) must be flagged
+        val dump215 = ByteArray(135 * 4)
+        dump215[42 * 4] = 0x55
+        assertTrue(NtagHardwareEngine.hasOverflowNonZeroData(dump215, userEnd = 39))
+        // Same dump written to NTAG215 (userEnd=129) -> safe
+        assertFalse(NtagHardwareEngine.hasOverflowNonZeroData(dump215, userEnd = 129))
+        // Zero-padded pages beyond userEnd -> safe
+        val empty215 = ByteArray(135 * 4)
+        assertFalse(NtagHardwareEngine.hasOverflowNonZeroData(empty215, userEnd = 39))
+    }
 }
-
-
-
-
-

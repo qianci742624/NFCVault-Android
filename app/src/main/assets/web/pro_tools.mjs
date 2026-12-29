@@ -96,7 +96,6 @@ export function createProToolsController(ctx) {
     triggerCardLocalById,
     stopLabTools,
     clearLabTemplateForm,
-    clearLabInspectResult,
     shouldRememberTemplateDraft,
     onInlineFormMutated,
     setFormStatus,
@@ -106,6 +105,8 @@ export function createProToolsController(ctx) {
     dismissTask,
     stopWriteAndScanBeforeTools,
     onOpenRootStatus,
+    applyCustomRootRf,
+    isReadPanelActive,
   } = ctx;
 
   let activeProTool = "";
@@ -360,7 +361,6 @@ export function createProToolsController(ctx) {
     stopProTools(true);
     if (target !== "query") {
       sub.transit?.clearTransitQueryUi?.();
-      clearLabInspectResult?.();
     }
     if (target === "geek") sub.automation?.refreshHceDebugUi?.();
     if (target && target !== "query") {
@@ -423,6 +423,7 @@ export function createProToolsController(ctx) {
     lookupStickerAsset: (uid, liveInfo) => sub.automation?.lookupStickerAsset?.(uid, liveInfo) || null,
     makeCardShell,
     saveGeneratedCard,
+    applyCustomRootRf,
   });
 
   sub.batch = createProBatchController({
@@ -482,7 +483,10 @@ export function createProToolsController(ctx) {
     onAutomationResult(res) {
       if (!res) return;
       const msg = res.message || (res.ok ? "组合任务已执行" : "组合任务执行受限");
-      if (!res.ok && !res.cancelled) {
+      const readPanelActive = Boolean(isReadPanelActive?.());
+      if (readPanelActive) {
+        setFormStatus?.(msg, !res.ok);
+      } else if (!res.ok && !res.cancelled) {
         const tip = el("wallet-tip");
         if (tip && tip.hidden) {
           tip.hidden = false;

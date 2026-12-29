@@ -471,10 +471,6 @@ for (const btn of dockButtons) {
 for (const btn of splitButtons) {
   btn.addEventListener("click", () => selectSplitTab(btn.dataset.splitTab, true));
 }
-el("add-card")?.addEventListener("click", () => {
-  selectTab("read");
-  window.scrollTo(0, 0);
-});
 function syncLayout() {
   ctrls.motion.reset();
   if (appState.settingsSheetOpen) ctrls.settings?.setSettingsSheetOpen?.(false);
@@ -497,10 +493,6 @@ function stopProTools(silent = false) {
 
 function stopLabTools(silent = false) {
   return ctrls.lab?.stopLabTools?.(silent);
-}
-
-function handleLabTagScanned(info) {
-  return ctrls.lab?.handleLabTagScanned?.(info) || false;
 }
 
 function handleLabTagWritten(res) {
@@ -720,13 +712,14 @@ window.__vaultEvents = {
     }
     ctrls.read?.updateScanUi?.();
     ctrls.write?.updateWriteUi?.();
+    ctrls.read?.setFormStatus?.("读写模式启动失败，请检查系统 NFC 后重试", true);
     showToast("读写模式启动失败，请检查系统 NFC 后重试", true);
   },
 
   onIncomingTag(info) {
     if (task.open) { dismissTask(); return; }
     // External system tag discovery NEVER satisfies an active Lab clone/inspect tool
-    if (ctrls.proTools?.isToolSheetOpen?.() || ctrls.lab?.isScanActive?.()) {
+    if (ctrls.proTools?.isToolSheetOpen?.()) {
       showToast("当前工具等待中，已忽略外部系统标签唤起", false);
       return;
     }
@@ -745,16 +738,12 @@ window.__vaultEvents = {
 
   onTagScanned(info) {
     const scanSid = String(info?.scanSessionId || "");
-    if (scanSid.startsWith("lab_scan_") || ctrls.lab?.isScanActive?.()) {
-      if (typeof handleLabTagScanned === "function") handleLabTagScanned(info);
-      return;
-    }
+    if (scanSid.startsWith("lab_scan_")) return;
     const activeSid = ctrls.read?.getActiveReadScanSessionId?.() || "";
     const isOwnedReadSession =
       scanSid.startsWith("read_scan_") ||
-      scanSid.startsWith("auto_scan_") ||
-      scanSid.startsWith("nat_scan_");
-    // A sessioned read (manual, auto, or native) owns exactly one delivery, including after stop or completion.
+      scanSid.startsWith("auto_scan_");
+    // Frontend-allocated sessions (read_scan_ / auto_scan_) enforce strict ownership; fallback nat_scan_ deliveries pass through when idle.
     if (scanSid && (activeSid || isOwnedReadSession) && scanSid !== activeSid) {
       return;
     }
@@ -1030,7 +1019,8 @@ ctrls.proTools = runBootStep("createProTools", () => createProToolsController({
   },
   stopLabTools: (silent) => ctrls.lab?.stopLabTools?.(silent),
   clearLabTemplateForm: (k) => ctrls.lab?.clearTemplateForm?.(k),
-  clearLabInspectResult: () => ctrls.lab?.clearInspectResult?.(),
+  applyCustomRootRf: (spec) => ctrls.emulation?.applyCustomRootRf?.(spec),
+  isReadPanelActive: () => appState.currentTab === "read" || (landscapeMedia.matches && appState.splitTab === "read"),
   shouldRememberTemplateDraft: () => Boolean(appState.userSettings.rememberTemplateDraft),
   onInlineFormMutated: () => ctrls.read?.updateClearButtonState?.(),
   setFormStatus: (msg, err) => ctrls.read?.setFormStatus?.(msg, err),

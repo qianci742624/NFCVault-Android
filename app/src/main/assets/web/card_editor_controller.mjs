@@ -4,7 +4,7 @@
  */
 import { bridge, hwState } from "./nfc.mjs";
 import { deleteImageIfUnused, logError, validateCardEncoding } from "./storage.mjs";
-import { cleanupOrphanBgImages } from "./editor.mjs";
+import { cleanupOrphanBgImages } from "./storage.mjs";
 import { parseSharedLinkText } from "./lab.mjs";
 import {
   CARD_THEMES,

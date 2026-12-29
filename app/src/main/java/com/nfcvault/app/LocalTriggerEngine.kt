@@ -122,6 +122,7 @@ object LocalTriggerEngine {
 
     private val DANGEROUS_SCHEMES = setOf("file", "content", "intent", "javascript", "data", "vbscript", "blob", "about")
     private val HOST_PORT_REGEX = Regex("""^(?:localhost|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+):\d{1,5}(?:[/?#].*)?$""", RegexOption.IGNORE_CASE)
+    private val BARE_DOMAIN_REGEX = Regex("""^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:[/?#][^\s"'<>]*)?$""", RegexOption.IGNORE_CASE)
 
     internal fun matchesHostDomain(host: String, domain: String): Boolean {
         val h = host.lowercase().trimEnd('.')
@@ -136,7 +137,7 @@ object LocalTriggerEngine {
         val candidate = when {
             !hasWhitespace && HOST_PORT_REGEX.matches(trimmed) -> "https://$trimmed"
             !hasWhitespace && Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:.+""").matches(trimmed) -> trimmed
-            !hasWhitespace && trimmed.contains(".") -> "https://$trimmed"
+            !hasWhitespace && BARE_DOMAIN_REGEX.matches(trimmed) -> "https://$trimmed"
             else -> {
                 val embedded = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE).find(trimmed)?.value
                     ?: return null

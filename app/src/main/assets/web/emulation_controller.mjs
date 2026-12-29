@@ -87,13 +87,14 @@ export function createEmulationController(ctx) {
   let focusNeighborAnim = null;
   let focusSpringAnim = null;
   let focusSwitchToken = 0;
-  let focusSpringTimer = null;
   let focusSwitchVisualLock = false;
   let renderedNeighborId = "";
 
   let focusOpenedAt = 0;
   // Decoupled target-state convergence: UI interactions NEVER block on Root HAL restarts.
   let rootSwipeSettleTimer = 0;
+  let customRfCard = null;
+  let customRfDirty = false;
 
   function clearPendingRootSwipe() {
     if (rootSwipeSettleTimer) {
@@ -103,7 +104,10 @@ export function createEmulationController(ctx) {
   }
 
   function getDesiredCard() {
-    return appState.desiredEmulation.cardId ? (appState.cards.find((c) => c.id === appState.desiredEmulation.cardId) || null) : null;
+    const id = appState.desiredEmulation.cardId;
+    if (!id) return null;
+    if (id === "__custom_rf__") return customRfCard;
+    return appState.cards.find((c) => c.id === id) || null;
   }
 
   function hasHardwareRootActive() {
@@ -126,7 +130,9 @@ export function createEmulationController(ctx) {
     if (op.isRestore) {
       return desired.mode === "off" || desired.mode === "hce";
     }
-    return desired.mode === "root" && desired.cardId === op.targetCardId;
+    if (desired.mode !== "root" || desired.cardId !== op.targetCardId) return false;
+    if (desired.cardId === "__custom_rf__" && customRfDirty) return false;
+    return true;
   }
 
   function setDesiredEmulation(mode, cardId = "") {
@@ -223,7 +229,7 @@ export function createEmulationController(ctx) {
         try { bridge?.stopHceEmulation?.(); } catch (err) { logError("app.reconcileStopHce", err); }
         hwState.activeHceId = "";
       }
-      if (curRootId === dCard.id && rootActive) {
+      if (curRootId === dCard.id && rootActive && (dCard.id !== "__custom_rf__" || !customRfDirty)) {
         appState.emulationIntentDirty = false;
         syncWalletBadges();
         if (appState.focusCardId) renderFocusStage();
@@ -320,6 +326,7 @@ export function createEmulationController(ctx) {
       try { bridge?.stopHceEmulation?.(); } catch (err) { logError("app.stopHceBeforeRoot", err); }
       hwState.activeHceId = "";
     }
+    if (card?.id === "__custom_rf__") customRfDirty = false;
     const op = {
       label: card ? "正在开启 Root 模拟…" : (pendingHceCard ? "正在切换卡片…" : "正在还原 NFC…"),
       targetCardId: card ? card.id : "",
@@ -349,6 +356,28 @@ export function createEmulationController(ctx) {
       settleTransition();
       return false;
     }
+  }
+
+  /**
+   * Routes manual Root Full RF overrides through the unified desiredEmulation / transition state machine
+   * so HCE mutual exclusion, transition settlement, badges, and NFC/Root checks stay consistent.
+   */
+  function applyCustomRootRf({ uid, sak = "", atqa = "", ats = "" } = {}) {
+    const cleanUid = String(uid || "").trim();
+    if (!cleanUid) return false;
+    customRfCard = {
+      id: "__custom_rf__",
+      name: "自定义射频参数",
+      kind: "uid",
+      uid: cleanUid,
+      sak: String(sak || "").trim(),
+      atqa: String(atqa || "").trim(),
+      ats: String(ats || "").trim(),
+    };
+    customRfDirty = true;
+    appState.inlineCardId = "";
+    setDesiredEmulation("root", "__custom_rf__");
+    return reconcileEmulation();
   }
 
   function stopEmulationOnly(withHaptic = false, restoreHintCardId = "") {
@@ -418,10 +447,6 @@ export function createEmulationController(ctx) {
     if (focusOpenRenderTimer) {
       clearTimeout(focusOpenRenderTimer);
       focusOpenRenderTimer = null;
-    }
-    if (focusSpringTimer) {
-      clearTimeout(focusSpringTimer);
-      focusSpringTimer = null;
     }
     const fc = el("focus-card");
     if (fc) {
@@ -712,7 +737,6 @@ export function createEmulationController(ctx) {
     if (focusSwitchAnim) { try { focusSwitchAnim.cancel(); } catch (err) { logError("app", err); } focusSwitchAnim = null; }
     if (focusNeighborAnim) { try { focusNeighborAnim.cancel(); } catch (err) { logError("app", err); } focusNeighborAnim = null; }
     if (focusSpringAnim) { try { focusSpringAnim.cancel(); } catch (err) { logError("app", err); } focusSpringAnim = null; }
-    if (focusSpringTimer) { clearTimeout(focusSpringTimer); focusSpringTimer = null; }
     if (focusOpenRenderTimer) { clearTimeout(focusOpenRenderTimer); focusOpenRenderTimer = null; }
     const token = ++focusSwitchToken;
 
@@ -833,7 +857,6 @@ export function createEmulationController(ctx) {
       if (e.target.closest(".focus-topbar, button")) return;
       // Cleanly settle any in-flight card switch or spring-back before starting a new gesture
       settleInFlightFocusSwitch();
-      if (focusSpringTimer) { clearTimeout(focusSpringTimer); focusSpringTimer = null; }
       fc.style.transition = "";
       pid = e.pointerId;
       sx = e.clientX;
@@ -851,7 +874,7 @@ export function createEmulationController(ctx) {
       dy = e.clientY - sy;
       const nowT = e.timeStamp || performance.now();
       samples.push({ x: e.clientX, t: nowT });
-      while (samples.length > 4 && nowT - samples[0].t > 100) samples.shift();
+      while (samples.length > 2 && nowT - samples[0].t > 100) samples.shift();
 
       if (!mode) {
         if (Math.hypot(dx, dy) < 10) return;
@@ -975,7 +998,7 @@ export function createEmulationController(ctx) {
         nbBackAnim = nb.animate(
           [
             { transform: `translate3d(${snap.nbX.toFixed(1)}px,0,0) scale(${snap.nbScale.toFixed(4)})`, opacity: snap.nbOp },
-            { transform: `translate3d(${snap.delta * snap.slotStep}px,0,0) scale(0.94)`, opacity: 0.72 },
+            { transform: `translate3d(${snap.delta * snap.slotStep}px,0,0) scale(0.94)`, opacity: 0 },
           ],
           { duration: springDur, easing: springEase, fill: "forwards" }
         );
@@ -1056,6 +1079,7 @@ export function createEmulationController(ctx) {
     reconcileEmulation,
     settleTransition,
     changeUid,
+    applyCustomRootRf,
     stopEmulationOnly,
     toggleInlineEmulation,
     cancelFocusAnimations,

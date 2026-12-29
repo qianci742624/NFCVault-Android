@@ -69,6 +69,8 @@ class QrScanActivity : AppCompatActivity() {
     @Volatile private var isPaused = false
     @Volatile private var hasFlash = false
     @Volatile private var torchOn = false
+    @Volatile private var lastPreviewWidth = 0
+    @Volatile private var lastPreviewHeight = 0
     private var lastDecodeMs = 0L
     private val handledResult = AtomicBoolean(false)
     private val qrReader = QRCodeReader()
@@ -79,7 +81,11 @@ class QrScanActivity : AppCompatActivity() {
             openCameraIfReady()
         }
 
-        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+            if (lastPreviewWidth > 0 && lastPreviewHeight > 0) {
+                applyPreviewAspectTransform(lastPreviewWidth, lastPreviewHeight)
+            }
+        }
         override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
         override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
     }
@@ -267,6 +273,8 @@ class QrScanActivity : AppCompatActivity() {
                 960
             )
 
+            lastPreviewWidth = previewSize.width
+            lastPreviewHeight = previewSize.height
             textureView.surfaceTexture?.setDefaultBufferSize(previewSize.width, previewSize.height)
             mainHandler.post { applyPreviewAspectTransform(previewSize.width, previewSize.height) }
             imageReader?.close()
@@ -475,8 +483,9 @@ class QrScanActivity : AppCompatActivity() {
         val viewW = textureView.width.toFloat()
         val viewH = textureView.height.toFloat()
         if (viewW <= 0f || viewH <= 0f || bufW <= 0 || bufH <= 0) return
-        val previewW = minOf(bufW, bufH).toFloat()
-        val previewH = maxOf(bufW, bufH).toFloat()
+        val isPortraitView = viewH >= viewW
+        val previewW = (if (isPortraitView) minOf(bufW, bufH) else maxOf(bufW, bufH)).toFloat()
+        val previewH = (if (isPortraitView) maxOf(bufW, bufH) else minOf(bufW, bufH)).toFloat()
         val scale = maxOf(viewW / previewW, viewH / previewH)
         val sx = (previewW * scale) / viewW
         val sy = (previewH * scale) / viewH
