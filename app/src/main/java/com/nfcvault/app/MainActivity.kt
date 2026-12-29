@@ -396,8 +396,6 @@ class MainActivity : AppCompatActivity() {
             store = store,
             bgExecutor = bgExecutor,
             nfcExecutor = nfcExecutor,
-            autoExecutor = autoExecutor,
-            netExecutor = netExecutor,
             dispatchEvent = ::dispatchEvent,
             hapticTick = ::hapticTick
         )
