@@ -312,7 +312,7 @@ export function createWriteController(ctx) {
     const selectedWritableIdx = writableItems.findIndex((it) => it.id === appState.selectedWriteSourceId);
     if (selectedWritableIdx >= 3) writeWritableExpanded = true;
 
-    const appendSourceItem = (it) => {
+    const appendSourceItem = (it, targetContainer = list) => {
       const isTempItem = it.id === "__draft__" || it.id === "__scanned__";
       const btn = document.createElement("button");
       btn.type = "button";
@@ -453,24 +453,44 @@ export function createWriteController(ctx) {
         btn.addEventListener("pointercancel", finishSwipe);
 
         wrap.append(delBtn, btn);
-        list.append(wrap);
+        targetContainer.append(wrap);
       } else {
-        list.append(btn);
+        targetContainer.append(btn);
       }
     };
 
-    const visibleWritable = writeWritableExpanded ? writableItems : writableItems.slice(0, 3);
-    for (const it of visibleWritable) appendSourceItem(it);
+    for (const it of writableItems.slice(0, 3)) appendSourceItem(it, list);
 
     if (writableItems.length > 3) {
+      const restItems = writableItems.slice(3);
+      const extraWrap = document.createElement("div");
+      extraWrap.className = "write-fold-collapse" + (writeWritableExpanded ? "" : " is-collapsed");
+      extraWrap.setAttribute("aria-hidden", String(!writeWritableExpanded));
+      const extraInner = document.createElement("div");
+      extraInner.className = "write-fold-inner";
+      for (const it of restItems) appendSourceItem(it, extraInner);
+      extraWrap.append(extraInner);
+      list.append(extraWrap);
+
       const foldBtn = document.createElement("button");
       foldBtn.type = "button";
-      foldBtn.className = "write-fold-btn";
-      const rest = writableItems.length - 3;
-      foldBtn.innerHTML = `<span>${writeWritableExpanded ? "收起部分可写卡片" : `展开其余 ${rest} 张可写卡片`}</span><span class="write-fold-arrow">${writeWritableExpanded ? "▴" : "▾"}</span>`;
+      foldBtn.className = "write-fold-btn" + (writeWritableExpanded ? " is-expanded" : "");
+      foldBtn.setAttribute("aria-expanded", String(writeWritableExpanded));
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = writeWritableExpanded ? "收起部分可写卡片" : `展开其余 ${restItems.length} 张可写卡片`;
+      const arrowSpan = document.createElement("span");
+      arrowSpan.className = "write-fold-arrow";
+      arrowSpan.setAttribute("aria-hidden", "true");
+      arrowSpan.textContent = "▾";
+      foldBtn.append(labelSpan, arrowSpan);
       foldBtn.addEventListener("click", () => {
         writeWritableExpanded = !writeWritableExpanded;
-        renderWriteSources();
+        extraWrap.classList.toggle("is-collapsed", !writeWritableExpanded);
+        extraWrap.setAttribute("aria-hidden", String(!writeWritableExpanded));
+        foldBtn.classList.toggle("is-expanded", writeWritableExpanded);
+        foldBtn.setAttribute("aria-expanded", String(writeWritableExpanded));
+        labelSpan.textContent = writeWritableExpanded ? "收起部分可写卡片" : `展开其余 ${restItems.length} 张可写卡片`;
+        emitHaptic?.(false);
       });
       list.append(foldBtn);
     }
@@ -478,16 +498,39 @@ export function createWriteController(ctx) {
     if (unwritableItems.length > 0) {
       const foldBtn = document.createElement("button");
       foldBtn.type = "button";
-      foldBtn.className = "write-fold-btn";
-      foldBtn.innerHTML = `<span>不支持写入的卡片（${unwritableItems.length} 张）</span><span class="write-fold-arrow">${writeUnwritableExpanded ? "收起 ▴" : "展开 ▾"}</span>`;
+      foldBtn.className = "write-fold-btn" + (writeUnwritableExpanded ? " is-expanded" : "");
+      foldBtn.setAttribute("aria-expanded", String(writeUnwritableExpanded));
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = `不支持写入的卡片（${unwritableItems.length} 张）`;
+      const rightSpan = document.createElement("span");
+      rightSpan.className = "write-fold-right";
+      const stateSpan = document.createElement("span");
+      stateSpan.textContent = writeUnwritableExpanded ? "收起" : "展开";
+      const arrowSpan = document.createElement("span");
+      arrowSpan.className = "write-fold-arrow";
+      arrowSpan.setAttribute("aria-hidden", "true");
+      arrowSpan.textContent = "▾";
+      rightSpan.append(stateSpan, arrowSpan);
+      foldBtn.append(labelSpan, rightSpan);
+
+      const unwritableWrap = document.createElement("div");
+      unwritableWrap.className = "write-fold-collapse" + (writeUnwritableExpanded ? "" : " is-collapsed");
+      unwritableWrap.setAttribute("aria-hidden", String(!writeUnwritableExpanded));
+      const unwritableInner = document.createElement("div");
+      unwritableInner.className = "write-fold-inner";
+      for (const it of unwritableItems) appendSourceItem(it, unwritableInner);
+      unwritableWrap.append(unwritableInner);
+
       foldBtn.addEventListener("click", () => {
         writeUnwritableExpanded = !writeUnwritableExpanded;
-        renderWriteSources();
+        unwritableWrap.classList.toggle("is-collapsed", !writeUnwritableExpanded);
+        unwritableWrap.setAttribute("aria-hidden", String(!writeUnwritableExpanded));
+        foldBtn.classList.toggle("is-expanded", writeUnwritableExpanded);
+        foldBtn.setAttribute("aria-expanded", String(writeUnwritableExpanded));
+        stateSpan.textContent = writeUnwritableExpanded ? "收起" : "展开";
+        emitHaptic?.(false);
       });
-      list.append(foldBtn);
-      if (writeUnwritableExpanded) {
-        for (const it of unwritableItems) appendSourceItem(it);
-      }
+      list.append(foldBtn, unwritableWrap);
     }
 
     updateWriteUi();

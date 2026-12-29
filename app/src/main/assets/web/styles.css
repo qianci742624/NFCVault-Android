@@ -336,6 +336,7 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
   touch-action: pan-y;
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
+  will-change: transform;
 }
 
 /* True Google Wallet tight overlap: every upper card reveals a crisp ~68px header strip */
@@ -913,11 +914,11 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
 .switch-row input[type="checkbox"]:checked::after { transform: translateX(18px); }
 .root-actions { margin-top: 8px; }
 
-.guide-disclosure { margin-top: 12px; border-radius: 15px; background: var(--well); padding: 10px 13px; }
+.guide-disclosure { margin-top: 12px; border-radius: 15px; background: var(--well); padding: 10px 13px; overflow: hidden; }
 .guide-disclosure summary { cursor: pointer; list-style: none; font-size: 0.78125rem; font-weight: 600; color: var(--text-secondary); display: flex; align-items: center; justify-content: space-between; }
 .guide-disclosure summary::-webkit-details-marker { display: none; }
-.chevron { width: 6px; height: 6px; border-right: 1.6px solid var(--muted); border-bottom: 1.6px solid var(--muted); transform: rotate(45deg); transition: transform 0.2s ease; }
-.guide-disclosure[open] .chevron { transform: rotate(-135deg); }
+.chevron { width: 6px; height: 6px; border-right: 1.6px solid var(--muted); border-bottom: 1.6px solid var(--muted); transform: rotate(45deg); transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+.guide-disclosure[open]:not(.is-closing) .chevron { transform: rotate(-135deg); }
 .guide-body { padding-top: 9px; display: grid; gap: 8px; }
 .log-box {
   margin: 0;
@@ -1205,7 +1206,6 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
   z-index: 99 !important;
   transition: none !important;
   touch-action: none !important;
-  will-change: transform;
   cursor: grabbing;
   opacity:.94;
 }
@@ -2589,9 +2589,50 @@ button.menu-row:active:not(:disabled), button.tool:active:not(:disabled) { backg
 .write-fold-btn:active {
   opacity: 0.78;
 }
+.write-fold-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  opacity: 0.8;
+}
 .write-fold-arrow {
+  display: inline-block;
   font-size: 0.75rem;
   opacity: 0.75;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.write-fold-btn.is-expanded .write-fold-arrow {
+  transform: rotate(180deg);
+}
+.write-fold-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-top: 0;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease,
+    margin-top 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.write-fold-collapse.is-collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-top: -8px;
+  pointer-events: none;
+}
+.write-fold-inner {
+  overflow: hidden;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  transform: translate3d(0, 0, 0);
+  transform-origin: top center;
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.write-fold-collapse.is-collapsed > .write-fold-inner {
+  transform: translate3d(0, -6px, 0);
 }
 
 /* Unified mobile panel wrapper (visibility stays controlled by .tab-panel) */
@@ -3328,9 +3369,9 @@ html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-c
   flex-shrink: 0;
   color: var(--muted);
   font-size: 0.875rem;
-  transition: transform 0.2s ease;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.adv-fold[open] > .adv-fold-sum .adv-fold-arrow {
+.adv-fold[open]:not(.is-closing) > .adv-fold-sum .adv-fold-arrow {
   transform: rotate(180deg);
 }
 .adv-fold-body {

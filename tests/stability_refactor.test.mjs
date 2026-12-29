@@ -544,7 +544,10 @@ test("8. Web ES module DAG (0 cycles), zero duplicate top-level declarations, 10
   assert.equal(readWeb("sync.mjs").includes("persistedWebDav.autoSync"), true, "Auto-upload scheduler must follow last persisted WebDAV config");
   assert.equal(readWeb("styles.css").includes(".focus-card .card-wave-badge .nfc-wave-icon {\n  transition: none;"), true, "Fullscreen wave icon must disable color transition to avoid swipe flash");
   assert.equal(readWeb("styles.css").includes("html::-webkit-scrollbar,"), true, "Main scrollbars must be hidden cleanly");
-  assert.equal(readWeb("app.mjs").includes("function syncDocumentTouchGuard()"), true, "Non-passive document touchmove must attach on-demand for smooth GPU scrolling");
+  assert.equal(readWeb("app.mjs").includes("function syncDocumentTouchGuard()"), false, "Scrolling touchmove listener reverted to stable 356 behavior");
+  assert.equal(readWeb("app.mjs").includes("function initSmoothDetailsAccordions()"), true, "All <details> accordions must share unified smooth expand/collapse animation");
+  assert.equal(readWeb("styles.css").includes(".write-fold-collapse {"), true, "Write sources fold must use unified 0fr<->1fr collapse transition");
+  assert.equal(readWeb("write_controller.mjs").includes('extraWrap.classList.toggle("is-collapsed"'), true, "Write sources expand/collapse must animate in-place without rebuilding DOM");
   assert.equal(readWeb("card_editor_controller.mjs").includes("if (sheetEl) sheetEl.scrollTop = 0;"), true, "Edit card sheet must reset scrollTop on every open");
   assert.equal(readWeb("card_editor_controller.mjs").includes("cleanupOrphanBgImages"), false, "Unused cleanupOrphanBgImages import must be removed");
   assert.equal(html.includes('id="edit-more-fields-fold"'), true, "Edit card must fold optional attributes for clean first screen");
@@ -753,7 +756,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 357"), true);
+  assert.equal(gradle.includes("versionCode = 358"), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);

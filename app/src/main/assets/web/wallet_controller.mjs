@@ -198,22 +198,16 @@ export function createWalletController(ctx) {
       }
       dragging = false;
       armed = false;
-      setCardTouchGuard(false);
       renderWallet();
       renderWriteSources();
     };
 
-    // Attach non-passive touchmove ONLY while armed/dragging so normal vertical scrolling stays on GPU compositor
-    const preventScrollWhileArmed = (e) => {
-      if (armed || dragging) e.preventDefault();
-    };
-    let touchGuardOn = false;
-    const setCardTouchGuard = (on) => {
-      if (on === touchGuardOn) return;
-      touchGuardOn = on;
-      if (on) cardEl.addEventListener("touchmove", preventScrollWhileArmed, { passive: false });
-      else cardEl.removeEventListener("touchmove", preventScrollWhileArmed);
-    };
+    // Prevent Android WebView from hijacking vertical drag into page scroll once armed
+    cardEl.addEventListener("touchmove", (e) => {
+      if (armed || dragging) {
+        e.preventDefault();
+      }
+    }, { passive: false });
 
     cardEl.addEventListener("pointerdown", (e) => {
       if (e.button && e.button !== 0) return;
@@ -229,7 +223,6 @@ export function createWalletController(ctx) {
       holdTimer = setTimeout(() => {
         holdTimer = null;
         armed = true;
-        setCardTouchGuard(true);
         cardEl.classList.remove("is-pressing");
         cardEl.classList.add("is-armed");
         try { cardEl.setPointerCapture(activePointerId); } catch (err) { logError("app", err); }
@@ -270,7 +263,7 @@ export function createWalletController(ctx) {
       cardEl.classList.remove("is-pressing", "is-armed");
 
       if (dragging) { finishDrag(true); return; }
-      if (armed) { armed = false; setCardTouchGuard(false); return; }
+      if (armed) { armed = false; return; }
 
       if (!cancelledByScroll) {
         if (appState.focusCardId === card.id) {
@@ -289,7 +282,6 @@ export function createWalletController(ctx) {
       if (dragging) finishDrag(false);
       else if (armed) closeCardMenu();
       armed = false;
-      setCardTouchGuard(false);
     });
   }
 
@@ -546,11 +538,29 @@ export function createWalletController(ctx) {
       pulling = false;
     };
 
-    let pullMoveBound = false;
-    const onPullTouchMove = (e) => {
+    pane.addEventListener("touchstart", (e) => {
+      if (rootEl.dataset.layout && rootEl.dataset.layout !== "stack") { lockedOut = true; return; }
+      if (e.touches.length !== 1) { lockedOut = true; return; }
+      if (appState.focusCardId || appState.cardMenuOpen || appState.editSheetOpen || appState.bgEditorOpen || appState.settingsSheetOpen || panel.open || task.open) {
+        lockedOut = true;
+        return;
+      }
+      if (el("wallet-stack")?.classList.contains("is-dragging-active")) {
+        lockedOut = true;
+        return;
+      }
+      clearSettle();
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      pulling = false;
+      lockedOut = false;
+      activeCards = [];
+    }, { passive: true });
+
+    pane.addEventListener("touchmove", (e) => {
       if (lockedOut || e.touches.length !== 1) return;
       const stack = el("wallet-stack");
-      if (!stack || stack.classList.contains("is-dragging-active") || appState.cardMenuOpen) {
+      if (!stack || stack.classList.contains("is-dragging-active") || stack.querySelector(".wallet-card.is-armed") || appState.cardMenuOpen) {
         if (pulling) resetPull(false);
         lockedOut = true;
         return;
@@ -583,47 +593,14 @@ export function createWalletController(ctx) {
         activeCards[i].style.transition = "none";
         activeCards[i].style.transform = `translate3d(0, ${y.toFixed(1)}px, 0)`;
       }
-    };
-    const detachPullMove = () => {
-      if (!pullMoveBound) return;
-      pullMoveBound = false;
-      pane.removeEventListener("touchmove", onPullTouchMove);
-    };
-
-    pane.addEventListener("touchstart", (e) => {
-      detachPullMove();
-      if (rootEl.dataset.layout && rootEl.dataset.layout !== "stack") { lockedOut = true; return; }
-      if (e.touches.length !== 1) { lockedOut = true; return; }
-      if (appState.focusCardId || appState.cardMenuOpen || appState.editSheetOpen || appState.bgEditorOpen || appState.settingsSheetOpen || panel.open || task.open) {
-        lockedOut = true;
-        return;
-      }
-      if (el("wallet-stack")?.classList.contains("is-dragging-active")) {
-        lockedOut = true;
-        return;
-      }
-      if (getScrollContainer().scrollTop > 1) {
-        lockedOut = true;
-        return;
-      }
-      clearSettle();
-      startX = e.touches[0].clientX;
-      startY = e.touches[0].clientY;
-      pulling = false;
-      lockedOut = false;
-      activeCards = [];
-      pullMoveBound = true;
-      pane.addEventListener("touchmove", onPullTouchMove, { passive: false });
-    }, { passive: true });
+    }, { passive: false });
 
     pane.addEventListener("touchend", () => {
-      detachPullMove();
       if (pulling) resetPull(true);
       lockedOut = false;
     }, { passive: true });
 
     pane.addEventListener("touchcancel", () => {
-      detachPullMove();
       if (pulling) resetPull(true);
       lockedOut = false;
     }, { passive: true });

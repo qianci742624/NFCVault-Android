@@ -189,8 +189,37 @@ document.addEventListener("contextmenu", (e) => {
 // ---------------------------------------------------------------------------
 // 1. Native Android Back Stack Sync
 // ---------------------------------------------------------------------------
-let docTouchGuardAttached = false;
-function handleDocumentTouchMoveGuard(e) {
+function syncPageScrollLock() {
+  // Fullscreen stage (#focus-stage) is full-viewport fixed + touch-action:none + touchmove-guarded,
+  // so NEVER mutate body position:fixed on focus open/close (eliminates Frame-0 full-page reflow & scroll jump!).
+  const hasOverlay = Boolean(
+    appState.selectSheetOpen ||
+    appState.disclaimerOpen ||
+    appState.cardMenuOpen ||
+    appState.bgEditorOpen ||
+    ctrls.proTools?.isToolSheetOpen?.() ||
+    panel.open ||
+    task.open ||
+    appState.editSheetOpen ||
+    (landscapeMedia.matches && appState.settingsSheetOpen)
+  );
+  if (hasOverlay === appState.isPageScrollLocked) return;
+  if (hasOverlay) {
+    appState.lockedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    appState.isPageScrollLocked = true;
+    document.documentElement.classList.add("is-scroll-locked");
+    document.body.classList.add("is-scroll-locked");
+    document.body.style.top = `-${appState.lockedScrollY}px`;
+  } else {
+    appState.isPageScrollLocked = false;
+    document.documentElement.classList.remove("is-scroll-locked");
+    document.body.classList.remove("is-scroll-locked");
+    document.body.style.top = "";
+    window.scrollTo(0, appState.lockedScrollY);
+  }
+}
+
+document.addEventListener("touchmove", (e) => {
   if (appState.focusCardId) {
     e.preventDefault();
     return;
@@ -212,51 +241,126 @@ function handleDocumentTouchMoveGuard(e) {
     node = node.parentNode;
   }
   e.preventDefault();
-}
+}, { passive: false });
 
-function syncDocumentTouchGuard() {
-  // Attach non-passive touchmove ONLY while an overlay or fullscreen focus is open
-  // so normal scrolling stays 100% on the WebView GPU compositor thread (zero main-thread jank).
-  const needGuard = Boolean(appState.isPageScrollLocked || appState.focusCardId);
-  if (needGuard === docTouchGuardAttached) return;
-  docTouchGuardAttached = needGuard;
-  if (needGuard) {
-    document.addEventListener("touchmove", handleDocumentTouchMoveGuard, { passive: false });
-  } else {
-    document.removeEventListener("touchmove", handleDocumentTouchMoveGuard);
-  }
-}
+/**
+ * Unified smooth accordion animation for all <details class="adv-fold|guide-disclosure"> elements.
+ * Matches the app's 260ms cubic-bezier(0.22, 1, 0.36, 1) fold feel, supports mid-flight reversal,
+ * cleans up on programmatic .open resets, and respects [data-motion="off"].
+ */
+function initSmoothDetailsAccordions() {
+  const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+  const animStateMap = new WeakMap();
 
-function syncPageScrollLock() {
-  // Fullscreen stage (#focus-stage) is full-viewport fixed + touch-action:none + touchmove-guarded,
-  // so NEVER mutate body position:fixed on focus open/close (eliminates Frame-0 full-page reflow & scroll jump!).
-  const hasOverlay = Boolean(
-    appState.selectSheetOpen ||
-    appState.disclaimerOpen ||
-    appState.cardMenuOpen ||
-    appState.bgEditorOpen ||
-    ctrls.proTools?.isToolSheetOpen?.() ||
-    panel.open ||
-    task.open ||
-    appState.editSheetOpen ||
-    (landscapeMedia.matches && appState.settingsSheetOpen)
-  );
-  if (hasOverlay !== appState.isPageScrollLocked) {
-    if (hasOverlay) {
-      appState.lockedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
-      appState.isPageScrollLocked = true;
-      document.documentElement.classList.add("is-scroll-locked");
-      document.body.classList.add("is-scroll-locked");
-      document.body.style.top = `-${appState.lockedScrollY}px`;
-    } else {
-      appState.isPageScrollLocked = false;
-      document.documentElement.classList.remove("is-scroll-locked");
-      document.body.classList.remove("is-scroll-locked");
-      document.body.style.top = "";
-      window.scrollTo(0, appState.lockedScrollY);
+  const stopAnim = (details, body) => {
+    const st = animStateMap.get(details);
+    if (!st) return;
+    st.token += 1;
+    if (st.boxAnim) { try { st.boxAnim.cancel(); } catch {} st.boxAnim = null; }
+    if (st.bodyAnim) { try { st.bodyAnim.cancel(); } catch {} st.bodyAnim = null; }
+    st.closing = false;
+    details.style.height = "";
+    details.style.overflow = "";
+    if (body) {
+      body.style.opacity = "";
+      body.style.transform = "";
     }
+  };
+
+  for (const details of document.querySelectorAll("details.adv-fold, details.guide-disclosure")) {
+    const summary = details.querySelector(":scope > summary");
+    if (!summary) continue;
+    animStateMap.set(details, { boxAnim: null, bodyAnim: null, closing: false, token: 0 });
+
+    details.addEventListener("toggle", () => {
+      if (!details.open) {
+        details.classList.remove("is-closing");
+        stopAnim(details, summary.nextElementSibling);
+      }
+    });
+
+    summary.addEventListener("click", (e) => {
+      const body = summary.nextElementSibling;
+      if (!body || typeof details.animate !== "function" || rootEl.dataset.motion === "off") return;
+      e.preventDefault();
+      emitHaptic(false);
+
+      const st = animStateMap.get(details);
+      const shouldOpen = !details.open || st.closing;
+      const startHeight = details.getBoundingClientRect().height;
+      const startBodyOp = details.open ? (parseFloat(getComputedStyle(body).opacity) || 1) : 0;
+
+      stopAnim(details, body);
+      const token = ++st.token;
+
+      if (shouldOpen) {
+        details.classList.remove("is-closing");
+        details.open = true;
+        const endHeight = details.getBoundingClientRect().height;
+        if (Math.abs(endHeight - startHeight) < 1) return;
+        details.style.overflow = "hidden";
+        const boxAnim = details.animate(
+          [{ height: `${startHeight}px` }, { height: `${endHeight}px` }],
+          { duration: 260, easing: ease }
+        );
+        const bodyAnim = body.animate(
+          [
+            { opacity: startBodyOp, transform: "translate3d(0, -6px, 0)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" },
+          ],
+          { duration: 220, easing: ease }
+        );
+        st.boxAnim = boxAnim;
+        st.bodyAnim = bodyAnim;
+        st.closing = false;
+        boxAnim.onfinish = () => {
+          if (st.token !== token) return;
+          st.boxAnim = null;
+          st.bodyAnim = null;
+          details.style.height = "";
+          details.style.overflow = "";
+        };
+      } else {
+        const cs = getComputedStyle(details);
+        const padBorder =
+          (parseFloat(cs.paddingTop) || 0) +
+          (parseFloat(cs.paddingBottom) || 0) +
+          (parseFloat(cs.borderTopWidth) || 0) +
+          (parseFloat(cs.borderBottomWidth) || 0);
+        const endHeight = summary.getBoundingClientRect().height + padBorder;
+        if (Math.abs(startHeight - endHeight) < 1) {
+          details.open = false;
+          return;
+        }
+        details.classList.add("is-closing");
+        details.style.overflow = "hidden";
+        const boxAnim = details.animate(
+          [{ height: `${startHeight}px` }, { height: `${endHeight}px` }],
+          { duration: 240, easing: ease }
+        );
+        const bodyAnim = body.animate(
+          [
+            { opacity: startBodyOp, transform: "translate3d(0, 0, 0)" },
+            { opacity: 0, transform: "translate3d(0, -6px, 0)" },
+          ],
+          { duration: 180, easing: "ease-out" }
+        );
+        st.boxAnim = boxAnim;
+        st.bodyAnim = bodyAnim;
+        st.closing = true;
+        boxAnim.onfinish = () => {
+          if (st.token !== token) return;
+          st.boxAnim = null;
+          st.bodyAnim = null;
+          st.closing = false;
+          details.open = false;
+          details.classList.remove("is-closing");
+          details.style.height = "";
+          details.style.overflow = "";
+        };
+      }
+    });
   }
-  syncDocumentTouchGuard();
 }
 
 function syncBackInterceptor() {
@@ -984,6 +1088,7 @@ window.__vaultEvents.onShortcutAction = (info) => {
 // Load persisted settings & cards before mounting ProTools so sticker assets / UID rules see live cards
 runBootStep("loadSettings", () => ctrls.settings?.loadSettings?.());
 runBootStep("applySettings", () => ctrls.settings?.applySettings?.());
+runBootStep("initSmoothDetailsAccordions", () => initSmoothDetailsAccordions());
 runBootStep("loadCards", () => loadCards());
 
 ctrls.lab = runBootStep("createLab", () => createLabController({
