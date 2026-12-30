@@ -107,7 +107,6 @@ export function createWalletController(ctx) {
   }
 
   const boundStackCards = new WeakSet();
-  const boundSimpleGestureEls = new WeakSet();
   let anyCardArmed = false;
   let clearPullBeforeDrag = () => {};
 
@@ -326,53 +325,6 @@ export function createWalletController(ctx) {
       armed = false;
       anyCardArmed = false;
     });
-  }
-
-  function bindSimpleGestures(element, onTap, onLongPress) {
-    if (!element || boundSimpleGestureEls.has(element)) return;
-    boundSimpleGestureEls.add(element);
-    let timer = null;
-    let longPressed = false;
-    let moved = false;
-    let startX = 0;
-    let startY = 0;
-
-    const clear = () => {
-      if (timer) { clearTimeout(timer); timer = null; }
-      element.classList.remove("is-pressing");
-    };
-
-    element.addEventListener("pointerdown", (e) => {
-      if (e.button && e.button !== 0) return;
-      longPressed = false;
-      moved = false;
-      startX = e.clientX;
-      startY = e.clientY;
-      element.classList.add("is-pressing");
-      timer = setTimeout(() => {
-        longPressed = true;
-        timer = null;
-        element.classList.remove("is-pressing");
-        emitHaptic(true);
-        onLongPress?.();
-      }, 430);
-    });
-
-    element.addEventListener("pointermove", (e) => {
-      if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) {
-        moved = true;
-        clear();
-      }
-    });
-
-    element.addEventListener("pointerup", () => {
-      const wasLong = longPressed;
-      const wasMoved = moved;
-      clear();
-      if (!wasLong && !wasMoved) onTap?.();
-    });
-
-    element.addEventListener("pointercancel", clear);
   }
 
   function renderWallet() {
@@ -796,7 +748,6 @@ export function createWalletController(ctx) {
     syncWalletSearchUi,
     getScrollContainer,
     bindStackCardGestures,
-    bindSimpleGestures,
     renderWallet,
   };
 }

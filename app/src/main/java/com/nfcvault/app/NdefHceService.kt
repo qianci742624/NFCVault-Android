@@ -242,16 +242,9 @@ class NdefHceService : HostApduService() {
     }
 
     companion object {
-        private val STRICT_HEX_INPUT_REGEX = Regex("^[0-9A-Fa-f :-]+$")
-        private val HEX_SEP_REGEX = Regex("[ :-]")
         private const val MAX_NDEF_FILE_SIZE = 0x7FFD
 
-        internal fun parseStrictHexBytesString(raw: String): String? {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty() || !STRICT_HEX_INPUT_REGEX.matches(trimmed)) return null
-            val cleaned = trimmed.replace(HEX_SEP_REGEX, "").uppercase()
-            return if (cleaned.isNotEmpty() && cleaned.length % 2 == 0) cleaned else null
-        }
+        internal fun parseStrictHexBytesString(raw: String): String? = HexUtils.parseStrictHex(raw)
 
         /**
          * Tracks whether a Type 4 NDEF read started from offset 0 before reaching the final byte,

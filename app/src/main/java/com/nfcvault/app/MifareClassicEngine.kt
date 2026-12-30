@@ -62,7 +62,7 @@ object MifareClassicEngine {
         fun addHex(raw: String) {
             val clean = NdefHceService.parseStrictHexBytesString(raw) ?: return
             if (clean.length == 12 && seen.add(clean)) {
-                list.add(ByteArray(6) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() })
+                list.add(HexUtils.hexToBytes(clean))
             }
         }
         // 1. Ad-hoc user keys first, 2. Saved custom dictionary, 3. Built-in defaults
@@ -376,10 +376,10 @@ object MifareClassicEngine {
                         // Replace concealed key A/B bytes in sector trailer with actual authenticated key for valid .mfd export
                         if (blockReadOk && b == blocksInSector - 1) {
                             if (auth.foundA.length == 12) {
-                                for (i in 0 until 6) fixed[i] = auth.foundA.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+                                System.arraycopy(HexUtils.hexToBytes(auth.foundA), 0, fixed, 0, 6)
                             }
                             if (auth.foundB.length == 12) {
-                                for (i in 0 until 6) fixed[10 + i] = auth.foundB.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+                                System.arraycopy(HexUtils.hexToBytes(auth.foundB), 0, fixed, 10, 6)
                             }
                         }
                         rawOut.write(fixed)
@@ -605,8 +605,5 @@ object MifareClassicEngine {
         }
     }
 
-    private fun fail(msg: String): JSONObject = JSONObject().apply {
-        put("ok", false)
-        put("message", msg)
-    }
+    private fun fail(msg: String): JSONObject = HexUtils.failJson(msg)
 }

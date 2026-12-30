@@ -222,21 +222,17 @@ object AutomationEngine {
         } catch (_: Exception) {
             return "卡库读取异常，已取消执行"
         }
-        for (i in 0 until arr.length()) {
-            val c = arr.optJSONObject(i) ?: continue
-            if (c.optString("id") == preview.cardId) {
-                if (c.optString("kind", "") != "auto") {
-                    return "卡片类型已变更，已中止执行，请重新确认"
-                }
-                val liveSteps = c.optJSONArray("autoSteps") ?: return "组合任务步骤已清空，已中止执行"
-                val liveDigest = computeStepsDigest(liveSteps)
-                if (liveDigest != preview.stepsSha256) {
-                    return "组合任务内容在确认期间已变更，已中止执行，请重新确认"
-                }
-                return null
-            }
+        val c = VaultStore.findCardByIdInArray(arr, preview.cardId)
+            ?: return "未找到对应的组合任务卡片"
+        if (c.optString("kind", "") != "auto") {
+            return "卡片类型已变更，已中止执行，请重新确认"
         }
-        return "未找到对应的组合任务卡片"
+        val liveSteps = c.optJSONArray("autoSteps") ?: return "组合任务步骤已清空，已中止执行"
+        val liveDigest = computeStepsDigest(liveSteps)
+        if (liveDigest != preview.stepsSha256) {
+            return "组合任务内容在确认期间已变更，已中止执行，请重新确认"
+        }
+        return null
     }
 
     fun describeStep(step: JSONObject): String {
@@ -264,44 +260,31 @@ object AutomationEngine {
     }
 
     fun describeCardForConfirmation(store: VaultStore, cardId: String): AutomationPreview? {
-        val arr = try {
-            JSONArray(store.getCardsJson())
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to read cards for automation confirmation", e)
-            return null
+        val c = store.findCardById(cardId) ?: return null
+        if (c.optString("kind", "") != "auto") return null
+        val title = c.optString("name", "").trim().ifEmpty { "组合任务" }
+        val steps = c.optJSONArray("autoSteps")
+        if (steps == null || steps.length() == 0) {
+            return AutomationPreview(cardId, title, 0, emptyList(), "该组合任务未配置任何动作步骤")
         }
-        for (i in 0 until arr.length()) {
-            val c = arr.optJSONObject(i) ?: continue
-            if (c.optString("id") == cardId) {
-                if (c.optString("kind", "") != "auto") return null
-                val title = c.optString("name", "").trim().ifEmpty { "组合任务" }
-                val steps = c.optJSONArray("autoSteps")
-                if (steps == null || steps.length() == 0) {
-                    return AutomationPreview(cardId, title, 0, emptyList(), "该组合任务未配置任何动作步骤")
-                }
-                val schemaErr = validateStepsArray(steps)
-                if (schemaErr != null) {
-                    return AutomationPreview(cardId, title, steps.length(), emptyList(), schemaErr)
-                }
-                val lines = mutableListOf<String>()
-                for (k in 0 until steps.length()) {
-                    val stepObj = steps.optJSONObject(k) ?: continue
-                    lines.add("${k + 1}. ${describeStep(stepObj)}")
-                }
-                val canonicalSteps = canonicalizeStepsJson(steps)
-                val digest = computeStepsDigest(steps)
-                return AutomationPreview(
-                    cardId = cardId,
-                    title = title,
-                    stepCount = steps.length(),
-                    summaryLines = lines,
-                    error = "",
-                    stepsJson = canonicalSteps,
-                    stepsSha256 = digest,
-                )
-            }
+        val schemaErr = validateStepsArray(steps)
+        if (schemaErr != null) {
+            return AutomationPreview(cardId, title, steps.length(), emptyList(), schemaErr)
         }
-        return null
+        val lines = mutableListOf<String>()
+        for (k in 0 until steps.length()) {
+            val stepObj = steps.optJSONObject(k) ?: continue
+            lines.add("${k + 1}. ${describeStep(stepObj)}")
+        }
+        return AutomationPreview(
+            cardId = cardId,
+            title = title,
+            stepCount = steps.length(),
+            summaryLines = lines,
+            error = "",
+            stepsJson = canonicalizeStepsJson(steps),
+            stepsSha256 = computeStepsDigest(steps),
+        )
     }
 
     /**
@@ -332,27 +315,18 @@ object AutomationEngine {
         suppressSettingsLaunch: Boolean = false,
         onComplete: ((JSONObject) -> Unit)? = null
     ): Boolean {
-        val arr = try { JSONArray(store.getCardsJson()) } catch (e: Exception) {
-            Log.w(TAG, "Failed to read cards for automation", e)
-            null
-        } ?: return false
-        for (i in 0 until arr.length()) {
-            val c = arr.optJSONObject(i) ?: continue
-            if (c.optString("id") == cardId) {
-                if (c.optString("kind", "") != "auto") return false
-                val steps = c.optJSONArray("autoSteps") ?: return false
-                val title = c.optString("name", "组合任务")
-                return executeStepsAsync(
-                    context,
-                    steps.toString(),
-                    title,
-                    executor,
-                    suppressSettingsLaunch = suppressSettingsLaunch,
-                    onComplete = onComplete,
-                )
-            }
-        }
-        return false
+        val c = store.findCardById(cardId) ?: return false
+        if (c.optString("kind", "") != "auto") return false
+        val steps = c.optJSONArray("autoSteps") ?: return false
+        val title = c.optString("name", "组合任务")
+        return executeStepsAsync(
+            context,
+            steps.toString(),
+            title,
+            executor,
+            suppressSettingsLaunch = suppressSettingsLaunch,
+            onComplete = onComplete,
+        )
     }
 
     private data class StepRunState(

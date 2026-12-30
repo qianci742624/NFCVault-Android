@@ -137,8 +137,8 @@ export function createProTransitController(ctx) {
     if (!base) base = res.cardKind === "bank" ? "银行卡" : "交通卡";
     const num = String(res.cardNumberMasked || res.cardNumber || "").replace(/\s+/g, "");
     const tailMatch = num.match(/(\d{4})$/);
-    if (tailMatch) return `${base} (${tailMatch[1]})`.slice(0, 32);
-    return base.slice(0, 32);
+    if (tailMatch) return `${base} (${tailMatch[1]})`.slice(0, 48);
+    return base.slice(0, 48);
   }
 
   function renderReadTransitCard(res) {

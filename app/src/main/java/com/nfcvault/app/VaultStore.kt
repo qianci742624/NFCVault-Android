@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.GeneralSecurityException
@@ -419,6 +420,8 @@ class VaultStore(context: Context) {
         cardStorage.readCardsRawStrict()
     }
 
+    fun findCardById(cardId: String): JSONObject? = findCardByIdInJson(getCardsJson(), cardId)
+
     fun getCardsJson(): String = synchronized(VaultCardStorage.vaultFileLock) {
         val raw = cardStorage.readCardsJsonOrError(isVaultInitialized())
         if (cardStorage.hasAnyVaultFile()) {
@@ -586,6 +589,20 @@ class VaultStore(context: Context) {
     fun isM1UseDefaultKeys(): Boolean = prefs.getBoolean(KEY_M1_USE_DEFAULTS, true)
 
     companion object {
+        internal fun findCardByIdInArray(arr: JSONArray, cardId: String): JSONObject? {
+            if (cardId.isBlank()) return null
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("id") == cardId) return obj
+            }
+            return null
+        }
+
+        internal fun findCardByIdInJson(cardsJson: String, cardId: String): JSONObject? {
+            if (cardId.isBlank()) return null
+            val arr = try { JSONArray(cardsJson) } catch (_: Exception) { return null }
+            return findCardByIdInArray(arr, cardId)
+        }
         private const val KEY_ACTIVE_HCE_ID = "active_hce_id"
         private const val KEY_ACTIVE_HCE_NDEF = "active_hce_ndef"
         private const val KEY_ACTIVE_ROOT_CARD_ID = "active_root_card_id"

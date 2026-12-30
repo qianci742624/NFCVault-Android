@@ -45,7 +45,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
-import org.json.JSONArray
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
@@ -778,7 +777,11 @@ class MainActivity : AppCompatActivity() {
                 return@executeSafe
             }
             runOnUiThread {
-                if (isFinishing || isDestroyed || appLockManager.needsUnlockOnResume()) return@runOnUiThread
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (appLockManager.needsUnlockOnResume()) {
+                    dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("cancelled", true).put("message", "应用已锁定，已取消外部自动化请求").toString())
+                    return@runOnUiThread
+                }
                 try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* replace prior confirm dialog */ }
                 pendingAutoConfirmDialog = null
 
@@ -844,14 +847,7 @@ class MainActivity : AppCompatActivity() {
     private fun promptExternalShortcutConfirm(cardId: String, mode: String) {
         val cleanMode = if (mode == "hce") "hce" else "trigger"
         executeSafe(bgExecutor, "shortcut.lookup") {
-            val arr = try { JSONArray(store.getCardsJson()) } catch (_: Exception) { null }
-            var target: JSONObject? = null
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val c = arr.optJSONObject(i) ?: continue
-                    if (c.optString("id") == cardId) { target = c; break }
-                }
-            }
+            val target = store.findCardById(cardId)
             if (target == null) {
                 dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("message", "未找到对应的卡片").toString())
                 return@executeSafe
@@ -877,7 +873,11 @@ class MainActivity : AppCompatActivity() {
             val capturedTarget = target
             val expectedDigest = computeShortcutCardDigest(capturedTarget)
             runOnUiThread {
-                if (isFinishing || isDestroyed || appLockManager.needsUnlockOnResume()) return@runOnUiThread
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (appLockManager.needsUnlockOnResume()) {
+                    dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("cancelled", true).put("message", "应用已锁定，已取消外部卡片请求").toString())
+                    return@runOnUiThread
+                }
                 try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* replace prior confirm dialog */ }
                 pendingAutoConfirmDialog = null
 
@@ -1054,7 +1054,6 @@ class MainActivity : AppCompatActivity() {
             webDavManager = webDavManager,
             archive = archive,
             bgExecutor = bgExecutor,
-            nfcExecutor = nfcExecutor,
             autoExecutor = autoExecutor,
             webDavExecutor = webDavExecutor,
             coverExecutor = coverExecutor

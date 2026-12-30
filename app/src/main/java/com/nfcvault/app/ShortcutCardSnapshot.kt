@@ -32,15 +32,10 @@ internal fun verifyShortcutCardSnapshot(
     } catch (_: Exception) {
         return "卡库读取异常，已中止执行"
     }
-    for (i in 0 until arr.length()) {
-        val c = arr.optJSONObject(i) ?: continue
-        if (c.optString("id") == cardId) {
-            val liveDigest = computeShortcutCardDigest(c)
-            if (liveDigest != expectedDigest) {
-                return "卡片内容在确认期间已变更，已中止执行，请重新确认"
-            }
-            return null
-        }
+    val target = VaultStore.findCardByIdInArray(arr, cardId)
+        ?: return "该卡片已被删除，已中止执行"
+    if (computeShortcutCardDigest(target) != expectedDigest) {
+        return "卡片内容在确认期间已变更，已中止执行，请重新确认"
     }
-    return "该卡片已被删除，已中止执行"
+    return null
 }

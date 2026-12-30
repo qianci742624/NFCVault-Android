@@ -1,18 +1,10 @@
 """在 3.1.0 源码根目录运行。所有数据和桥接事件均为模拟，仅启动本机 HTTP 服务。"""
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import os
 from pathlib import Path
-from threading import Thread
+import sys
 from playwright.sync_api import sync_playwright
 
-assets = Path("app/src/main/assets/web").resolve()
-assert (assets / "app.mjs").is_file(), "请在含 app/ 的项目根目录运行"
-
-class Files(SimpleHTTPRequestHandler):
-    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript"}
-    def log_message(self, *args):
-        pass
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from harness import launch_chromium, serve_web_assets
 
 setup = """
 window.q = s => document.querySelector(s);
@@ -147,10 +139,9 @@ checks += [
  ('保留两条记录且修改不触发写入',basic,enter+editRow('First updated')+saveMulti+"return [db[0].multiRecords.length,jobs.length]",[2,0]),
  ('多行MIME正文可编辑',rows([('mime','text/plain','A\nB'),('text','Second')]),enter+"return q('#multi-rec-list .multi-rec-item').querySelectorAll('input,textarea')[1].value",'A\nB'),
 ]
-with ThreadingHTTPServer(("127.0.0.1",0), partial(Files,directory=str(assets))) as server:
-    Thread(target=server.serve_forever,daemon=True).start()
+with serve_web_assets() as server:
     with sync_playwright() as pw:
-        browser=pw.chromium.launch(executable_path=os.getenv("CHROMIUM") or None,args=['--disable-dev-shm-usage','--disable-gpu'])
+        browser=launch_chromium(pw)
         for name,init,code,want in checks:
             page=browser.new_page(viewport={"width":320 if name.startswith("窄屏") else 390,"height":844},has_touch=True)
             errors=[]
@@ -170,7 +161,6 @@ with ThreadingHTTPServer(("127.0.0.1",0), partial(Files,directory=str(assets))) 
             finally:
                 page.close()
         browser.close()
-    server.shutdown()
 print(len(checks)-failed, "/", len(checks), "passed")
 raise SystemExit(1 if failed else 0)
 

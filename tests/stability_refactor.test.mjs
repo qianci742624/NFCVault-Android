@@ -567,16 +567,16 @@ test("8. Web ES module DAG (0 cycles), zero duplicate top-level declarations, 10
   assert.equal(html.includes('id="bg-editor-remove"'), false, "Dead #bg-editor-remove must be removed");
   assert.equal(readWeb("share_qr.mjs").includes("onQrCardScanned"), false, "Unused window.onQrCardScanned must be removed");
   assert.equal(readWeb("app.mjs").includes("onSystemAppearanceChanged: () => window.refreshAppearance?.()"), true, "Foreground system theme toggle must refresh WebView appearance");
-  assert.equal(readWeb("sync.mjs").includes("} else if (!ok && isDownloadOp) {"), true, "Failed WebDAV upload must not dismiss active download preview panel");
-  assert.equal(readWeb("sync.mjs").includes("bridge?.finishWebDavRestore?.(Boolean(commit), boundOpId)"), true, "WebDAV confirm/cancel must pass opId to native");
-  assert.equal(readWeb("sync.mjs").includes("persistedWebDav.autoSync"), true, "Auto-upload scheduler must follow last persisted WebDAV config");
+  assert.equal(readWeb("webdav_sync_ui.mjs").includes("} else if (!ok && isDownloadOp) {"), true, "Failed WebDAV upload must not dismiss active download preview panel");
+  assert.equal(readWeb("webdav_sync_ui.mjs").includes("bridge?.finishWebDavRestore?.(Boolean(commit), boundOpId)"), true, "WebDAV confirm/cancel must pass opId to native");
+  assert.equal(readWeb("webdav_sync_ui.mjs").includes("persistedWebDav.autoSync"), true, "Auto-upload scheduler must follow last persisted WebDAV config");
   assert.match(readWeb("styles.css"), /\.focus-card\s+\.card-wave-badge\s+\.nfc-wave-icon\s*\{[^}]*transition:\s*none;/, "Fullscreen wave icon must disable color transition to avoid swipe flash");
   assert.equal(readWeb("styles.css").includes("html::-webkit-scrollbar,"), true, "Main scrollbars must be hidden cleanly");
   assert.equal(readWeb("app.mjs").includes("function syncDocumentTouchGuard()"), false, "Scrolling touchmove listener reverted to stable 356 behavior");
   assert.equal(readWeb("app.mjs").includes("function initSmoothDetailsAccordions()"), true, "All <details> accordions must share unified smooth expand/collapse animation");
   assert.equal(readWeb("app.mjs").includes("onHostResumed: () => recoverResumeSurface()"), true, "Host resume must clear stale focus overlays and force WebView compositor frame commit");
-  assert.equal(readWeb("motion.mjs").includes("function spawnLockedTitleGhost("), true, "Multi-line title transition ghost must mount inside #focus-card on synchronized morph track");
-  assert.equal(readWeb("motion.mjs").includes("if (!source || !target || !enabled() || document.hidden)"), true, "Focus animations must skip cleanly when document is backgrounded");
+  assert.equal(readWeb("motion_focus.mjs").includes("function spawnLockedTitleGhost("), true, "Multi-line title transition ghost must mount inside #focus-card on synchronized morph track");
+  assert.equal(readWeb("motion_focus.mjs").includes("if (!source || !target || !enabled() || document.hidden)"), true, "Focus animations must skip cleanly when document is backgrounded");
   assert.equal(readWeb("app_state.mjs").includes('cardEl.style.background = "#ffffff";'), true, "Translucent custom card backgrounds must blend into clean white backing");
   assert.equal(readWeb("styles.css").includes(".write-fold-collapse {"), true, "Write sources fold must use unified 0fr<->1fr collapse transition");
   assert.equal(readWeb("write_controller.mjs").includes('extraWrap.classList.toggle("is-collapsed"'), true, "Write sources expand/collapse must animate in-place without rebuilding DOM");
@@ -673,7 +673,7 @@ test("9. Fullscreen UX & scan/write session ownership: zero stack-close flash, S
   assert.equal(appSrc.includes("window.__writeFlashTimer"), false, "Timer handles must stay module-scoped");
   assert.equal(appSrc.includes("window.__tapTimer"), false, "Timer handles must stay module-scoped");
   assert.equal(extractBraceBlock(appSrc, "function showToast(").includes("bridge?.showToast?.(text, true)"), true, "Error showToast must surface via native Toast");
-  assert.equal(readWeb("sync.mjs").includes("if (isDownloadOp && resOpId > 0 && !activeRestoreOpId && settledRestoreOpIds.has(resOpId)) return;"), true, "Settled WebDAV cancel/download receipt must not unlock next pending download");
+  assert.equal(readWeb("webdav_sync_ui.mjs").includes("if (isDownloadOp && resOpId > 0 && !activeRestoreOpId && settledRestoreOpIds.has(resOpId)) return;"), true, "Settled WebDAV cancel/download receipt must not unlock next pending download");
   assert.equal(readWeb("write_controller.mjs").includes("applyCardThemeVisual(swatch, it.theme);"), true, "Write source swatch must render custom hex card themes");
   assert.equal(readWeb("write_controller.mjs").includes("轻点开始写入，将标签靠近设备背面"), true);
   assert.equal(readWeb("index.html").includes("选择卡片后，轻点开始写入"), true);
@@ -787,17 +787,18 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(wdKt.includes("internal const val DEFAULT_KDF_ITERATIONS = 600_000"), true);
   assert.equal(wdKt.includes("conn.setFixedLengthStreamingMode(body.size)"), true);
   const brKt = readKt("VaultWebBridge.kt");
-  assert.equal(extractBraceBlock(brKt, "fun finishWebDavRestore(").includes("archive.discard(VaultArchive.SOURCE_WEBDAV, opId)"), true);
-  assert.equal(brKt.includes("private val webDavRestoreLock = Any()"), true);
+  const wdDelKt = readKt("WebDavBridgeDelegate.kt");
+  assert.equal(extractBraceBlock(wdDelKt, "fun finishRestore(").includes("archive.discard(VaultArchive.SOURCE_WEBDAV, opId)"), true);
+  assert.equal(wdDelKt.includes("private val webDavRestoreLock = Any()"), true);
   assert.equal(readKt("VaultArchive.kt").includes("internal class PendingRestoreStore"), true);
   assert.equal(brKt.includes("internal fun sanitizeCustomApduRulesJson("), true);
   assert.equal(brKt.includes("NdefCodec.extractWifiPassword(message)"), true);
 
   // SSRF DNS pinning & dead wrappers removed; Root rollback; Hardware TagLostException + BCC + SAK00 0x60 + bounded WSC/BER-TLV
-  const cisKt = readKt("CardImageStore.kt");
-  assert.equal(cisKt.includes("PinnedHostSSLSocketFactory"), true);
-  assert.equal(cisKt.includes("private fun isBlockedAddress("), false, "Dead test-only wrapper must be removed");
-  assert.equal(cisKt.includes("private fun validateSafeHttpsUrl("), false, "Dead test-only wrapper must be removed");
+  const pinnedKt = readKt("PinnedHttpsClient.kt");
+  assert.equal(pinnedKt.includes("PinnedHostSSLSocketFactory"), true);
+  assert.equal(pinnedKt.includes("private fun isBlockedAddress("), false, "Dead test-only wrapper must be removed");
+  assert.equal(pinnedKt.includes("private fun validateSafeHttpsUrl("), false, "Dead test-only wrapper must be removed");
   const rootKt = readKt("RootUidEngine.kt");
   assert.equal(rootKt.includes("MOUNTED_NEW=1"), true);
   assert.equal(rootKt.includes("cleanup_on_fail"), true);
@@ -817,7 +818,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 375"), true);
+  assert.equal(gradle.includes("versionCode = 378"), true);
   assert.equal(gradle.includes('versionName = "3.2.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
@@ -838,7 +839,8 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(layoutsCss.includes(".pane-primary > .masthead"), true, "portrait cards masthead must be unified sticky");
   assert.equal(layoutsCss.includes('[data-panel="read"] > .panel-masthead'), true, "portrait read masthead must be unified sticky");
   assert.equal(layoutsCss.includes('[data-panel="write"] > .panel-masthead'), true, "portrait write masthead must be unified sticky");
-  assert.equal(stylesCss.includes(".sheet-head.tool-detail-head::before"), true, "tool detail header must use 7-stop gradient fade");
+  const toolsCss = readWeb("tools.css");
+  assert.equal(toolsCss.includes(".sheet-head.tool-detail-head::before"), true, "tool detail header must use 7-stop gradient fade");
   assert.equal(layoutsCss.includes("padding: calc(var(--safe-top) + 12px) 2px 8px;"), true, "portrait 4-tab headers must align to cards safe-top + 12px padding");
   assert.equal(readKt("MainActivity.kt").includes("setApplicationNightMode("), true, "MainActivity must persist per-app night mode via UiModeManager");
   assert.equal(readWeb("boot.js").includes('setProperty("--accent", accent)'), true, "boot.js must pre-write --accent before first paint");
@@ -851,14 +853,18 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   const readme = readCached("README.md");
   assert.equal(readme.includes("8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82"), true);
   assert.equal(readme.includes("com.nfcvault.labnext.v30"), false);
-  const secTestKt = readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt");
-  assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
-  assert.ok((secTestKt.match(/@Test/g) || []).length >= 66, "SecurityHardeningTest must have at least 66 JVM unit tests");
+  const jvmTestsAll = [
+    readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt"),
+    readCached("app/src/test/java/com/nfcvault/app/MediaAndNetworkHardeningTest.kt"),
+    readCached("app/src/test/java/com/nfcvault/app/NfcHardwareEngineTest.kt"),
+  ].join("\n");
+  assert.equal(jvmTestsAll.includes("com.sun.net.httpserver"), false);
+  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 71, "JVM unit test suite must have at least 71 @Test cases across split test classes");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
   assert.equal(readWeb("composite_editor.mjs").includes("if (targetId === hwState.activeHceId && built.ndefBase64)"), true, "Composite rename must refresh active HCE card name");
-  assert.equal(readWeb("sync.mjs").includes("cfg.credentialError"), true, "WebDAV UI must surface native credentialError");
+  assert.equal(readWeb("webdav_sync_ui.mjs").includes("cfg.credentialError"), true, "WebDAV UI must surface native credentialError");
   assert.equal(readWeb("appearance.css").includes('#edit-sheet .edit-app-fold input:not([type="checkbox"])'), true, "All inputs inside .edit-app-fold must share unified soft border");
   assert.equal(readKt("NdefCodec.kt").includes("NdefHceService.parseStrictHexBytesString(input)"), true, "NdefCodec.parseHexUid must enforce strict hex validation");
   // v361 P0/P1 structural & security guardrails
@@ -869,7 +875,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(readKt("MainActivity.kt").includes("verifyShortcutCardSnapshot("), true, "External shortcut confirm must verify TOCTOU snapshot");
   assert.equal(readKt("MainActivity.kt").includes("private val hapticExecutor"), true, "hapticTick must run off nfcExecutor");
   assert.equal(readKt("WalletWidgetProvider.kt").includes("goAsync()"), true, "Widget onUpdate must decrypt off main thread via goAsync");
-  assert.equal(readKt("CardImageStore.kt").includes("sdk == 0"), false, "CardImageStore must remove sdk == 0 test backdoor");
+  assert.equal(readKt("PinnedHttpsClient.kt").includes("sdk == 0"), false, "PinnedHttpsClient must remove sdk == 0 test backdoor");
   assert.equal(readKt("AppLockManager.kt").includes("fun isPromptShowing("), false, "Dead isPromptShowing must be removed");
   assert.equal(readKt("VaultWebBridge.kt").includes("internal val LOCK_EXEMPT_WHITELIST"), true);
   assert.equal(readKt("TrampolineExecutors.kt").includes("val automation: ExecutorService"), true);
@@ -1218,7 +1224,7 @@ test("v369 Stage-1 guardrails: unified stopWriteModeSafely, upload-cancelled rou
   assert.equal(wcSrc.includes("stopWriteModeSafely();"), true);
   assert.equal(readWeb("read_controller.mjs").includes("stopWriteModeSafely"), true);
   assert.equal(readWeb("card_editor_controller.mjs").includes("stopWriteModeSafely"), true);
-  assert.equal(readWeb("sync.mjs").includes('res?.opType !== "upload"'), true);
+  assert.equal(readWeb("webdav_sync_ui.mjs").includes('res?.opType !== "upload"'), true);
   assert.equal(readKt("AppLockManager.kt").includes("ephemeralUnlock: Boolean = false"), true);
   assert.equal(readKt("ShortcutTriggerActivity.kt").includes("ephemeralUnlock = true"), true);
   assert.equal(readKt("WidgetTriggerActivity.kt").includes("ephemeralUnlock = true"), true);
@@ -1323,7 +1329,7 @@ test("v373 polish: Spotify short links & podcasts, YouTube, NetEase /program/, A
 });
 
 test("v374 scroll-lock preserves sticky mastheads on scrolled context menu, plus P2 guardrails", () => {
-  const cssSrc = readWeb("styles.css");
+  const cssSrc = readWeb("tools.css");
   const appSrc = readWeb("app.mjs");
   assert.equal(cssSrc.includes("body.is-scroll-locked {\n  position: fixed;"), false, "body.is-scroll-locked must not use position:fixed which detaches sticky mastheads");
   assert.equal(appSrc.includes("document.body.style.top ="), false, "syncPageScrollLock must not shift body.style.top");
@@ -1340,7 +1346,8 @@ test("v374 scroll-lock preserves sticky mastheads on scrolled context menu, plus
 test("v375 sticky-safe scroll-lock (no overflow:hidden on is-scroll-locked), Scheme A nested 《》 title parser & async external automation lookup", () => {
   // 1. Sticky masthead fix: is-scroll-locked must not set overflow:hidden on html+body, and card-menu-backdrop must lock touch-action
   const cssSrc = readWeb("styles.css");
-  const lockRule = extractBraceBlock(cssSrc, "body.is-scroll-locked {");
+  const toolsCssSrc = readWeb("tools.css");
+  const lockRule = extractBraceBlock(toolsCssSrc, "body.is-scroll-locked {");
   assert.equal(lockRule.includes("overflow: hidden"), false, "body.is-scroll-locked must not set overflow:hidden which turns body into a scroll container and detaches sticky mastheads");
   const menuBackdropRule = extractBraceBlock(cssSrc, ".card-menu-backdrop {");
   assert.equal(menuBackdropRule.includes("touch-action: none;"), true);
@@ -1366,4 +1373,86 @@ test("v375 sticky-safe scroll-lock (no overflow:hidden on is-scroll-locked), Sch
   const maKt = readKt("MainActivity.kt");
   assert.equal(maKt.includes('executeSafe(bgExecutor, "auto.lookup")'), true);
   assert.equal(maKt.includes('executeSafe(bgExecutor, "auto.verify")'), true);
+});
+
+test("v376 Plan-C structural refactor, GPL-3.0 license, merged Amap + Google Maps navigation & shared E2E harness", () => {
+  // 1. GPL-3.0 license & README sync
+  const lic = readCached("LICENSE");
+  assert.equal(lic.includes("GNU GENERAL PUBLIC LICENSE"), true);
+  assert.equal(lic.includes("Version 3, 29 June 2007"), true);
+  assert.equal(readCached("README.md").includes("[GNU GPL v3.0](LICENSE)"), true);
+
+  // 2. Car Navigation: 4-way Amap / Baidu / Apple / Google (no split amap_web button)
+  const html = readWeb("index.html");
+  assert.equal(html.includes('data-nav-app="amap_web"'), false);
+  assert.equal(html.includes('data-nav-app="amap"'), true);
+  assert.equal(html.includes('data-nav-app="google"'), true);
+  assert.equal(readWeb("pro_scenes.mjs").includes("https://www.google.com/maps/dir/?api=1&destination="), true);
+  assert.equal(readKt("LocalTriggerEngine.kt").includes('PKG_GOOGLE_MAPS = "com.google.android.apps.maps"'), true);
+
+  // 3. Structural splits & dead-code removal
+  assert.equal(readWeb("index.html").includes('<link rel="stylesheet" href="./tools.css">'), true);
+  assert.equal(readWeb("wallet_controller.mjs").includes("function bindSimpleGestures("), false);
+  assert.equal(readWeb("app_state.mjs").includes("function diagnoseScannedTag("), false);
+  assert.equal(readWeb("nfc.mjs").includes("function safeBridgeCall("), false);
+  assert.equal(readWeb("history.mjs").includes("MAX_SINGLE_SNAPSHOT_CHARS"), false);
+  assert.equal(readKt("CardImageStore.kt").includes("fun fetchCoverFromUrl("), false);
+  assert.equal(readKt("HexUtils.kt").includes("object HexUtils"), true);
+  assert.equal(readKt("MediaLinkResolver.kt").includes("object MediaLinkResolver"), true);
+  assert.equal(readKt("PinnedHttpsClient.kt").includes("object PinnedHttpsClient"), true);
+  assert.equal(readKt("WebDavBridgeDelegate.kt").includes("class WebDavBridgeDelegate"), true);
+  assert.equal(readCached("tests/e2e/harness.py").includes("def serve_web_assets("), true);
+});
+
+test("v377 audit closure: lab.mjs strict host matching (blocks spoofed query domains), WebDavBridgeDelegate event contract & clean nfc.mjs", () => {
+  // 1. P1-3: Spoofed query params containing trusted media domains must NOT be misclassified or upgraded
+  const spoofed = resolveMusicCardTarget("http://evil.example/?ref=music.163.com&id=12345");
+  assert.equal(spoofed.aarPkg, "");
+  assert.equal(spoofed.directScheme, "");
+  assert.equal(spoofed.sourceHttpsUrl, "");
+  assert.equal(spoofed.finalUri, "http://evil.example/?ref=music.163.com&id=12345");
+
+  // 2. P2-7: NetEase song URL with playlist query param stays song (path wins over query substring)
+  const neSongWithPlaylistParam = resolveMusicCardTarget("https://music.163.com/song?id=404465743&from=playlist");
+  assert.equal(neSongWithPlaylistParam.finalUri, "orpheus://song/404465743/?autoplay=1");
+
+  // 3. P0-1..P0-4 & P1-4 structural guardrails
+  const nfcSrc = readWeb("nfc.mjs");
+  assert.equal(nfcSrc.includes("catch (err)"), false);
+  assert.equal(nfcSrc.includes("export function registerVaultEvents("), true);
+  assert.equal(readKt("CardImageStore.kt").includes("internal fun fetchMediaMetadataFromUrl("), true);
+  assert.equal(readKt("VaultStore.kt").includes("import org.json.JSONObject"), true);
+  const wddKt = readKt("WebDavBridgeDelegate.kt");
+  assert.equal(wddKt.includes('"onWebDavPreview"'), false);
+  assert.equal(wddKt.includes('activity.dispatchEvent("onWebDavResult", preview.toString())'), true);
+  assert.equal(wddKt.includes('put("preview", true)'), true);
+  assert.equal(wddKt.includes('put("source", "webdav")'), true);
+  assert.equal(wddKt.includes('activity.executeSafe(bgExecutor, "webdav.merge")'), true);
+  assert.equal(readCached("tests/e2e/audit352.py").includes(".__proSessionId"), false);
+  assert.equal(readCached("tests/e2e/audit352.py").includes(".proSessionId;"), true);
+});
+
+test("v378 constructor wiring, userInfo cover rejection, WebDAV cancel reject discard & exception-safe E2E server", () => {
+  // 1. P0: MainActivity passes nfcExecutor to NfcSessionController and omits it from VaultWebBridge
+  const maKt = readKt("MainActivity.kt");
+  const nscCall = maKt.slice(maKt.indexOf("NfcSessionController("), maKt.indexOf(")", maKt.indexOf("NfcSessionController(")) + 1);
+  assert.equal(nscCall.includes("nfcExecutor = nfcExecutor"), true, "NfcSessionController must receive nfcExecutor");
+  const vbCall = maKt.slice(maKt.indexOf("VaultWebBridge("), maKt.indexOf(")", maKt.indexOf("VaultWebBridge(")) + 1);
+  assert.equal(vbCall.includes("nfcExecutor = nfcExecutor"), false, "VaultWebBridge must not receive removed nfcExecutor param");
+
+  // 2. P2-1: WebDavBridgeDelegate discards pending preview even if bgExecutor rejects cancel
+  const wddKt = readKt("WebDavBridgeDelegate.kt");
+  assert.equal(wddKt.includes('const val'), false);
+  assert.equal(wddKt.includes('activity.executeSafe(bgExecutor, "webdav.discard")'), true);
+  assert.equal(wddKt.includes('if (!accepted) {\n                archive.discard(VaultArchive.SOURCE_WEBDAV, opId)\n            }'), true);
+
+  // 3. P2-2: lab.mjs drops sourceHttpsUrl when URL contains userInfo
+  const userInfoTarget = resolveMusicCardTarget("https://attacker@open.spotify.com/track/4PNii2qmrTZD0fzQ7gr0UT");
+  assert.equal(userInfoTarget.sourceHttpsUrl, "");
+  assert.equal(userInfoTarget.aarPkg, "");
+
+  // 4. P3-2: verify_361_r3.py uses standard `with serve_web_assets()` context manager
+  const v361 = readCached("tests/e2e/verify_361_r3.py");
+  assert.equal(v361.includes("with serve_web_assets() as srv"), true);
+  assert.equal(v361.includes("__enter__"), false);
 });

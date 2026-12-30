@@ -14,7 +14,6 @@ export const HISTORY_SNAPSHOTS_KEY = "vault-scan-snapshots-v1";
 export const HISTORY_ENABLED_KEY = "vault-log-enabled";
 export const HISTORY_MAX_ITEMS = 50;
 export const HISTORY_SNAPSHOT_MAX = 30;
-const MAX_SINGLE_SNAPSHOT_CHARS = 16384;
 
 /**
  * 将完整 UID 脱敏为仅保留末 2 字节（4 位十六进制），例如 "04:A1:B2:C3:D4:E5:F6" -> "••:••:E5:F6"。

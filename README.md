@@ -71,13 +71,14 @@ GitHub Actions 已内置构建流程（`.github/workflows/build-apk.yml`）：pu
 app/src/main/
 ├── assets/web/          # WebView 前端（30 个 ES 模块 + HTML/CSS）
 └── java/com/nfcvault/app/     # 32 个 Kotlin 原生模块（核心代表如下）
-    ├── MainActivity.kt / VaultWebBridge.kt   # 主界面、安全宿主与 JS 桥接
-    ├── NfcSessionController.kt / NdefCodec.kt # NFC 会话调度与 NDEF 编解码/写入
+    ├── MainActivity.kt / VaultWebBridge.kt / WebDavBridgeDelegate.kt # 主界面、安全宿主与 JS 桥接
+    ├── NfcSessionController.kt / NdefCodec.kt / HexUtils.kt # NFC 会话调度、NDEF 编解码与公共十六进制工具
     ├── NdefHceService.kt / HceKeepAliveService.kt # Type 4 HCE 与后台保活服务
     ├── LocalTriggerEngine.kt / AutomationEngine.kt # 本机触发与组合自动化
     ├── NtagHardwareEngine.kt / MifareClassicEngine.kt / TransitCardReader.kt / RawApduEngine.kt
     ├── RootUidEngine.kt / TagDiagnosticsEngine.kt # 可选 Root 射频与贴纸体检
-    └── VaultStore.kt / VaultArchive.kt / WebDavSyncManager.kt / AppLockManager.kt / CardImageStore.kt
+    ├── CardImageStore.kt / PinnedHttpsClient.kt / MediaLinkResolver.kt # 卡背图片、SSRF 安全网络与影音解析
+    └── VaultStore.kt / VaultArchive.kt / WebDavSyncManager.kt / AppLockManager.kt
 ```
 
 ## 说明
@@ -88,7 +89,7 @@ app/src/main/
 
 ## 许可证
 
-[GPL-3.0](LICENSE)
+[GNU GPL v3.0](LICENSE)
 
 ## 第三方开源组件
 

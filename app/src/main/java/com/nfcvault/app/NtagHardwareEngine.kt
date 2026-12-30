@@ -95,13 +95,8 @@ object NtagHardwareEngine {
         }
     }
 
-    private fun parseFixedHex(input: String, expectedLen: Int): ByteArray? {
-        val clean = NdefHceService.parseStrictHexBytesString(input) ?: return null
-        if (clean.length != expectedLen * 2) return null
-        return ByteArray(expectedLen) { i ->
-            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
-        }
-    }
+    private fun parseFixedHex(input: String, expectedLen: Int): ByteArray? =
+        HexUtils.parseFixedHex(input, expectedLen)
 
     private fun authIfProvided(nfcA: NfcA, passwordHex: String): Pair<Boolean, String> {
         val clean = passwordHex.trim()
@@ -520,8 +515,5 @@ object NtagHardwareEngine {
         return (overflowStart until overflowEnd).any { dumpBytes[it].toInt() != 0 }
     }
 
-    private fun fail(msg: String): JSONObject = JSONObject().apply {
-        put("ok", false)
-        put("message", msg)
-    }
+    private fun fail(msg: String): JSONObject = HexUtils.failJson(msg)
 }

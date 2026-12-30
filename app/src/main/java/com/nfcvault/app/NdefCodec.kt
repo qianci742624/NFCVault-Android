@@ -21,15 +21,7 @@ object NdefCodec {
 
     private const val TAG = "NdefCodec"
 
-    fun bytesToHex(bytes: ByteArray, sep: String = ":"): String {
-        if (bytes.isEmpty()) return ""
-        val sb = StringBuilder(bytes.size * (2 + sep.length))
-        for (i in bytes.indices) {
-            if (i > 0 && sep.isNotEmpty()) sb.append(sep)
-            sb.append(String.format("%02X", bytes[i]))
-        }
-        return sb.toString()
-    }
+    fun bytesToHex(bytes: ByteArray, sep: String = ":"): String = HexUtils.bytesToHex(bytes, sep)
 
     fun parseHexUid(input: String): ByteArray? {
         val clean = NdefHceService.parseStrictHexBytesString(input) ?: return null

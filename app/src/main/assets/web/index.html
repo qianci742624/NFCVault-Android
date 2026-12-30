@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#080809" media="(prefers-color-scheme: dark)">
   <title>NFC 卡包</title>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./tools.css">
   <link rel="stylesheet" href="./appearance.css">
   <link rel="stylesheet" href="./layouts.css">
   <script src="./boot.js"></script>
@@ -251,7 +252,7 @@
                   <button type="button" class="scene-tile" data-inline-scene="car-nav">
                     <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg></span>
                     <strong>车载导航</strong>
-                    <small>高德 / 百度 / Apple</small>
+                    <small>高德 / 百度 / Apple / Google</small>
                   </button>
                   <button type="button" class="scene-tile" data-inline-scene="bt-oob">
                     <span class="scene-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg></span>
@@ -333,7 +334,7 @@
                 <div class="lab-fields">
                   <label class="field"><span>分享链接或整段分享口令</span><input id="lab-tpl-url" type="text" placeholder="直接粘贴整段分享文案或链接" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
                 </div>
-                <p class="micro-note">支持网易云、QQ 音乐、Spotify、Apple Music、B 站链接，留空名称自动提取歌名。</p>
+                <p class="micro-note">支持网易云、QQ 音乐、Spotify、Apple Music、B 站、YouTube 链接，留空名称自动提取标题。</p>
                 <label class="switch-row compact-switch">
                   <div>
                     <span>自动联网解析与抓封面</span>
@@ -365,10 +366,10 @@
               <!-- Inline Scene 3: Car Navigation -->
               <div id="group-scene-car-nav" class="inline-scene-pane" hidden>
                 <div class="seg-control seg-4" id="tpl-nav-app-seg" role="tablist">
-                  <button type="button" class="seg-choice is-active" data-nav-app="amap_web" aria-pressed="true">高德通用</button>
-                  <button type="button" class="seg-choice" data-nav-app="amap" aria-pressed="false">高德直达</button>
+                  <button type="button" class="seg-choice is-active" data-nav-app="amap" aria-pressed="true">高德</button>
                   <button type="button" class="seg-choice" data-nav-app="baidu" aria-pressed="false">百度</button>
                   <button type="button" class="seg-choice" data-nav-app="apple" aria-pressed="false">Apple</button>
+                  <button type="button" class="seg-choice" data-nav-app="google" aria-pressed="false">Google</button>
                 </div>
                 <div class="lab-fields">
                   <label class="field"><span>目的地名称或地址</span><input id="tpl-nav-dest" type="text" placeholder="如：天安门 / 某某小区南门" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>

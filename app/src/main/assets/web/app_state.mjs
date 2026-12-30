@@ -304,7 +304,6 @@ export function createAppState() {
     selectSheetOpen: false,
     colorPickerOpen: false,
     isPageScrollLocked: false,
-    lockedScrollY: 0,
     pendingTask: null,
 
     focusCardId: null,
@@ -675,28 +674,6 @@ export function computeUidMeta(raw) {
   return { valid: false, text: `${len} 字节（常见标准为 4 / 7 字节）` };
 }
 
-
-export function diagnoseScannedTag(info) {
-  if (!info) return "";
-  const parts = [];
-  const max = Number(info.maxSize || 0);
-  const techs = String(info.techs || "");
-  if (max >= 850 && max <= 900) parts.push("疑似 NTAG216");
-  else if (max >= 480 && max <= 520) parts.push("疑似 NTAG215");
-  else if (max >= 130 && max <= 160) parts.push("疑似 NTAG213");
-  else if (/MifareClassic/i.test(techs)) parts.push("MIFARE Classic 门禁/加密卡");
-  else if (/IsoDep/i.test(techs)) parts.push("ISO-DEP (Type 4 / CPU 卡)");
-
-  const uidMeta = computeUidMeta(info.uid);
-  if (uidMeta?.bcc) parts.push(`BCC ${uidMeta.bcc}`);
-
-  if (info.hasNdef) {
-    parts.push(info.writable ? "支持 HCE 模拟与写贴纸" : "只读标签 · 可 HCE 模拟或克隆到可写贴纸");
-  } else if (info.uid) {
-    parts.push("无 NDEF · 仅支持 Root UID 模拟");
-  }
-  return parts.join(" · ");
-}
 
 export async function copyTextFallback(text) {
   try {

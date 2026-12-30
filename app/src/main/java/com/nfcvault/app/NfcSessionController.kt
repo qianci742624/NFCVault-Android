@@ -293,155 +293,128 @@ internal class NfcSessionController(
         lastTagUid = uidHex
         lastTagAtMs = now
 
-        if (mode == MODE_PRO_TOOL) {
-            val opToolName: String
-            val opParamsStr: String
-            val opProSessionId: String
-            synchronized(this) {
-                if (!foreground || nfcMode != MODE_PRO_TOOL) return
-                opToolName = proToolMode
-                opParamsStr = proToolParamsJson
-                opProSessionId = proToolSessionId
-            }
-            val toolName = opToolName
-            val params = try { JSONObject(opParamsStr) } catch (_: Exception) { JSONObject() }
+        when (mode) {
+            MODE_PRO_TOOL -> handleProToolTag(tag, uidHex)
+            MODE_WRITE -> handleWriteTag(tag, uidHex)
+            MODE_READ -> handleReadTag(tag, uidHex)
+        }
+    }
 
-            // Continuous UID automation listener stays armed until user toggles it off (fast UID-only read)
-            if (toolName == "uid_auto") {
-                val uidPayload = JSONObject().apply {
-                    put("tool", "uid_auto")
-                    put("uid", uidHex)
-                }
-                hapticTick(false)
-                dispatchEvent("onUidAutoTag", uidPayload.toString())
-                return
-            }
+    private fun handleProToolTag(tag: Tag, uidHex: String) {
+        val opToolName: String
+        val opParamsStr: String
+        val opProSessionId: String
+        synchronized(this) {
+            if (!foreground || nfcMode != MODE_PRO_TOOL) return
+            opToolName = proToolMode
+            opParamsStr = proToolParamsJson
+            opProSessionId = proToolSessionId
+        }
+        val toolName = opToolName
+        val params = try { JSONObject(opParamsStr) } catch (_: Exception) { JSONObject() }
 
-            val result: JSONObject = when (toolName) {
-                "ntag_dump" -> NtagHardwareEngine.dumpPages(tag, params.optString("password", ""))
-                "ntag_write_page" -> NtagHardwareEngine.writePage(
-                    tag,
-                    params.optInt("page", -1),
-                    params.optString("hex", ""),
-                    params.optString("password", "")
-                )
-                "ntag_write_dump" -> NtagHardwareEngine.writeUserPagesDump(
-                    tag,
-                    params.optString("dumpBase64", ""),
-                    params.optString("password", "")
-                )
-                "ntag_set_pwd" -> NtagHardwareEngine.setPassword(
-                    tag,
-                    params.optString("newPassword", ""),
-                    params.optString("currentPassword", ""),
-                    params.optBoolean("protectRead", false)
-                )
-                "ntag_clear_pwd" -> NtagHardwareEngine.clearPassword(
-                    tag,
-                    params.optString("currentPassword", "")
-                )
-                "ntag_verify_pwd" -> NtagHardwareEngine.verifyPassword(
-                    tag,
-                    params.optString("password", "")
-                )
-                "tag_checkup" -> TagDiagnosticsEngine.runCheckup(tag)
-                "m1_read" -> MifareClassicEngine.readDump(
-                    tag,
-                    params.optString("keys", ""),
-                    store.getM1CustomKeysList(),
-                    store.isM1UseDefaultKeys()
-                )
-                "m1_write_cuid" -> MifareClassicEngine.writeCuidBlock0(
-                    tag,
-                    params.optString("uid", ""),
-                    params.optString("keys", ""),
-                    store.getM1CustomKeysList(),
-                    store.isM1UseDefaultKeys()
-                )
-                "m1_write_dump" -> MifareClassicEngine.writeDump(
-                    tag,
-                    params.optString("dumpBase64", ""),
-                    params.optBoolean("writeBlock0", false),
-                    params.optString("keys", ""),
-                    store.getM1CustomKeysList(),
-                    store.isM1UseDefaultKeys()
-                )
-                "transit_read" -> TransitCardReader.readCard(tag)
-                "raw_apdu" -> RawApduEngine.executeScript(
-                    tag,
-                    params.optString("protocol", "isodep"),
-                    params.optString("commands", "")
-                )
-                else -> JSONObject().put("ok", false).put("message", "未知工具模式：$toolName")
-            }
-            result.put("tool", toolName)
-            if (opProSessionId.isNotEmpty()) result.put("proSessionId", opProSessionId)
-
-            val ok = result.optBoolean("ok")
-            if (!ok) lastTagAtMs = 0L
-            justWrittenUid = uidHex
-            ignoreUntil = SystemClock.elapsedRealtime() + READ_DEBOUNCE_MS
-            postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
-
-            // Auto-disarm one-shot hardware tools ONLY if the same session token is still active
-            synchronized(this) {
-                if (nfcMode == MODE_PRO_TOOL && proToolMode == toolName && proToolSessionId == opProSessionId) {
-                    clearProToolInternal()
-                }
-            }
-            dispatchEvent("onProToolResult", result.toString())
-            executeSafe(nfcExecutor, "nfc") {
-                hapticTick(ok)
-                syncNfcRoutingInternal()
-                pushHardwareStatus()
-            }
+        if (toolName == "uid_auto") {
+            val uidPayload = JSONObject().put("tool", "uid_auto").put("uid", uidHex)
+            hapticTick(false)
+            dispatchEvent("onUidAutoTag", uidPayload.toString())
             return
         }
 
-        if (mode == MODE_WRITE) {
-            val opBytes: ByteArray?
-            val opLabel: String
-            val opSessionId: String
-            val opExpectedTag: JSONObject?
-            val opId: Long
-            synchronized(this) {
-                if (!foreground || nfcMode != MODE_WRITE) return
-                opBytes = pendingWriteBytes ?: return
-                opLabel = pendingWriteLabel
-                opSessionId = pendingWriteSessionId
-                opExpectedTag = pendingWriteExpectedTag
-                opId = ++writeOpSeq
-                if (opLabel != "batch") cancelWrite()
+        val result: JSONObject = when (toolName) {
+            "ntag_dump" -> NtagHardwareEngine.dumpPages(tag, params.optString("password", ""))
+            "ntag_write_page" -> NtagHardwareEngine.writePage(
+                tag, params.optInt("page", -1), params.optString("hex", ""), params.optString("password", "")
+            )
+            "ntag_write_dump" -> NtagHardwareEngine.writeUserPagesDump(
+                tag, params.optString("dumpBase64", ""), params.optString("password", "")
+            )
+            "ntag_set_pwd" -> NtagHardwareEngine.setPassword(
+                tag, params.optString("newPassword", ""), params.optString("currentPassword", ""), params.optBoolean("protectRead", false)
+            )
+            "ntag_clear_pwd" -> NtagHardwareEngine.clearPassword(tag, params.optString("currentPassword", ""))
+            "ntag_verify_pwd" -> NtagHardwareEngine.verifyPassword(tag, params.optString("password", ""))
+            "tag_checkup" -> TagDiagnosticsEngine.runCheckup(tag)
+            "m1_read" -> MifareClassicEngine.readDump(
+                tag, params.optString("keys", ""), store.getM1CustomKeysList(), store.isM1UseDefaultKeys()
+            )
+            "m1_write_cuid" -> MifareClassicEngine.writeCuidBlock0(
+                tag, params.optString("uid", ""), params.optString("keys", ""), store.getM1CustomKeysList(), store.isM1UseDefaultKeys()
+            )
+            "m1_write_dump" -> MifareClassicEngine.writeDump(
+                tag, params.optString("dumpBase64", ""), params.optBoolean("writeBlock0", false),
+                params.optString("keys", ""), store.getM1CustomKeysList(), store.isM1UseDefaultKeys()
+            )
+            "transit_read" -> TransitCardReader.readCard(tag)
+            "raw_apdu" -> RawApduEngine.executeScript(
+                tag, params.optString("protocol", "isodep"), params.optString("commands", "")
+            )
+            else -> HexUtils.failJson("未知工具模式：$toolName")
+        }
+        result.put("tool", toolName)
+        if (opProSessionId.isNotEmpty()) result.put("proSessionId", opProSessionId)
+
+        val ok = result.optBoolean("ok")
+        if (!ok) lastTagAtMs = 0L
+        justWrittenUid = uidHex
+        ignoreUntil = SystemClock.elapsedRealtime() + READ_DEBOUNCE_MS
+        postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
+
+        synchronized(this) {
+            if (nfcMode == MODE_PRO_TOOL && proToolMode == toolName && proToolSessionId == opProSessionId) {
+                clearProToolInternal()
             }
-            val bytes = opBytes ?: return
-            val result = NdefCodec.writeNdefToTag(tag, bytes, opLabel, opExpectedTag)
-            justWrittenUid = uidHex
-            ignoreUntil = SystemClock.elapsedRealtime() + WRITE_DEBOUNCE_MS
-            postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
-            result.put("label", opLabel)
-            result.put("opId", opId)
-            if (opSessionId.isNotEmpty()) result.put("sessionId", opSessionId)
-            if (!result.optBoolean("ok")) {
-                if (!result.optBoolean("written")) lastTagAtMs = 0L
-                if (opLabel == "batch") {
-                    synchronized(this) {
-                        if (nfcMode == MODE_WRITE && pendingWriteSessionId == opSessionId) {
-                            cancelWrite()
-                        }
+        }
+        dispatchEvent("onProToolResult", result.toString())
+        executeSafe(nfcExecutor, "nfc") {
+            hapticTick(ok)
+            syncNfcRoutingInternal()
+            pushHardwareStatus()
+        }
+    }
+
+    private fun handleWriteTag(tag: Tag, uidHex: String) {
+        val opBytes: ByteArray?
+        val opLabel: String
+        val opSessionId: String
+        val opExpectedTag: JSONObject?
+        val opId: Long
+        synchronized(this) {
+            if (!foreground || nfcMode != MODE_WRITE) return
+            opBytes = pendingWriteBytes ?: return
+            opLabel = pendingWriteLabel
+            opSessionId = pendingWriteSessionId
+            opExpectedTag = pendingWriteExpectedTag
+            opId = ++writeOpSeq
+            if (opLabel != "batch") cancelWrite()
+        }
+        val bytes = opBytes ?: return
+        val result = NdefCodec.writeNdefToTag(tag, bytes, opLabel, opExpectedTag)
+        justWrittenUid = uidHex
+        ignoreUntil = SystemClock.elapsedRealtime() + WRITE_DEBOUNCE_MS
+        postScanShieldUntil = SystemClock.elapsedRealtime() + POST_SCAN_SHIELD_MS
+        result.put("label", opLabel)
+        result.put("opId", opId)
+        if (opSessionId.isNotEmpty()) result.put("sessionId", opSessionId)
+        if (!result.optBoolean("ok")) {
+            if (!result.optBoolean("written")) lastTagAtMs = 0L
+            if (opLabel == "batch") {
+                synchronized(this) {
+                    if (nfcMode == MODE_WRITE && pendingWriteSessionId == opSessionId) {
+                        cancelWrite()
                     }
                 }
             }
-            val ok = result.optBoolean("ok")
-            dispatchEvent("onTagWritten", result.toString())
-            executeSafe(nfcExecutor, "nfc") {
-                hapticTick(ok)
-                if (nfcMode != MODE_WRITE) syncNfcRoutingInternal()
-                pushHardwareStatus()
-            }
-            return
         }
+        val ok = result.optBoolean("ok")
+        dispatchEvent("onTagWritten", result.toString())
+        executeSafe(nfcExecutor, "nfc") {
+            hapticTick(ok)
+            if (nfcMode != MODE_WRITE) syncNfcRoutingInternal()
+            pushHardwareStatus()
+        }
+    }
 
-        // MODE_READ: snapshot scan session token BEFORE tag I/O so late scans carry their original owner
+    private fun handleReadTag(tag: Tag, uidHex: String) {
         val opScanSid: String
         val opScanPurpose: String
         synchronized(this) {

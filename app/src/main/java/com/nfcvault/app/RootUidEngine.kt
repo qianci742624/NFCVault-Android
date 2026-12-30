@@ -255,7 +255,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                 logs.add("检测到系统版本或指纹变化（OTA），重新备份系统原始配置")
             }
             val unmountBeforeCat = if (prevMounted == targetPath) {
-                "umount -l ${shellSingleQuote(prevMounted)} 2>/dev/null || true; "
+                "umount -l ${shellSingleQuote(prevMounted)} 2>/dev/null || true; sleep 0.15; "
             } else ""
             val catRes = runSu("${unmountBeforeCat}cat -- ${shellSingleQuote(targetPath)}", 6)
             if (catRes.exitCode != 0 || catRes.stdout.isEmpty()) {
@@ -285,10 +285,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             if (cleanAtqa.length != 4) {
                 return failJson("ATQA 长度无效（需为 4 位十六进制，如 0004）")
             }
-            byteArrayOf(
-                cleanAtqa.substring(0, 2).toInt(16).toByte(),
-                cleanAtqa.substring(2, 4).toInt(16).toByte()
-            )
+            HexUtils.hexToBytes(cleanAtqa)
         } else null
 
         val atsBytes: ByteArray? = if (syncFullRf && atsHex.trim().isNotEmpty()) {
@@ -297,7 +294,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             if (cleanAts.length > 30) {
                 return failJson("ATS 长度超过 15 字节上限")
             }
-            ByteArray(cleanAts.length / 2) { i -> cleanAts.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+            HexUtils.hexToBytes(cleanAts)
         } else null
 
         val patchedText = patchNxpCoreConf(originalText, uidBytes, sakByte, atqaBytes, atsBytes, logs)

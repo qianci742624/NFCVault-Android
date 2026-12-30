@@ -1,18 +1,10 @@
 """363 分享导入和重复卡更新。在仓库根目录运行，只使用模拟数据。"""
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import os
 from pathlib import Path
-from threading import Thread
+import sys
 from playwright.sync_api import sync_playwright
 
-assets = Path("app/src/main/assets/web").resolve()
-assert (assets / "app.mjs").is_file()
-
-class Files(SimpleHTTPRequestHandler):
-    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript"}
-    def log_message(self, *args):
-        pass
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from harness import launch_chromium, serve_web_assets
 
 setup = """
 window.q = s => document.querySelector(s);
@@ -91,10 +83,9 @@ checks += [
  ("写入文案","","tap('[data-tab=write]');await wait(300);return q('#write-radar-sub').textContent",'轻点开始写入，将标签靠近设备背面'),
 ]
 failed=0
-with ThreadingHTTPServer(("127.0.0.1",0), partial(Files,directory=str(assets))) as server:
-    Thread(target=server.serve_forever,daemon=True).start()
+with serve_web_assets() as server:
     with sync_playwright() as pw:
-        browser=pw.chromium.launch(executable_path=os.getenv("CHROMIUM") or None,args=['--disable-dev-shm-usage','--disable-gpu'])
+        browser=launch_chromium(pw)
         for name,init,code,want in checks:
             page=browser.new_page(viewport={"width":390,"height":844},has_touch=True)
             errors=[]
@@ -114,6 +105,5 @@ with ThreadingHTTPServer(("127.0.0.1",0), partial(Files,directory=str(assets))) 
             finally:
                 page.close()
         browser.close()
-    server.shutdown()
 print(len(checks)-failed, "/", len(checks), "passed")
 raise SystemExit(1 if failed else 0)

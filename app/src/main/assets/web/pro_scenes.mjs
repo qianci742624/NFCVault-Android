@@ -39,7 +39,7 @@ export function createProScenesController(ctx) {
     return null;
   }
 
-  let navAppKey = "amap_web";
+  let navAppKey = "amap";
   let moveModeKey = "tel";
   let homeModeKey = "shortcut";
   let appPresetKey = "";
@@ -138,20 +138,12 @@ export function createProScenesController(ctx) {
     let uri = "";
     let aar = "";
     let labelPrefix = "车载导航";
-    if (navAppKey === "amap_web") {
-      labelPrefix = "高德通用导航";
+    if (navAppKey === "amap") {
+      labelPrefix = "高德导航";
       if (hasCoords) {
         uri = `https://uri.amap.com/navigation?to=${parts[1]},${parts[0]},${encodeURIComponent(dest || "目的地")}&mode=car&policy=1&src=NFCVault&callnative=1`;
       } else {
         uri = `https://uri.amap.com/search?keyword=${encodeURIComponent(dest)}&src=NFCVault&callnative=1`;
-      }
-    } else if (navAppKey === "amap") {
-      labelPrefix = "高德直达导航";
-      aar = "com.autonavi.minimap";
-      if (hasCoords) {
-        uri = `androidamap://navi?sourceApplication=NFCVault&poiname=${encodeURIComponent(dest || "目的地")}&lat=${parts[0]}&lon=${parts[1]}&dev=0&style=2`;
-      } else {
-        uri = `androidamap://keywordNavi?sourceApplication=NFCVault&keyword=${encodeURIComponent(dest)}&style=2`;
       }
     } else if (navAppKey === "baidu") {
       labelPrefix = "百度导航";
@@ -161,6 +153,11 @@ export function createProScenesController(ctx) {
       } else {
         uri = `baidumap://map/navi?query=${encodeURIComponent(dest)}&src=NFCVault`;
       }
+    } else if (navAppKey === "google") {
+      labelPrefix = "Google 地图导航";
+      uri = hasCoords
+        ? `https://www.google.com/maps/dir/?api=1&destination=${parts[0]},${parts[1]}&travelmode=driving`
+        : `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}&travelmode=driving`;
     } else {
       labelPrefix = "Apple 地图导航";
       uri = hasCoords

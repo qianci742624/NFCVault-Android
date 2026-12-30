@@ -3,8 +3,6 @@ package com.nfcvault.app
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * Dedicated non-exported trampoline Activity for:
@@ -80,17 +78,7 @@ class ShortcutTriggerActivity : AppCompatActivity() {
         executed = true
 
         val store = VaultStore(applicationContext)
-        val arr = try { JSONArray(store.getCardsJson()) } catch (_: Exception) { null }
-        var target: JSONObject? = null
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                if (obj.optString("id") == cardId) {
-                    target = obj
-                    break
-                }
-            }
-        }
+        val target = store.findCardById(cardId)
 
         if (target == null) {
             Toast.makeText(applicationContext, "卡片已不存在", Toast.LENGTH_SHORT).show()

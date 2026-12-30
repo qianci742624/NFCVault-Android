@@ -36,12 +36,7 @@ object RawApduEngine {
         return ok to msg
     }
 
-    private fun parseHexCmd(line: String): ByteArray? {
-        val clean = NdefHceService.parseStrictHexBytesString(line) ?: return null
-        return ByteArray(clean.length / 2) { i ->
-            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
-        }
-    }
+    private fun parseHexCmd(line: String): ByteArray? = HexUtils.hexToBytesOrNull(line)
 
     private fun runCommandLoop(
         lines: List<String>,
@@ -112,9 +107,9 @@ object RawApduEngine {
                 val results = runCommandLoop(lines, includeSw = false, timeoutErrorFallback = "无应答") {
                     nfcA.transceive(it)
                 }
-                val (allOk, summaryMsg) = summarizeCommandResults("NfcA 指令", results)
+                val (anyOk, summaryMsg) = summarizeCommandResults("NfcA 指令", results)
                 JSONObject().apply {
-                    put("ok", allOk)
+                    put("ok", anyOk)
                     put("tool", "raw_apdu")
                     put("protocol", "NfcA")
                     put("uid", uidHex)
@@ -135,9 +130,9 @@ object RawApduEngine {
             val results = runCommandLoop(lines, includeSw = true, timeoutErrorFallback = "超时或断开") {
                 iso.transceive(it)
             }
-            val (allOk, summaryMsg) = summarizeCommandResults("ISO-DEP APDU", results)
+            val (anyOk, summaryMsg) = summarizeCommandResults("ISO-DEP APDU", results)
             JSONObject().apply {
-                put("ok", allOk)
+                put("ok", anyOk)
                 put("tool", "raw_apdu")
                 put("protocol", "ISO-DEP")
                 put("uid", uidHex)
@@ -151,8 +146,5 @@ object RawApduEngine {
         }
     }
 
-    private fun fail(msg: String): JSONObject = JSONObject().apply {
-        put("ok", false)
-        put("message", msg)
-    }
+    private fun fail(msg: String): JSONObject = HexUtils.failJson(msg)
 }

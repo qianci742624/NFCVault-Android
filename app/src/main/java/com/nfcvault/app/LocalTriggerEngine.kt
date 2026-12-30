@@ -38,6 +38,7 @@ object LocalTriggerEngine {
     private const val PKG_BILIBILI = "tv.danmaku.bili"
     private const val PKG_YOUTUBE = "com.google.android.youtube"
     private const val PKG_AMAP = "com.autonavi.minimap"
+    private const val PKG_GOOGLE_MAPS = "com.google.android.apps.maps"
 
     fun trigger(
         context: Context,
@@ -143,11 +144,7 @@ object LocalTriggerEngine {
         "open.spotify.com",
     )
 
-    internal fun matchesHostDomain(host: String, domain: String): Boolean {
-        val h = host.lowercase().trimEnd('.')
-        val d = domain.lowercase().trimEnd('.')
-        return h == d || h.endsWith(".$d")
-    }
+    internal fun matchesHostDomain(host: String, domain: String): Boolean = MediaLinkResolver.matchesDomain(host, domain)
 
     internal fun isTrustedEmbeddedSchemeHost(host: String): Boolean {
         val clean = host.trim().lowercase().trimEnd('.')
@@ -349,7 +346,7 @@ object LocalTriggerEngine {
                 ?: Regex("""[?&]songmid=([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
                 ?: uri.getQueryParameter("songmid")
             val cleanMid = rawMid?.trim()?.takeIf { Regex("^[A-Za-z0-9]{1,64}$").matches(it) }
-            val songId = Regex("""[?&]songid=(\d+)""", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+            val songId = Regex("""[?&]songid=(\d+)(?:&|#|$)""", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
                 ?: detailToken?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
                 ?: uri.getQueryParameter("songid")?.trim()
             if (cleanMid != null) {
@@ -381,7 +378,9 @@ object LocalTriggerEngine {
                 if (parts.size >= 2) {
                     val lon = parts[0].trim().toDoubleOrNull()
                     val lat = parts[1].trim().toDoubleOrNull()
-                    if (lon != null && lat != null && lon.isFinite() && lat.isFinite()) {
+                    if (lon != null && lat != null && lon.isFinite() && lat.isFinite() &&
+                        lat in -90.0..90.0 && lon in -180.0..180.0
+                    ) {
                         val poi = parts.getOrNull(2)?.trim().orEmpty().ifEmpty { "目的地" }
                         val navUri = "androidamap://navi?sourceApplication=NFCVault&poiname=${Uri.encode(poi)}&lat=$lat&lon=$lon&dev=0&style=2"
                         return Uri.parse(navUri) to PKG_AMAP
@@ -394,6 +393,12 @@ object LocalTriggerEngine {
                     return Uri.parse(searchUri) to PKG_AMAP
                 }
             }
+        }
+
+        if (matchesHostDomain(host, "maps.google.com") ||
+            (matchesHostDomain(host, "google.com") && uri.path?.startsWith("/maps", ignoreCase = true) == true)
+        ) {
+            return uri to PKG_GOOGLE_MAPS
         }
 
         return null

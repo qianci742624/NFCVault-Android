@@ -71,6 +71,7 @@ class QrScanActivity : AppCompatActivity() {
     @Volatile private var torchOn = false
     @Volatile private var lastPreviewWidth = 0
     @Volatile private var lastPreviewHeight = 0
+    private var sensorOrientationDeg = 90
     private var lastDecodeMs = 0L
     private val handledResult = AtomicBoolean(false)
     private val qrReader = QRCodeReader()
@@ -259,6 +260,7 @@ class QrScanActivity : AppCompatActivity() {
 
             val chars = manager.getCameraCharacteristics(cameraId)
             hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            sensorOrientationDeg = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
             mainHandler.post {
                 torchBtn.visibility = if (hasFlash) View.VISIBLE else View.INVISIBLE
             }
@@ -483,9 +485,9 @@ class QrScanActivity : AppCompatActivity() {
         val viewW = textureView.width.toFloat()
         val viewH = textureView.height.toFloat()
         if (viewW <= 0f || viewH <= 0f || bufW <= 0 || bufH <= 0) return
-        val isPortraitView = viewH >= viewW
-        val previewW = (if (isPortraitView) minOf(bufW, bufH) else maxOf(bufW, bufH)).toFloat()
-        val previewH = (if (isPortraitView) maxOf(bufW, bufH) else minOf(bufW, bufH)).toFloat()
+        val swapAxes = (sensorOrientationDeg % 180) != 0
+        val previewW = (if (swapAxes) minOf(bufW, bufH) else maxOf(bufW, bufH)).toFloat()
+        val previewH = (if (swapAxes) maxOf(bufW, bufH) else minOf(bufW, bufH)).toFloat()
         val scale = maxOf(viewW / previewW, viewH / previewH)
         val sx = (previewW * scale) / viewW
         val sy = (previewH * scale) / viewH

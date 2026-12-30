@@ -75,36 +75,65 @@ export function parseSharedLinkText(rawInput) {
  * Strips heavy social tracking parameters (e.g. NetEase &fx-wechatnew=..., Spotify ?si=..., Bilibili ?spm_id_from=...)
  * into clean canonical HTTPS URLs that fit NTAG213 easily and behave better on iOS Safari.
  */
-function canonicalizeMediaUrl(url) {
-  const lower = url.toLowerCase();
-  if (lower.includes("music.163.com")) {
-    const idMatch = url.match(/(?:[?&]id=|\/song\/|\/playlist\/|\/album\/|\/djradio\/|\/program\/)(\d+)/i);
-    if (idMatch) {
-      const id = idMatch[1];
-      if (/playlist/i.test(url)) return `https://music.163.com/playlist?id=${id}`;
-      if (/album/i.test(url)) return `https://music.163.com/album?id=${id}`;
-      if (/djradio|program/i.test(url)) return `https://music.163.com/djradio?id=${id}`;
-      return `https://music.163.com/song?id=${id}`;
-    }
+function parseHttpUrlSafe(raw) {
+  if (!/^https?:\/\//i.test(raw)) return null;
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password) return null;
+    return u;
+  } catch {
+    return null;
   }
-  if (lower.includes("open.spotify.com")) {
-    const m = url.match(/\/(track|playlist|album|episode|show|artist)\/([A-Za-z0-9]+)/i);
+}
+
+function matchesMediaDomain(host, domain) {
+  const h = String(host || "").trim().toLowerCase().replace(/\.$/, "");
+  const d = String(domain || "").trim().toLowerCase().replace(/\.$/, "");
+  return Boolean(h) && (h === d || h.endsWith("." + d));
+}
+
+function parseNetEasePathAndId(parsed) {
+  const combined = `${parsed.pathname || ""}${parsed.search || ""}${parsed.hash || ""}`;
+  const explicit = combined.match(/\/(song|playlist|album|djradio|program)(?:\/|\?[^"'<>\s]*?\bid=)(\d+)/i);
+  if (explicit) {
+    return { type: explicit[1].toLowerCase(), id: explicit[2] };
+  }
+  const idParam = parsed.searchParams.get("id") || combined.match(/[?&]id=(\d+)/i)?.[1] || "";
+  if (!/^\d+$/.test(idParam)) return null;
+  const pathRef = `${parsed.pathname || ""}${parsed.hash || ""}`.toLowerCase();
+  if (pathRef.includes("/playlist")) return { type: "playlist", id: idParam };
+  if (pathRef.includes("/album")) return { type: "album", id: idParam };
+  if (pathRef.includes("/program")) return { type: "program", id: idParam };
+  if (pathRef.includes("/djradio")) return { type: "djradio", id: idParam };
+  return { type: "song", id: idParam };
+}
+
+function canonicalizeMediaUrl(url) {
+  const parsed = parseHttpUrlSafe(url);
+  if (!parsed) return url;
+  const host = parsed.hostname.toLowerCase();
+  if (matchesMediaDomain(host, "music.163.com")) {
+    const ne = parseNetEasePathAndId(parsed);
+    if (ne) return `https://music.163.com/${ne.type}?id=${ne.id}`;
+  }
+  if (matchesMediaDomain(host, "open.spotify.com")) {
+    const m = parsed.pathname.match(/\/(track|playlist|album|episode|show|artist)\/([A-Za-z0-9]+)/i);
     if (m) return `https://open.spotify.com/${m[1].toLowerCase()}/${m[2]}`;
   }
-  if (lower.includes("bilibili.com")) {
-    const bv = url.match(/\/video\/(BV[0-9A-Za-z]+)/i);
+  if (matchesMediaDomain(host, "bilibili.com")) {
+    const bv = parsed.pathname.match(/\/video\/(BV[0-9A-Za-z]+)/i);
     if (bv) return `https://www.bilibili.com/video/${bv[1]}`;
-    const av = url.match(/\/video\/av(\d+)/i);
+    const av = parsed.pathname.match(/\/video\/av(\d+)/i);
     if (av) return `https://www.bilibili.com/video/av${av[1]}`;
   }
-  if (lower.includes("youtu.be/")) {
-    const yt = url.match(/youtu\.be\/([A-Za-z0-9_-]{6,20})/i);
+  if (matchesMediaDomain(host, "youtu.be")) {
+    const yt = parsed.pathname.match(/^\/([A-Za-z0-9_-]{6,20})(?:\/|$)/);
     if (yt) return `https://www.youtube.com/watch?v=${yt[1]}`;
   }
-  if (lower.includes("youtube.com")) {
-    const v = url.match(/[?&]v=([A-Za-z0-9_-]{6,20})/i);
-    if (v) return `https://www.youtube.com/watch?v=${v[1]}`;
-    const sh = url.match(/\/shorts\/([A-Za-z0-9_-]{6,20})/i);
+  if (matchesMediaDomain(host, "youtube.com")) {
+    const v = parsed.searchParams.get("v");
+    if (v && /^[A-Za-z0-9_-]{6,20}$/.test(v)) return `https://www.youtube.com/watch?v=${v}`;
+    const sh = parsed.pathname.match(/\/shorts\/([A-Za-z0-9_-]{6,20})/i);
     if (sh) return `https://www.youtube.com/shorts/${sh[1]}`;
   }
   return url;
@@ -115,6 +144,8 @@ export function resolveMusicCardTarget(rawInput) {
   if (!rawUrl) return null;
   const cleanUrl = canonicalizeMediaUrl(rawUrl);
   const lower = cleanUrl.toLowerCase();
+  const parsed = parseHttpUrlSafe(cleanUrl);
+  const host = parsed ? parsed.hostname.toLowerCase() : "";
 
   let platform = "web";
   let defaultName = "音乐 / 快捷链接";
@@ -123,7 +154,7 @@ export function resolveMusicCardTarget(rawInput) {
   let directScheme = "";
   let directLabel = "";
 
-  if (lower.includes("music.163.com") || lower.includes("163cn.tv") || lower.startsWith("orpheus://")) {
+  if (matchesMediaDomain(host, "music.163.com") || matchesMediaDomain(host, "163cn.tv") || lower.startsWith("orpheus://")) {
     platform = "netease";
     defaultName = "网易云音乐";
     theme = "crimson";
@@ -131,26 +162,30 @@ export function resolveMusicCardTarget(rawInput) {
     if (lower.startsWith("orpheus://")) {
       directScheme = cleanUrl;
       directLabel = "网易云直达协议";
-    } else {
-      const idMatch = cleanUrl.match(/(?:[?&]id=|\/song\/|\/playlist\/|\/album\/|\/djradio\/|\/program\/)(\d+)/i);
-      if (idMatch) {
-        const id = idMatch[1];
-        if (/playlist/i.test(cleanUrl)) {
-          directScheme = `orpheus://playlist/${id}`;
+    } else if (parsed && matchesMediaDomain(host, "music.163.com")) {
+      const ne = parseNetEasePathAndId(parsed);
+      if (ne) {
+        if (ne.type === "playlist") {
+          directScheme = `orpheus://playlist/${ne.id}`;
           directLabel = "网易云歌单直达客户端";
-        } else if (/album/i.test(cleanUrl)) {
-          directScheme = `orpheus://album/${id}`;
+        } else if (ne.type === "album") {
+          directScheme = `orpheus://album/${ne.id}`;
           directLabel = "网易云专辑直达客户端";
-        } else if (/djradio|program/i.test(cleanUrl)) {
-          directScheme = `orpheus://djradio/${id}`;
+        } else if (ne.type === "djradio" || ne.type === "program") {
+          directScheme = `orpheus://djradio/${ne.id}`;
           directLabel = "网易云播客直达客户端";
         } else {
-          directScheme = `orpheus://song/${id}/?autoplay=1`;
+          directScheme = `orpheus://song/${ne.id}/?autoplay=1`;
           directLabel = "网易云单曲直达自动播放";
         }
       }
     }
-  } else if (lower.includes("open.spotify.com") || lower.includes("spotify.link") || lower.includes("spoti.fi") || lower.startsWith("spotify:")) {
+  } else if (
+    matchesMediaDomain(host, "open.spotify.com") ||
+    matchesMediaDomain(host, "spotify.link") ||
+    matchesMediaDomain(host, "spoti.fi") ||
+    lower.startsWith("spotify:")
+  ) {
     platform = "spotify";
     defaultName = "Spotify";
     theme = "sage";
@@ -158,8 +193,8 @@ export function resolveMusicCardTarget(rawInput) {
     if (lower.startsWith("spotify:")) {
       directScheme = cleanUrl;
       directLabel = "Spotify 直达协议";
-    } else {
-      const m = cleanUrl.match(/\/(track|playlist|album|episode|show|artist)\/([A-Za-z0-9]+)/i);
+    } else if (parsed && matchesMediaDomain(host, "open.spotify.com")) {
+      const m = parsed.pathname.match(/\/(track|playlist|album|episode|show|artist)\/([A-Za-z0-9]+)/i);
       if (m) {
         const type = m[1].toLowerCase();
         directScheme = (type === "track" || type === "episode" || type === "artist")
@@ -168,7 +203,7 @@ export function resolveMusicCardTarget(rawInput) {
         directLabel = "Spotify 直达开播";
       }
     }
-  } else if (lower.includes("y.qq.com") || lower.startsWith("qqmusic://")) {
+  } else if (matchesMediaDomain(host, "y.qq.com") || lower.startsWith("qqmusic://")) {
     platform = "qqmusic";
     defaultName = "QQ 音乐";
     theme = "wechat";
@@ -176,11 +211,12 @@ export function resolveMusicCardTarget(rawInput) {
     if (lower.startsWith("qqmusic://")) {
       directScheme = cleanUrl;
       directLabel = "QQ 音乐直达协议";
-    } else {
-      const detailTok = cleanUrl.match(/songDetail\/([A-Za-z0-9]+)/i)?.[1] || "";
-      const mid = (detailTok && !/^\d+$/.test(detailTok) ? detailTok : "") || cleanUrl.match(/[?&]songmid=([A-Za-z0-9]+)/i)?.[1] || "";
-      const sid = cleanUrl.match(/[?&]songid=(\d+)/i)?.[1] || (detailTok && /^\d+$/.test(detailTok) ? detailTok : "") || "";
-      if (mid) {
+    } else if (parsed) {
+      const detailTok = parsed.pathname.match(/songDetail\/([A-Za-z0-9]+)/i)?.[1] || "";
+      const mid = (detailTok && !/^\d+$/.test(detailTok) ? detailTok : "") || parsed.searchParams.get("songmid") || "";
+      const rawSid = parsed.searchParams.get("songid") || (detailTok && /^\d+$/.test(detailTok) ? detailTok : "") || "";
+      const sid = /^\d+$/.test(rawSid) ? rawSid : "";
+      if (mid && /^[A-Za-z0-9]{1,64}$/.test(mid)) {
         const p = JSON.stringify({ song: [{ type: "0", songmid: mid }], action: "play" });
         directScheme = `qqmusic://qq.com/media/playSonglist?p=${encodeURIComponent(p)}`;
         directLabel = "QQ 音乐直达自动播放";
@@ -190,7 +226,7 @@ export function resolveMusicCardTarget(rawInput) {
         directLabel = "QQ 音乐直达自动播放";
       }
     }
-  } else if (lower.includes("bilibili.com") || lower.includes("b23.tv") || lower.startsWith("bilibili://")) {
+  } else if (matchesMediaDomain(host, "bilibili.com") || matchesMediaDomain(host, "b23.tv") || lower.startsWith("bilibili://")) {
     platform = "bilibili";
     defaultName = "B 站视频";
     theme = "crimson";
@@ -198,9 +234,9 @@ export function resolveMusicCardTarget(rawInput) {
     if (lower.startsWith("bilibili://")) {
       directScheme = cleanUrl;
       directLabel = "B 站客户端直达";
-    } else {
-      const bv = cleanUrl.match(/\/video\/(BV[0-9A-Za-z]+)/i);
-      const av = cleanUrl.match(/\/video\/av(\d+)/i);
+    } else if (parsed && matchesMediaDomain(host, "bilibili.com")) {
+      const bv = parsed.pathname.match(/\/video\/(BV[0-9A-Za-z]+)/i);
+      const av = parsed.pathname.match(/\/video\/av(\d+)/i);
       if (bv) {
         directScheme = `bilibili://video/${bv[1]}`;
         directLabel = "B 站客户端直达播放";
@@ -209,12 +245,12 @@ export function resolveMusicCardTarget(rawInput) {
         directLabel = "B 站客户端直达播放";
       }
     }
-  } else if (lower.includes("music.apple.com")) {
+  } else if (matchesMediaDomain(host, "music.apple.com")) {
     platform = "apple";
     defaultName = "Apple Music";
     theme = "crimson";
     detectedPkg = "com.apple.android.music";
-  } else if (lower.includes("youtube.com") || lower.includes("youtu.be")) {
+  } else if (matchesMediaDomain(host, "youtube.com") || matchesMediaDomain(host, "youtu.be")) {
     platform = "youtube";
     defaultName = "YouTube";
     theme = "crimson";
@@ -222,14 +258,16 @@ export function resolveMusicCardTarget(rawInput) {
   }
 
   const isKnownShortLink =
-    lower.includes("163cn.tv") ||
-    lower.includes("b23.tv") ||
-    lower.includes("spotify.link") ||
-    lower.includes("spoti.fi") ||
-    (lower.includes("y.qq.com") && !directScheme);
-  const sourceHttpsUrl = /^https:\/\//i.test(cleanUrl)
-    ? cleanUrl
-    : (detectedPkg && /^http:\/\//i.test(cleanUrl) ? cleanUrl.replace(/^http:\/\//i, "https://") : "");
+    matchesMediaDomain(host, "163cn.tv") ||
+    matchesMediaDomain(host, "b23.tv") ||
+    matchesMediaDomain(host, "spotify.link") ||
+    matchesMediaDomain(host, "spoti.fi") ||
+    (matchesMediaDomain(host, "y.qq.com") && !directScheme);
+  const sourceHttpsUrl = parsed
+    ? (parsed.protocol === "https:"
+      ? cleanUrl
+      : (detectedPkg && parsed.protocol === "http:" ? cleanUrl.replace(/^http:\/\//i, "https://") : ""))
+    : "";
   if (directScheme) {
     return {
       finalUri: directScheme,
@@ -288,8 +326,7 @@ export function createLabController(ctx) {
   let labHceKind = "vcard";
   let labHceActive = false;
   let lastMusicDirectScheme = "";
-  let lastMusicCoverHttpsUrl = "";
-  let lastMusicPendingMeta = null;
+  const pendingMusicMetaByCardId = new Map();
 
   function setLabStatus(id, text, state = "") {
     const node = el(id);
@@ -426,17 +463,8 @@ export function createLabController(ctx) {
       showToast("未识别到有效链接，请检查输入", true);
       return null;
     }
-    lastMusicCoverHttpsUrl = resolved.sourceHttpsUrl || "";
     const manualName = String(overrideName || el("card-name")?.value || "").trim();
     const name = manualName || resolved.extractedTitle || resolved.defaultName;
-    lastMusicPendingMeta = {
-      sourceHttpsUrl: resolved.sourceHttpsUrl || "",
-      canUpdateTitle: !manualName && !resolved.extractedTitle,
-      initialName: name,
-      canUpgradeLink: !resolved.directScheme,
-      originalPayload: resolved.finalUri,
-      usedDefaultTheme: !hasExplicitDefaultCardColor(),
-    };
     const b64 = resolved.aarPkg
       ? (bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "url", value1: resolved.finalUri }]), resolved.aarPkg) || "")
       : (bridge?.encodeNdef?.("url", resolved.finalUri, "") || "");
@@ -445,8 +473,18 @@ export function createLabController(ctx) {
       showToast("链接编码失败，请检查格式", true);
       return null;
     }
+    const cardId = generateCardId();
+    if (pendingMusicMetaByCardId.size > 16) pendingMusicMetaByCardId.clear();
+    pendingMusicMetaByCardId.set(cardId, {
+      sourceHttpsUrl: resolved.sourceHttpsUrl || "",
+      canUpdateTitle: !manualName && !resolved.extractedTitle,
+      initialName: name,
+      canUpgradeLink: !resolved.directScheme,
+      originalPayload: resolved.finalUri,
+      usedDefaultTheme: !hasExplicitDefaultCardColor(),
+    });
     return {
-      id: generateCardId(),
+      id: cardId,
       name,
       kind: "url",
       summary: resolved.finalUri,
@@ -669,8 +707,6 @@ export function createLabController(ctx) {
     if (!kind || kind === "music-tpl") {
       if (el("lab-tpl-url")) el("lab-tpl-url").value = "";
       lastMusicDirectScheme = "";
-      lastMusicCoverHttpsUrl = "";
-      lastMusicPendingMeta = null;
       if (el("lab-tpl-preview-row")) el("lab-tpl-preview-row").hidden = true;
       if (el("lab-tpl-preview")) el("lab-tpl-preview").textContent = "";
       if (el("lab-tpl-copy-scheme")) el("lab-tpl-copy-scheme").hidden = true;
@@ -693,9 +729,12 @@ export function createLabController(ctx) {
 
   const pendingCoversByUrl = new Map();
 
-  function maybeFetchMusicCover(card, sourceHttpsUrl = "") {
+  function maybeFetchMusicCover(card, sourceHttpsUrl = "", candidateCardId = "") {
     const want = Boolean(el("lab-tpl-fetch-cover")?.checked);
-    const meta = lastMusicPendingMeta || {
+    const lookupKey = (candidateCardId && pendingMusicMetaByCardId.has(candidateCardId))
+      ? candidateCardId
+      : (card?.id && pendingMusicMetaByCardId.has(card.id) ? card.id : "");
+    const meta = (lookupKey ? pendingMusicMetaByCardId.get(lookupKey) : null) || {
       sourceHttpsUrl: "",
       canUpdateTitle: false,
       initialName: card?.name || "",
@@ -703,13 +742,12 @@ export function createLabController(ctx) {
       originalPayload: card?.payloadText || "",
       usedDefaultTheme: false,
     };
-    const rawCandidate = String(sourceHttpsUrl || lastMusicCoverHttpsUrl || meta.sourceHttpsUrl || "").trim();
+    if (lookupKey) pendingMusicMetaByCardId.delete(lookupKey);
+    const rawCandidate = String(sourceHttpsUrl || meta.sourceHttpsUrl || "").trim();
     const fallbackUrl = String(card?.payloadText || card?.summary || "").trim();
     const url = /^https:\/\//i.test(rawCandidate)
       ? rawCandidate
       : (/^https:\/\//i.test(fallbackUrl) ? fallbackUrl : "");
-    lastMusicCoverHttpsUrl = "";
-    lastMusicPendingMeta = null;
     if (!want || !url || typeof bridge?.fetchCoverImageAsync !== "function") return;
     const queue = pendingCoversByUrl.get(url) || [];
     queue.push({

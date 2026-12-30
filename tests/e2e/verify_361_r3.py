@@ -1,19 +1,11 @@
-import os
-import functools, http.server, pathlib, threading
+import sys
+from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-WEB = pathlib.Path("app/src/main/assets/web").resolve()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from harness import launch_chromium, serve_web_assets
 
-
-class QuietHandler(http.server.SimpleHTTPRequestHandler):
-    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript"}
-    def log_message(self, *args):
-        pass
-
-
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietHandler, directory=str(WEB)))
-port = srv.server_address[1]
-threading.Thread(target=srv.serve_forever, daemon=True).start()
+port = 0
 
 results = []
 
@@ -162,8 +154,9 @@ def edit_first_card_save(page, new_name):
     page.wait_for_timeout(120)
 
 
-with sync_playwright() as p:
-    b = p.chromium.launch(executable_path=os.getenv("CHROMIUM") or None)
+with serve_web_assets() as srv, sync_playwright() as p:
+    port = srv.server_address[1]
+    b = launch_chromium(p)
 
     # ============================================================
     # Suite A: New P1 Upload Guard, Config Lock, Reject/Throw, Merge Button UX
@@ -502,7 +495,6 @@ with sync_playwright() as p:
 
     b.close()
 
-srv.shutdown()
 failed = [r for r in results if not r[1]]
 print(f"\nTOTAL: {len(results)-len(failed)}/{len(results)} passed")
 raise SystemExit(1 if failed else 0)

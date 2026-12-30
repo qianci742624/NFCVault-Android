@@ -225,7 +225,7 @@ export function createProToolsController(ctx) {
   function makeCardShell({ name, kind = "url", summary, payloadText, ndefBase64 = "", uid = "", sak = "", atqa = "", ats = "", btMac = "", btName = "", aarPkg = "", multiRecords: recs = null, autoSteps: steps = null, theme = "glacier" }) {
     return {
       id: generateCardId(),
-      name: String(name || "NFC 卡片").trim().slice(0, 32),
+      name: String(name || "NFC 卡片").trim().slice(0, 48),
       kind,
       summary: String(summary || "").trim().slice(0, 140),
       payloadText: String(payloadText || "").trim(),
@@ -557,7 +557,7 @@ export function createProToolsController(ctx) {
     applySceneGridExpanded: (exp, persist) => sub.scenes?.applySceneGridExpanded?.(exp, persist),
     getMoveMode: () => sub.scenes?.getMoveMode?.() || "tel",
     getHomeMode: () => sub.scenes?.getHomeMode?.() || "shortcut",
-    getNavApp: () => sub.scenes?.getNavApp?.() || "amap_web",
+    getNavApp: () => sub.scenes?.getNavApp?.() || "amap",
     getQuickLinkMode: () => sub.scenes?.getQuickLinkMode?.() || "search",
     hasAutoSteps: () => Boolean(sub.scenes?.hasAutoSteps?.()),
     openToolSheet,

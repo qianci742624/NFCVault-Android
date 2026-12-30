@@ -311,8 +311,8 @@ export function createReadController(ctx) {
       const dest = (el("tpl-nav-dest")?.value || "").trim();
       const coords = (el("tpl-nav-coords")?.value || "").trim();
       if (!dest && !coords) return 0;
-      const navApp = getProToolsCtrl()?.getNavApp?.() || "amap_web";
-      const aarExtra = navApp === "amap" || navApp === "baidu" ? 42 : 0;
+      const navApp = getProToolsCtrl()?.getNavApp?.() || "amap";
+      const aarExtra = navApp === "baidu" ? 42 : 0;
       return utf8ByteLength(dest) * 2 + utf8ByteLength(coords) + 64 + aarExtra;
     }
     if (appState.currentKind === "move-car") {
@@ -742,7 +742,7 @@ export function createReadController(ctx) {
     const fromScene = isInlineSceneKind(appState.currentKind);
     withScanCheck(card, "继续保存", () => saveCandidate(card, {
       onSaved(savedCard) {
-        if (fromMusic && savedCard) getLabCtrl()?.maybeFetchMusicCover?.(savedCard);
+        if (fromMusic && savedCard) getLabCtrl()?.maybeFetchMusicCover?.(savedCard, "", card.id);
       },
       keepDraftIfRemember: fromScene,
     }));

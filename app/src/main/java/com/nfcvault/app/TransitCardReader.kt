@@ -55,10 +55,7 @@ object TransitCardReader {
 
     private const val PPSE_AID = "325041592E5359532E4444463031" // 2PAY.SYS.DDF01
 
-    private fun hexToBytes(hex: String): ByteArray {
-        val c = hex.replace(Regex("[^0-9a-fA-F]"), "")
-        return ByteArray(c.length / 2) { i -> c.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
-    }
+    private fun hexToBytes(hex: String): ByteArray = HexUtils.hexToBytes(hex)
 
     private fun isOk(resp: ByteArray?): Boolean =
         resp != null && resp.size >= 2 &&
@@ -618,8 +615,5 @@ object TransitCardReader {
         }
     }
 
-    private fun fail(msg: String): JSONObject = JSONObject().apply {
-        put("ok", false)
-        put("message", msg)
-    }
+    private fun fail(msg: String): JSONObject = HexUtils.failJson(msg)
 }
