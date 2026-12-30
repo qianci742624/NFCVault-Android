@@ -225,13 +225,15 @@ class MainActivity : AppCompatActivity() {
         if (lockedAtStart) {
             setLockedUiState(true, "验证身份以继续访问卡包")
             if (savedInstanceState == null) {
-                handleShortcutIntent(intent)
-                if (intent != null) pendingLockedTagIntent = Intent(intent)
+                if (!handleShortcutIntent(intent) && intent != null) {
+                    pendingLockedTagIntent = Intent(intent)
+                }
             }
         } else {
             if (savedInstanceState == null) {
-                handleShortcutIntent(intent)
-                nfcController.receiveTagIntent(intent)
+                if (!handleShortcutIntent(intent)) {
+                    nfcController.receiveTagIntent(intent)
+                }
             }
             ensureWebViewEntryLoaded()
         }
@@ -568,7 +570,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleShortcutIntent(intent)
+        if (handleShortcutIntent(intent)) return
         if (appLockManager.needsUnlockOnResume()) {
             pendingLockedTagIntent = Intent(intent)
         } else {
@@ -969,12 +971,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleShortcutIntent(intent: Intent?) {
+    private fun handleShortcutIntent(intent: Intent?): Boolean {
         val route = IntentRouteHelper.parseExternalRoute(intent, ACTION_CARD_SHORTCUT)
-        if (route is IntentRouteHelper.ExternalRoute.None) return
+        if (route is IntentRouteHelper.ExternalRoute.None) return false
         if (appLockManager.needsUnlockOnResume()) {
             pendingLockedShortcutIntent = Intent(intent)
-            return
+            return true
         }
         when (route) {
             is IntentRouteHelper.ExternalRoute.AutoDeepLink -> promptExternalAutomationConfirm(route.cardId)
@@ -985,6 +987,7 @@ class MainActivity : AppCompatActivity() {
             }
             IntentRouteHelper.ExternalRoute.None -> Unit
         }
+        return true
     }
 
     private fun deliverPendingShortcut() {

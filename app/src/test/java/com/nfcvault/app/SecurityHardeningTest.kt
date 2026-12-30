@@ -2199,4 +2199,34 @@ class SecurityHardeningTest {
         assertEquals("🍄我吃醋了🍄", CardImageStore.extractPageTitle(biliHtml, "www.bilibili.com"))
         assertEquals("//i0.hdslb.com/bfs/archive/abc123.jpg", CardImageStore.extractCoverImageUrl(biliHtml, "www.bilibili.com"))
     }
+
+    @Test
+    fun v373PolishCoversWebDavQueryUrlAppleYoutubeTitlesAndTransitTagLostRethrow() {
+        // 1. L-1: WebDavSyncManager.normalizeBackupUrlPath preserves query parameters and strips fragments
+        assertEquals("https://dav.example.com/nfcvault/nfcvault_backup.enc", WebDavSyncManager.normalizeBackupUrlPath("https://dav.example.com/nfcvault/"))
+        assertEquals("https://dav.example.com/custom.enc", WebDavSyncManager.normalizeBackupUrlPath("https://dav.example.com/custom.enc"))
+        assertEquals(
+            "https://dav.example.com/nfcvault/nfcvault_backup.enc?token=abc",
+            WebDavSyncManager.normalizeBackupUrlPath("https://dav.example.com/nfcvault/?token=abc#frag")
+        )
+        assertEquals(
+            "https://dav.example.com/custom.enc?v=2",
+            WebDavSyncManager.normalizeBackupUrlPath("https://dav.example.com/custom.enc?v=2")
+        )
+
+        // 2. P2-1 + Platform polish: Apple Music & YouTube title cleaning, Spotify extended paths & short-link upgrade
+        assertEquals("水星", CardImageStore.cleanMediaTitle("\u200E水星 - Song by Lovely Summer Chan - Apple Music", "music.apple.com"))
+        assertEquals("Never Gonna Give You Up", CardImageStore.cleanMediaTitle("Never Gonna Give You Up - YouTube", "www.youtube.com"))
+        assertEquals("https://spotify.link/abc123", CardImageStore.upgradeTrustedMediaUrl("http://spotify.link/abc123"))
+        assertEquals("https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk", CardImageStore.extractCanonicalSpotifyUrl("https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk?si=1"))
+        assertEquals("https://open.spotify.com/artist/06HL4z0CvFAxyc27GXpf02", CardImageStore.extractCanonicalSpotifyUrl("https://open.spotify.com/artist/06HL4z0CvFAxyc27GXpf02"))
+
+        // 3. P2-4: TransitCardReader.transceiveSmartWith still safely returns null on non-TagLost IOException (TagLostException rethrow verified structurally & without stubbed Android constructors)
+        assertNull(
+            TransitCardReader.transceiveSmartWith(
+                send = { throw java.io.IOException("transient transceive error") },
+                cmd = byteArrayOf(0x00, 0xA4.toByte(), 0x04, 0x00, 0x00),
+            )
+        )
+    }
 }

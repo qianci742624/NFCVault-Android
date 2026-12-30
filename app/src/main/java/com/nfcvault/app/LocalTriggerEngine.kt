@@ -36,6 +36,8 @@ object LocalTriggerEngine {
     private const val PKG_SPOTIFY = "com.spotify.music"
     private const val PKG_QQMUSIC = "com.tencent.qqmusic"
     private const val PKG_BILIBILI = "tv.danmaku.bili"
+    private const val PKG_YOUTUBE = "com.google.android.youtube"
+    private const val PKG_AMAP = "com.autonavi.minimap"
 
     fun trigger(
         context: Context,
@@ -193,22 +195,33 @@ object LocalTriggerEngine {
             if (handled != null) return handled
         }
 
-        // 0.5 Smart Music / Video App Direct Auto-Play (works even on legacy HTTPS music cards!)
+        // 0.5 Smart Music / Video / Navigation App Direct Launch (works even on legacy HTTPS cards!)
         val directMusic = resolveDirectMediaIntent(uri)
         if (directMusic != null) {
             val (directUri, targetPkg) = directMusic
-            val targetedView = Intent(Intent.ACTION_VIEW, directUri).apply {
-                if (targetPkg.isNotEmpty()) setPackage(targetPkg)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val candidates = buildList {
+                add(directUri)
+                val directStr = directUri.toString()
+                if (directUri.scheme.equals("orpheus", ignoreCase = true) &&
+                    directStr.contains("/?autoplay=1", ignoreCase = true)
+                ) {
+                    add(Uri.parse(directStr.replace("/?autoplay=1", "", ignoreCase = true)))
+                }
             }
-            if (tryStartActivity(context, targetedView)) {
-                return result(true, "已直达应用开始播放")
-            }
-            val openView = Intent(Intent.ACTION_VIEW, directUri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (tryStartActivity(context, openView)) {
-                return result(true, "已直达应用开始播放")
+            for (cand in candidates) {
+                val targetedView = Intent(Intent.ACTION_VIEW, cand).apply {
+                    if (targetPkg.isNotEmpty()) setPackage(targetPkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (tryStartActivity(context, targetedView)) {
+                    return result(true, "已直达应用打开")
+                }
+                val openView = Intent(Intent.ACTION_VIEW, cand).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (tryStartActivity(context, openView)) {
+                    return result(true, "已直达应用打开")
+                }
             }
         }
 
@@ -310,11 +323,15 @@ object LocalTriggerEngine {
         }
 
         if (matchesHostDomain(host, "open.spotify.com")) {
-            val m = Regex("""/(track|playlist|album)/([A-Za-z0-9]+)""").find(raw)
+            val m = Regex("""/(track|playlist|album|episode|show|artist)/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(raw)
             if (m != null) {
-                val type = m.groupValues[1]
+                val type = m.groupValues[1].lowercase()
                 val id = m.groupValues[2]
-                val target = if (type == "track") "spotify:track:$id" else "spotify:$type:$id:play"
+                val target = if (type == "track" || type == "episode" || type == "artist") {
+                    "spotify:$type:$id"
+                } else {
+                    "spotify:$type:$id:play"
+                }
                 return Uri.parse(target) to PKG_SPOTIFY
             }
         }
@@ -349,6 +366,33 @@ object LocalTriggerEngine {
                     .put("action", "play")
                     .toString()
                 return Uri.parse("qqmusic://qq.com/media/playSonglist?p=${Uri.encode(pJson)}") to PKG_QQMUSIC
+            }
+        }
+
+        if (matchesHostDomain(host, "youtube.com") || matchesHostDomain(host, "youtu.be")) {
+            return uri to PKG_YOUTUBE
+        }
+
+        if (matchesHostDomain(host, "uri.amap.com")) {
+            val path = uri.path?.lowercase().orEmpty()
+            if (path.contains("navigation")) {
+                val toParam = uri.getQueryParameter("to")?.trim().orEmpty()
+                val parts = toParam.split(",")
+                if (parts.size >= 2) {
+                    val lon = parts[0].trim().toDoubleOrNull()
+                    val lat = parts[1].trim().toDoubleOrNull()
+                    if (lon != null && lat != null && lon.isFinite() && lat.isFinite()) {
+                        val poi = parts.getOrNull(2)?.trim().orEmpty().ifEmpty { "目的地" }
+                        val navUri = "androidamap://navi?sourceApplication=NFCVault&poiname=${Uri.encode(poi)}&lat=$lat&lon=$lon&dev=0&style=2"
+                        return Uri.parse(navUri) to PKG_AMAP
+                    }
+                }
+            } else if (path.contains("search")) {
+                val kw = uri.getQueryParameter("keyword")?.trim().orEmpty()
+                if (kw.isNotEmpty()) {
+                    val searchUri = "androidamap://keywordNavi?sourceApplication=NFCVault&keyword=${Uri.encode(kw)}&style=2"
+                    return Uri.parse(searchUri) to PKG_AMAP
+                }
             }
         }
 

@@ -2,6 +2,7 @@ package com.nfcvault.app
 
 import android.util.Log
 import android.nfc.Tag
+import android.nfc.TagLostException
 import android.nfc.tech.IsoDep
 import android.nfc.tech.NfcA
 import org.json.JSONArray
@@ -109,6 +110,8 @@ object TransitCardReader {
                 return out.toByteArray()
             }
             resp
+        } catch (e: TagLostException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -374,6 +377,8 @@ object TransitCardReader {
             }
 
             fail("已连接 ISO-DEP 卡（UID $uidHex），但未匹配到标准交通卡或银行卡应用")
+        } catch (_: TagLostException) {
+            fail("读取中断：卡片移开过快，请贴紧保持 1 秒")
         } catch (e: Exception) {
             fail("读取卡片失败：${e.message ?: "请保持卡片贴合 1 秒"}")
         } finally {

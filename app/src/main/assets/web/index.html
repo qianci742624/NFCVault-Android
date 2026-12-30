@@ -305,7 +305,7 @@
             <form id="card-form" class="clean-form" autocomplete="off">
               <div class="field-group">
                 <label for="card-name">名称</label>
-                <input id="card-name" placeholder="如：个人主页 / 门禁卡 / 客厅 Wi-Fi" maxlength="32" autocomplete="off" autocorrect="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none">
+                <input id="card-name" placeholder="如：个人主页 / 门禁卡 / 客厅 Wi-Fi" maxlength="48" autocomplete="off" autocorrect="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none">
               </div>
 
               <!-- Base 1: URL -->
@@ -772,7 +772,7 @@
     <form id="edit-form" class="clean-form" autocomplete="off">
       <div class="field-group">
         <label for="edit-name">名称</label>
-        <input id="edit-name" maxlength="32" autocomplete="off" autocorrect="off" spellcheck="false" required data-lpignore="true" aria-autocomplete="none">
+        <input id="edit-name" maxlength="48" autocomplete="off" autocorrect="off" spellcheck="false" required data-lpignore="true" aria-autocomplete="none">
       </div>
 
       <div id="edit-uid-primary-slot"></div>
@@ -1432,7 +1432,7 @@
 
       <div class="disclaimer-clause">
         <strong>3. 联网行为（仅在你主动触发时）</strong>
-        <p>WebDAV 同步仅直连你自行配置的服务器，上传前经 PBKDF2 + AES-256-GCM 端到端加密，账号、密码与口令经 Android Keystore（AES-256-GCM）硬件加密保存；填写音乐链接触发封面抓取时仅访问对应平台读取封面图；点击 GitHub 等外部链接将唤起浏览器。除此以外本应用不联网。</p>
+        <p>WebDAV 同步仅直连你自行配置的服务器，上传前经 PBKDF2 + AES-256-GCM 端到端加密，账号、密码与口令经 Android Keystore（AES-256-GCM）硬件加密保存；填写影音链接并开启联网解析时仅访问对应平台展开短链、获取标题与封面图（如网易云音乐、QQ 音乐、Spotify、哔哩哔哩、Apple Music、YouTube）；点击 GitHub 等外部链接将唤起浏览器。除此以外本应用不联网。</p>
       </div>
 
       <div class="disclaimer-clause">
@@ -1511,7 +1511,7 @@
             <button type="button" class="mini-action" id="multi-rec-add">+ 记录</button>
           </div>
           <div class="lab-fields">
-            <input id="multi-card-name" type="text" maxlength="32" placeholder="卡片名称（如：书桌蓝牙音箱 + 歌单）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+            <input id="multi-card-name" type="text" maxlength="48" placeholder="卡片名称（如：书桌蓝牙音箱 + 歌单）" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
             <div id="multi-rec-list" class="multi-rec-list"></div>
             <label class="field"><span>应用包名 AAR</span><input id="multi-aar-pkg" type="text" placeholder="如：com.eg.android.AlipayGphone" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></label>
           </div>

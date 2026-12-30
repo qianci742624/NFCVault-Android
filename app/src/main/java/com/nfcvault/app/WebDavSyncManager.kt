@@ -308,14 +308,7 @@ class WebDavSyncManager(context: Context) {
         }
     }
 
-    private fun normalizeBackupUrl(base: String): String {
-        val clean = base.trim()
-        return if (clean.endsWith(".enc", ignoreCase = true)) {
-            clean
-        } else {
-            clean.trimEnd('/') + "/nfcvault_backup.enc"
-        }
-    }
+    private fun normalizeBackupUrl(base: String): String = normalizeBackupUrlPath(base)
 
     private fun encrypt(plain: ByteArray, passphrase: String): ByteArray =
         encryptBlob(plain, passphrase, DEFAULT_KDF_ITERATIONS)
@@ -551,6 +544,21 @@ class WebDavSyncManager(context: Context) {
             } finally {
                 spec.clearPassword()
             }
+        }
+
+        internal fun normalizeBackupUrlPath(base: String): String {
+            val clean = base.trim()
+            val hashIdx = clean.indexOf('#')
+            val noFrag = if (hashIdx >= 0) clean.substring(0, hashIdx) else clean
+            val qIdx = noFrag.indexOf('?')
+            val pathPart = if (qIdx >= 0) noFrag.substring(0, qIdx) else noFrag
+            val queryPart = if (qIdx >= 0) noFrag.substring(qIdx) else ""
+            val normalizedPath = if (pathPart.endsWith(".enc", ignoreCase = true)) {
+                pathPart
+            } else {
+                pathPart.trimEnd('/') + "/nfcvault_backup.enc"
+            }
+            return normalizedPath + queryPart
         }
 
         internal fun isSameServerOrigin(urlA: String, urlB: String): Boolean {

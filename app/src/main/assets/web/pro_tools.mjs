@@ -450,7 +450,7 @@ export function createProToolsController(ctx) {
     onProToolResult(res) {
       if (!activeProTool) return;
       const resSid = String(res?.proSessionId || "");
-      if (resSid && activeProSessionId && resSid !== activeProSessionId) return;
+      if (activeProSessionId && resSid !== activeProSessionId) return;
       if (res?.tool && res.tool !== activeProTool) return;
       const tool = res?.tool || activeProTool;
       activeProTool = "";

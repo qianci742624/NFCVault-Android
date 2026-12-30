@@ -55,7 +55,7 @@ export function parseSharedLinkText(rawInput) {
 function canonicalizeMediaUrl(url) {
   const lower = url.toLowerCase();
   if (lower.includes("music.163.com")) {
-    const idMatch = url.match(/(?:[?&]id=|\/song\/|\/playlist\/|\/album\/|\/djradio\/)(\d+)/i);
+    const idMatch = url.match(/(?:[?&]id=|\/song\/|\/playlist\/|\/album\/|\/djradio\/|\/program\/)(\d+)/i);
     if (idMatch) {
       const id = idMatch[1];
       if (/playlist/i.test(url)) return `https://music.163.com/playlist?id=${id}`;
@@ -65,7 +65,7 @@ function canonicalizeMediaUrl(url) {
     }
   }
   if (lower.includes("open.spotify.com")) {
-    const m = url.match(/\/(track|playlist|album)\/([A-Za-z0-9]+)/i);
+    const m = url.match(/\/(track|playlist|album|episode|show|artist)\/([A-Za-z0-9]+)/i);
     if (m) return `https://open.spotify.com/${m[1].toLowerCase()}/${m[2]}`;
   }
   if (lower.includes("bilibili.com")) {
@@ -73,6 +73,16 @@ function canonicalizeMediaUrl(url) {
     if (bv) return `https://www.bilibili.com/video/${bv[1]}`;
     const av = url.match(/\/video\/av(\d+)/i);
     if (av) return `https://www.bilibili.com/video/av${av[1]}`;
+  }
+  if (lower.includes("youtu.be/")) {
+    const yt = url.match(/youtu\.be\/([A-Za-z0-9_-]{6,20})/i);
+    if (yt) return `https://www.youtube.com/watch?v=${yt[1]}`;
+  }
+  if (lower.includes("youtube.com")) {
+    const v = url.match(/[?&]v=([A-Za-z0-9_-]{6,20})/i);
+    if (v) return `https://www.youtube.com/watch?v=${v[1]}`;
+    const sh = url.match(/\/shorts\/([A-Za-z0-9_-]{6,20})/i);
+    if (sh) return `https://www.youtube.com/shorts/${sh[1]}`;
   }
   return url;
 }
@@ -99,7 +109,7 @@ export function resolveMusicCardTarget(rawInput) {
       directScheme = cleanUrl;
       directLabel = "网易云直达协议";
     } else {
-      const idMatch = cleanUrl.match(/(?:[?&]id=|\/song\/|\/playlist\/|\/album\/|\/djradio\/)(\d+)/i);
+      const idMatch = cleanUrl.match(/(?:[?&]id=|\/song\/|\/playlist\/|\/album\/|\/djradio\/|\/program\/)(\d+)/i);
       if (idMatch) {
         const id = idMatch[1];
         if (/playlist/i.test(cleanUrl)) {
@@ -117,7 +127,7 @@ export function resolveMusicCardTarget(rawInput) {
         }
       }
     }
-  } else if (lower.includes("open.spotify.com") || lower.startsWith("spotify:")) {
+  } else if (lower.includes("open.spotify.com") || lower.includes("spotify.link") || lower.includes("spoti.fi") || lower.startsWith("spotify:")) {
     platform = "spotify";
     defaultName = "Spotify";
     theme = "sage";
@@ -126,10 +136,12 @@ export function resolveMusicCardTarget(rawInput) {
       directScheme = cleanUrl;
       directLabel = "Spotify 直达协议";
     } else {
-      const m = cleanUrl.match(/\/(track|playlist|album)\/([A-Za-z0-9]+)/i);
+      const m = cleanUrl.match(/\/(track|playlist|album|episode|show|artist)\/([A-Za-z0-9]+)/i);
       if (m) {
         const type = m[1].toLowerCase();
-        directScheme = type === "track" ? `spotify:track:${m[2]}` : `spotify:${type}:${m[2]}:play`;
+        directScheme = (type === "track" || type === "episode" || type === "artist")
+          ? `spotify:${type}:${m[2]}`
+          : `spotify:${type}:${m[2]}:play`;
         directLabel = "Spotify 直达开播";
       }
     }
@@ -179,11 +191,18 @@ export function resolveMusicCardTarget(rawInput) {
     defaultName = "Apple Music";
     theme = "crimson";
     detectedPkg = "com.apple.android.music";
+  } else if (lower.includes("youtube.com") || lower.includes("youtu.be")) {
+    platform = "youtube";
+    defaultName = "YouTube";
+    theme = "crimson";
+    detectedPkg = "com.google.android.youtube";
   }
 
   const isKnownShortLink =
     lower.includes("163cn.tv") ||
     lower.includes("b23.tv") ||
+    lower.includes("spotify.link") ||
+    lower.includes("spoti.fi") ||
     (lower.includes("y.qq.com") && !directScheme);
   const sourceHttpsUrl = /^https:\/\//i.test(cleanUrl)
     ? cleanUrl

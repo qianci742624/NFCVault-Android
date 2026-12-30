@@ -94,7 +94,7 @@ object TagDiagnosticsEngine {
                                     if (cfg != null && cfg.size >= 4) {
                                         val a0 = cfg[3].toInt() and 0xFF
                                         auth0Page = a0
-                                        if (a0 < cfgPage) {
+                                        if (a0 <= cfgPage) {
                                             passwordProtected = true
                                             warnings.put("已启用 NTAG 密码保护（起始页 $a0）")
                                         }

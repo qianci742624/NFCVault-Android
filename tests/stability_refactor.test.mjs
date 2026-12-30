@@ -817,7 +817,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 372"), true);
+  assert.equal(gradle.includes("versionCode = 373"), true);
   assert.equal(gradle.includes('versionName = "3.2.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
@@ -853,7 +853,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(readme.includes("com.nfcvault.labnext.v30"), false);
   const secTestKt = readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt");
   assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
-  assert.ok((secTestKt.match(/@Test/g) || []).length >= 63, "SecurityHardeningTest must have at least 63 JVM unit tests");
+  assert.ok((secTestKt.match(/@Test/g) || []).length >= 64, "SecurityHardeningTest must have at least 64 JVM unit tests");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
@@ -1289,4 +1289,35 @@ test("v372 media link parser extracts Bilibili bracket titles, recognizes 163cn.
   assert.equal(readKt("VaultWebBridge.kt").includes('put("title", res.title)'), true);
   assert.equal(readWeb("lab.mjs").includes('const fetchedTitle = String(res?.title || "").trim()'), true);
   assert.equal(readWeb("lab.mjs").includes('const resolvedUrl = String(res?.resolvedUrl || "").trim()'), true);
+});
+
+test("v373 polish: Spotify short links & podcasts, YouTube, NetEase /program/, Amap direct trigger, pinned drag clamp & auth0", () => {
+  // 1. Spotify short link + episode/artist targets
+  const spShort = resolveMusicCardTarget("https://spotify.link/abc123XYZ");
+  assert.equal(spShort.aarPkg, "com.spotify.music");
+  assert.equal(spShort.isShortLink, true);
+  const spEp = resolveMusicCardTarget("https://open.spotify.com/episode/4rOoJ6Egrf8K2IrywzwOMk?si=1");
+  assert.equal(spEp.finalUri, "spotify:episode:4rOoJ6Egrf8K2IrywzwOMk");
+  const spArt = resolveMusicCardTarget("https://open.spotify.com/artist/06HL4z0CvFAxyc27GXpf02");
+  assert.equal(spArt.finalUri, "spotify:artist:06HL4z0CvFAxyc27GXpf02");
+
+  // 2. YouTube canonicalization & client binding
+  const ytShort = resolveMusicCardTarget("https://youtu.be/dQw4w9WgXcQ?si=track");
+  assert.equal(ytShort.finalUri, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+  assert.equal(ytShort.aarPkg, "com.google.android.youtube");
+  const ytLong = resolveMusicCardTarget("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s");
+  assert.equal(ytLong.finalUri, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+
+  // 3. NetEase /program/<id> path
+  const neProg = resolveMusicCardTarget("https://music.163.com/program/25123456");
+  assert.equal(neProg.finalUri, "orpheus://djradio/25123456");
+
+  // 4. Static guardrails for P2-2, P2-3, P2-4, L-2, L-3
+  assert.equal(readWeb("index.html").includes('<input id="edit-name" maxlength="48"'), true);
+  assert.equal(readWeb("wallet_controller.mjs").includes("anyCardArmed = false;"), true);
+  assert.equal(readWeb("pro_tools.mjs").includes("if (activeProSessionId && resSid !== activeProSessionId) return;"), true);
+  assert.equal(readKt("TagDiagnosticsEngine.kt").includes("if (a0 <= cfgPage)"), true);
+  assert.equal(readKt("TransitCardReader.kt").includes("catch (e: TagLostException)"), true);
+  assert.equal(readKt("LocalTriggerEngine.kt").includes('matchesHostDomain(host, "uri.amap.com")'), true);
+  assert.equal(readKt("MainActivity.kt").includes("if (!handleShortcutIntent(intent) && intent != null)"), true);
 });

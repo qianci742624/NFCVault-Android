@@ -179,7 +179,16 @@ export function createWalletController(ctx) {
       const dx = rootEl.dataset.layout === "grid" ? (e.clientX - startX) : 0;
       cardEl.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
 
-      const nextIdx = computeNearestSlotIndex(slots, cardIndex, dx, dy);
+      let nextIdx = computeNearestSlotIndex(slots, cardIndex, dx, dy);
+      // Keep pinned and unpinned cards inside their own partition during drag so drop never bounces back.
+      const isCardPinned = Boolean(visibleCards[cardIndex]?.pinned);
+      let pinnedCount = 0;
+      while (pinnedCount < visibleCards.length && visibleCards[pinnedCount]?.pinned) pinnedCount += 1;
+      if (isCardPinned && pinnedCount > 0) {
+        nextIdx = Math.min(nextIdx, pinnedCount - 1);
+      } else if (!isCardPinned && pinnedCount < visibleCards.length) {
+        nextIdx = Math.max(nextIdx, pinnedCount);
+      }
       if (nextIdx === targetIndex) return;
       targetIndex = nextIdx;
       siblingEls.forEach((sib, idx) => {
@@ -200,7 +209,7 @@ export function createWalletController(ctx) {
       if (stackEl) stackEl.classList.remove("is-dragging-active");
       cardEl.classList.remove("is-dragging");
       for (const sib of siblingEls) sib.style.transform = "";
-      if (commit && targetIndex !== cardIndex) {
+      if (commit && targetIndex !== cardIndex && Boolean(visibleCards[cardIndex]?.pinned) === Boolean(visibleCards[targetIndex]?.pinned)) {
         const visibleIds = visibleCards.map((c) => c.id);
         commitCards((draft) => {
           const slotPositions = [];
@@ -367,6 +376,7 @@ export function createWalletController(ctx) {
   }
 
   function renderWallet() {
+    anyCardArmed = false;
     el("card-count").textContent = `${appState.cards.length} 张`;
     el("empty-state").hidden = appState.cards.length > 0 || appState.cardsReadOnly;
     if (appState.cardsReadOnly) {

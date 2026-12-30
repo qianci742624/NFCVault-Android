@@ -235,7 +235,7 @@ class CardImageStore(private val context: Context) {
             }
 
             // 2. Download target page (following up to 6 SSRF-safe HTTPS redirects to expand short links)
-            val (htmlBytes, contentType, finalPageUrl) = downloadBounded(upgraded, maxBytes = 1024 * 1024)
+            val (htmlBytes, contentType, finalPageUrl) = downloadBounded(upgraded, maxBytes = 2 * 1024 * 1024)
                 ?: return MediaFetchResult(error = "无法连接音乐平台页面")
             var resolvedUrlStr = finalPageUrl.toString()
             if (contentType.startsWith("image/", ignoreCase = true)) {
@@ -253,6 +253,30 @@ class CardImageStore(private val context: Context) {
             var pageTitle = extractPageTitle(html, finalHost)
             var imgBaseUrl = finalPageUrl
 
+            // 2.5 Spotify short-link landing enrichment (e.g., spotify.link / spoti.fi -> open.spotify.com)
+            val landedSpotify = extractCanonicalSpotifyUrl(resolvedUrlStr)
+            if (landedSpotify != null) {
+                resolvedUrlStr = landedSpotify
+                if (imgUrl == null || pageTitle.isEmpty()) {
+                    try {
+                        val oembedUrl = "https://open.spotify.com/oembed?url=${URLEncoder.encode(landedSpotify, "UTF-8")}"
+                        val oembedRes = downloadBounded(oembedUrl, maxBytes = 256 * 1024)
+                        if (oembedRes != null) {
+                            val oembedJson = try { JSONObject(String(oembedRes.first, Charsets.UTF_8)) } catch (_: Exception) { null }
+                            val oTitle = cleanMediaTitle(oembedJson?.optString("title", "").orEmpty(), "open.spotify.com")
+                            val oThumb = oembedJson?.optString("thumbnail_url", "").orEmpty().trim()
+                            if (pageTitle.isEmpty() && oTitle.isNotEmpty()) pageTitle = oTitle
+                            if (imgUrl == null && oThumb.isNotEmpty()) {
+                                imgUrl = oThumb
+                                imgBaseUrl = oembedRes.third
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Keep expanded URL & any HTML metadata even if secondary oEmbed fetch fails
+                    }
+                }
+            }
+
             // 3. NetEase Cloud Music canonical enrichment (short links often land on JS-only mobile pages)
             if (matchesDomain(finalHost, "music.163.com")) {
                 val neInfo = extractNetEaseMediaId(resolvedUrlStr) ?: extractNetEaseMediaId(html)
@@ -261,28 +285,36 @@ class CardImageStore(private val context: Context) {
                     val canonicalNeUrl = "https://music.163.com/$neType?id=$neId"
                     resolvedUrlStr = canonicalNeUrl
                     if (imgUrl == null || pageTitle.isEmpty()) {
-                        val deskRes = downloadBounded(canonicalNeUrl, maxBytes = 1024 * 1024)
-                        if (deskRes != null) {
-                            val deskHtml = String(deskRes.first, Charsets.UTF_8)
-                            if (imgUrl == null) {
-                                imgUrl = extractCoverImageUrl(deskHtml, "music.163.com")
-                                if (imgUrl != null) imgBaseUrl = deskRes.third
+                        try {
+                            val deskRes = downloadBounded(canonicalNeUrl, maxBytes = 2 * 1024 * 1024)
+                            if (deskRes != null) {
+                                val deskHtml = String(deskRes.first, Charsets.UTF_8)
+                                if (imgUrl == null) {
+                                    imgUrl = extractCoverImageUrl(deskHtml, "music.163.com")
+                                    if (imgUrl != null) imgBaseUrl = deskRes.third
+                                }
+                                if (pageTitle.isEmpty()) {
+                                    pageTitle = extractPageTitle(deskHtml, "music.163.com")
+                                }
                             }
-                            if (pageTitle.isEmpty()) {
-                                pageTitle = extractPageTitle(deskHtml, "music.163.com")
-                            }
+                        } catch (_: Exception) {
+                            // Preserve resolvedUrlStr & prior title when desktop page exceeds limit or fails
                         }
                     }
                     if (neType == "song" && (imgUrl == null || pageTitle.isEmpty())) {
-                        val apiUrl = "https://music.163.com/api/song/detail/?id=$neId&ids=%5B$neId%5D"
-                        val apiRes = downloadBounded(apiUrl, maxBytes = 256 * 1024)
-                        if (apiRes != null) {
-                            val apiPair = parseNetEaseSongDetailJson(String(apiRes.first, Charsets.UTF_8))
-                            if (pageTitle.isEmpty() && apiPair.first.isNotEmpty()) pageTitle = apiPair.first
-                            if (imgUrl == null && apiPair.second != null) {
-                                imgUrl = apiPair.second
-                                imgBaseUrl = apiRes.third
+                        try {
+                            val apiUrl = "https://music.163.com/api/song/detail/?id=$neId&ids=%5B$neId%5D"
+                            val apiRes = downloadBounded(apiUrl, maxBytes = 256 * 1024)
+                            if (apiRes != null) {
+                                val apiPair = parseNetEaseSongDetailJson(String(apiRes.first, Charsets.UTF_8))
+                                if (pageTitle.isEmpty() && apiPair.first.isNotEmpty()) pageTitle = apiPair.first
+                                if (imgUrl == null && apiPair.second != null) {
+                                    imgUrl = apiPair.second
+                                    imgBaseUrl = apiRes.third
+                                }
                             }
+                        } catch (_: Exception) {
+                            // Preserve resolvedUrlStr & prior title when song detail API fails
                         }
                     }
                 }
@@ -300,17 +332,21 @@ class CardImageStore(private val context: Context) {
                     imgUrl = extractQqAlbumCoverUrl(html)
                 }
                 if ((imgUrl == null || pageTitle.isEmpty()) && qqIds.first.isNotEmpty() && !finalPageUrl.path.contains("songDetail", ignoreCase = true)) {
-                    val detailUrl = "https://y.qq.com/n/ryqq/songDetail/${qqIds.first}"
-                    val detailRes = downloadBounded(detailUrl, maxBytes = 1024 * 1024)
-                    if (detailRes != null) {
-                        val detailHtml = String(detailRes.first, Charsets.UTF_8)
-                        if (imgUrl == null) {
-                            imgUrl = extractCoverImageUrl(detailHtml, "y.qq.com") ?: extractQqAlbumCoverUrl(detailHtml)
-                            if (imgUrl != null) imgBaseUrl = detailRes.third
+                    try {
+                        val detailUrl = "https://y.qq.com/n/ryqq/songDetail/${qqIds.first}"
+                        val detailRes = downloadBounded(detailUrl, maxBytes = 2 * 1024 * 1024)
+                        if (detailRes != null) {
+                            val detailHtml = String(detailRes.first, Charsets.UTF_8)
+                            if (imgUrl == null) {
+                                imgUrl = extractCoverImageUrl(detailHtml, "y.qq.com") ?: extractQqAlbumCoverUrl(detailHtml)
+                                if (imgUrl != null) imgBaseUrl = detailRes.third
+                            }
+                            if (pageTitle.isEmpty()) {
+                                pageTitle = extractPageTitle(detailHtml, "y.qq.com")
+                            }
                         }
-                        if (pageTitle.isEmpty()) {
-                            pageTitle = extractPageTitle(detailHtml, "y.qq.com")
-                        }
+                    } catch (_: Exception) {
+                        // Preserve resolvedUrlStr & prior title when detail page exceeds limit or fails
                     }
                 }
             }
@@ -338,13 +374,22 @@ class CardImageStore(private val context: Context) {
                     resolvedUrl = resolvedUrlStr,
                     error = "仅支持 HTTPS 封面图地址",
                 )
-            val (imgBytes, _, _) = downloadBounded(resolvedImgUrl, maxBytes = 4 * 1024 * 1024)
-                ?: return MediaFetchResult(
+            val imgBytes = try {
+                downloadBounded(resolvedImgUrl, maxBytes = 4 * 1024 * 1024)?.first
+                    ?: return MediaFetchResult(
+                        fileName = null,
+                        title = pageTitle,
+                        resolvedUrl = resolvedUrlStr,
+                        error = "封面图下载失败或超时",
+                    )
+            } catch (e: OversizedPayloadException) {
+                return MediaFetchResult(
                     fileName = null,
                     title = pageTitle,
                     resolvedUrl = resolvedUrlStr,
-                    error = "封面图下载失败或超时",
+                    error = e.message ?: "封面资源超过大小限制",
                 )
+            }
             val saved = importFromBytes(imgBytes)
             if (saved != null) {
                 MediaFetchResult(fileName = saved, title = pageTitle, resolvedUrl = resolvedUrlStr)
@@ -472,7 +517,14 @@ class CardImageStore(private val context: Context) {
             "b23.tv",
             "hdslb.com",
             "open.spotify.com",
+            "spotify.link",
+            "spoti.fi",
             "scdn.co",
+            "music.apple.com",
+            "mzstatic.com",
+            "youtube.com",
+            "youtu.be",
+            "ytimg.com",
         )
 
         internal fun matchesDomain(host: String, domain: String): Boolean {
@@ -503,7 +555,7 @@ class CardImageStore(private val context: Context) {
         internal fun extractCanonicalSpotifyUrl(rawUrl: String): String? {
             val parsed = try { URL(rawUrl) } catch (_: Exception) { return null }
             if (!matchesDomain(parsed.host.orEmpty(), "open.spotify.com")) return null
-            val m = Regex("""/(track|album|playlist|episode|show)/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(parsed.path.orEmpty())
+            val m = Regex("""/(track|album|playlist|episode|show|artist)/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(parsed.path.orEmpty())
                 ?: return null
             return "https://open.spotify.com/${m.groupValues[1].lowercase()}/${m.groupValues[2]}"
         }
@@ -642,10 +694,14 @@ class CardImageStore(private val context: Context) {
         }
 
         internal fun cleanMediaTitle(rawTitle: String, host: String = ""): String {
-            var t = decodeHtmlEntities(rawTitle).replace(Regex("""\s+"""), " ").trim()
+            var t = decodeHtmlEntities(rawTitle)
+                .replace("\u200E", "")
+                .replace("\u200F", "")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
             if (t.isEmpty()) return ""
             val h = host.lowercase()
-            if (matchesDomain(h, "open.spotify.com")) {
+            if (matchesDomain(h, "open.spotify.com") || matchesDomain(h, "spotify.link") || matchesDomain(h, "spoti.fi")) {
                 t = t.replace(Regex("""\s*-\s*(?:song and lyrics|song|single|album|playlist|podcast|episode)\s+by\s+.+?\s*\|\s*Spotify$""", RegexOption.IGNORE_CASE), "")
                     .replace(Regex("""\s*\|\s*Spotify$""", RegexOption.IGNORE_CASE), "")
             } else if (matchesDomain(h, "music.163.com") || matchesDomain(h, "163cn.tv")) {
@@ -656,9 +712,14 @@ class CardImageStore(private val context: Context) {
             } else if (matchesDomain(h, "bilibili.com") || matchesDomain(h, "b23.tv")) {
                 t = t.replace(Regex("""_哔哩哔哩_bilibili$""", RegexOption.IGNORE_CASE), "")
                     .replace(Regex("""[-_]\s*哔哩哔哩$"""), "")
+            } else if (matchesDomain(h, "music.apple.com")) {
+                t = t.replace(Regex("""\s*-\s*(?:Song|Album|Single|EP|Playlist)\s+by\s+.+?\s*-\s*Apple Music$""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s*(?:on|-)\s*Apple Music$""", RegexOption.IGNORE_CASE), "")
+            } else if (matchesDomain(h, "youtube.com") || matchesDomain(h, "youtu.be")) {
+                t = t.replace(Regex("""\s*-\s*YouTube$""", RegexOption.IGNORE_CASE), "")
             }
             t = t.trim()
-            if (t.lowercase() in setOf("spotify", "网易云音乐", "qq音乐", "qq 音乐", "哔哩哔哩", "bilibili", "404")) {
+            if (t.lowercase() in setOf("spotify", "apple music", "youtube", "网易云音乐", "qq音乐", "qq 音乐", "哔哩哔哩", "bilibili", "404")) {
                 return ""
             }
             return t.take(48)

@@ -26,7 +26,7 @@ NFCVault X（以下简称「本应用」）是一款 NFC 卡片管理工具。�
 本应用的联网功能全部由你主动配置或触发，不会在后台向开发者服务器发送数据：
 
 - **WebDAV 同步**：仅连接你自己填写的 WebDAV 服务器。上传前数据在本机使用 AES-256-GCM 加密（密钥由你的加密口令经 PBKDF2 派生），服务器上只保存密文。WebDAV 账号、密码与加密口令使用 Android Keystore（AES-256-GCM）加密存储在本机，不会明文落盘。
-- **音乐封面抓取**：当你为卡片填写音乐链接并抓取封面时，本应用会访问该链接指向的服务（如网易云音乐、哔哩哔哩、Spotify）读取封面图片。对方服务器会像普通浏览器访问一样看到你的 IP 地址等网络信息，其数据处理适用对方的隐私政策。
+- **影音链接联网解析与封面抓取**：当你为卡片填写影音链接并开启「自动联网解析与抓封面」时，本应用会访问该链接指向的平台服务（如网易云音乐、QQ 音乐、Spotify、哔哩哔哩、Apple Music、YouTube）以展开短链、提取标题与封面图片。对方服务器会像普通浏览器访问一样看到你的 IP 地址等网络信息，其数据处理适用对方的隐私政策。
 - **外部链接**：点击应用内的 GitHub 等链接会打开你的浏览器，适用目标网站的隐私政策。
 
 除上述情形外，本应用不联网。
@@ -98,7 +98,7 @@ Uninstalling the App or clearing its data deletes all of the above. Backup and e
 All networking is configured or triggered by you; the App never sends data to developer servers in the background:
 
 - **WebDAV sync**: connects only to the WebDAV server you specify. Data is encrypted on-device with AES-256-GCM (key derived from your passphrase via PBKDF2) before upload; the server stores ciphertext only. WebDAV credentials and your passphrase are stored on-device encrypted with Android Keystore (AES-256-GCM), never in plaintext.
-- **Music cover fetching**: when you add a music link and fetch its cover, the App accesses that service (e.g., NetEase Cloud Music, Bilibili, Spotify) to read the cover image. That server will see your IP address as with any browser visit, under its own privacy policy.
+- **Media link resolution & cover fetching**: when you add a media link and enable "Auto resolve link & fetch cover", the App accesses that service (e.g., NetEase Cloud Music, QQ Music, Spotify, Bilibili, Apple Music, YouTube) to expand short links and read the title and cover image. That server will see your IP address as with any browser visit, under its own privacy policy.
 - **External links**: tapping links such as GitHub opens your browser, under the destination site's privacy policy.
 
 The App does not access the network in any other situation.
