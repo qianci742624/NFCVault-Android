@@ -2229,4 +2229,54 @@ class SecurityHardeningTest {
             )
         )
     }
+
+    @Test
+    fun v374AuditHardeningCoversNtagEmptyPwdRawApduBoundsAndVaultArchiveEarlyJpgValidation() {
+        // 1. P2-2: NtagHardwareEngine.validateVerifyPasswordInput rejects blank & invalid password
+        assertNotNull(NtagHardwareEngine.validateVerifyPasswordInput(""))
+        assertNotNull(NtagHardwareEngine.validateVerifyPasswordInput("   "))
+        assertNotNull(NtagHardwareEngine.validateVerifyPasswordInput("1234"))
+        assertNull(NtagHardwareEngine.validateVerifyPasswordInput("12345678"))
+        assertNull(NtagHardwareEngine.validateVerifyPasswordInput("AA BB CC DD"))
+
+        // 2. P2-3: RawApduEngine script parsing, count cap, and accurate top-level ok aggregation
+        val many = (1..65).joinToString("\n") { "00 A4 04 00 00" }
+        assertEquals(65, RawApduEngine.parseScriptLines(many).size)
+        assertEquals(64, RawApduEngine.MAX_SCRIPT_COMMANDS)
+        val allFail = JSONArray()
+            .put(JSONObject().put("ok", false).put("tx", "00 A4"))
+            .put(JSONObject().put("ok", false).put("tx", "00 B0"))
+        val (failOk, failMsg) = RawApduEngine.summarizeCommandResults("ISO-DEP APDU", allFail)
+        assertFalse("All-failed APDU batch must return ok=false", failOk)
+        assertTrue(failMsg.contains("0/2"))
+        val partial = JSONArray()
+            .put(JSONObject().put("ok", true).put("tx", "00 A4"))
+            .put(JSONObject().put("ok", false).put("tx", "00 B0"))
+        val (partOk, partMsg) = RawApduEngine.summarizeCommandResults("ISO-DEP APDU", partial)
+        assertTrue(partOk)
+        assertTrue(partMsg.contains("1/2"))
+
+        // 3. P2-5: Envelope.seal rejects empty password & VaultArchive rejects non-JPEG _jpg during preview validation
+        try {
+            Envelope.seal(CharArray(0), "[]".toByteArray(Charsets.UTF_8))
+            fail("Envelope.seal must reject empty password")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        val badJpgCard = JSONObject()
+            .put("id", "c_bad_jpg")
+            .put("name", "Bad Image Card")
+            .put("_jpg", java.util.Base64.getEncoder().encodeToString("NOT_A_JPEG_BYTES".toByteArray(Charsets.UTF_8)))
+        try {
+            VaultArchive.validateBackupCardObject(badJpgCard)
+            fail("Non-JPEG _jpg must be rejected during preview validation")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        val validJpgCard = JSONObject()
+            .put("id", "c_ok_jpg")
+            .put("name", "Valid Image Card")
+            .put("_jpg", java.util.Base64.getEncoder().encodeToString(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())))
+        VaultArchive.validateBackupCardObject(validJpgCard)
+    }
 }

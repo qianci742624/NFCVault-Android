@@ -213,8 +213,16 @@ class CardImageStore(private val context: Context) {
                     val oThumb = oembedJson?.optString("thumbnail_url", "").orEmpty().trim()
                     if (oTitle.isNotEmpty() && oThumb.isNotEmpty()) {
                         val safeThumb = resolveOgImageUrl(oembedRes.third, oThumb)
+                        var thumbErr = "封面图下载失败或超时"
                         if (safeThumb != null) {
-                            val imgRes = downloadBounded(safeThumb, maxBytes = 4 * 1024 * 1024)
+                            val imgRes = try {
+                                downloadBounded(safeThumb, maxBytes = 4 * 1024 * 1024)
+                            } catch (e: OversizedPayloadException) {
+                                thumbErr = e.message ?: "封面资源超过大小限制"
+                                null
+                            } catch (_: Exception) {
+                                null
+                            }
                             val saved = imgRes?.let { importFromBytes(it.first) }
                             if (saved != null) {
                                 return MediaFetchResult(
@@ -228,7 +236,7 @@ class CardImageStore(private val context: Context) {
                             fileName = null,
                             title = oTitle,
                             resolvedUrl = spotifyCanonical,
-                            error = "封面图下载失败或超时",
+                            error = thumbErr,
                         )
                     }
                 }

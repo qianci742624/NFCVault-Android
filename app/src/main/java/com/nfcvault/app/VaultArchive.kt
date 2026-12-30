@@ -37,6 +37,7 @@ internal object Envelope {
     }
 
     fun seal(password: CharArray, data: ByteArray): ByteArray {
+        require(password.isNotEmpty()) { "备份密码不能为空" }
         val header = magic + ByteArray(28).also { SecureRandom().nextBytes(it) }
         return header + cipher(Cipher.ENCRYPT_MODE, password, header).doFinal(data)
     }
@@ -273,7 +274,12 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
             val normalized = rawJpg.replace(Regex("\\s+"), "")
             require(normalized.isNotEmpty()) { "备份背景图数据为空" }
             val data = java.util.Base64.getDecoder().decode(normalized)
-            require(data.size in 1..MAX_SINGLE_IMAGE_BYTES) { "单张备份背景图体积超过 2 MiB 上限" }
+            require(data.size in 3..MAX_SINGLE_IMAGE_BYTES) { "单张备份背景图体积无效或超过 2 MiB 上限" }
+            require(
+                (data[0].toInt() and 0xFF) == 0xFF &&
+                    (data[1].toInt() and 0xFF) == 0xD8 &&
+                    (data[2].toInt() and 0xFF) == 0xFF
+            ) { "备份背景图不是合法的 JPEG 格式" }
             return data
         }
 
@@ -336,6 +342,13 @@ internal class VaultArchive(val context: Context, val store: VaultStore, val ima
             require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && c.getString("name").isNotBlank())
             for (field in listOf("uid", "kind", "techs", "summary", "bgImage", "payloadText", "wifiPass", "sak", "ndefBase64", "theme")) {
                 require(!c.has(field) || c.get(field) is String)
+            }
+            if (c.has("_jpg") && !c.isNull("_jpg")) {
+                val rawJpg = c.get("_jpg")
+                require(rawJpg is String) { "_jpg 必须为 Base64 字符串" }
+                if (rawJpg.isNotBlank()) {
+                    decodeValidatedBackupImageBase64(rawJpg)
+                }
             }
             if (c.has("bgStyle") && !c.isNull("bgStyle")) {
                 require(c.get("bgStyle") is JSONObject) { "bgStyle 必须为对象" }

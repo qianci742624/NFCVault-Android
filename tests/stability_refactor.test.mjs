@@ -817,7 +817,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 373"), true);
+  assert.equal(gradle.includes("versionCode = 374"), true);
   assert.equal(gradle.includes('versionName = "3.2.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
@@ -853,7 +853,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(readme.includes("com.nfcvault.labnext.v30"), false);
   const secTestKt = readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt");
   assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
-  assert.ok((secTestKt.match(/@Test/g) || []).length >= 64, "SecurityHardeningTest must have at least 64 JVM unit tests");
+  assert.ok((secTestKt.match(/@Test/g) || []).length >= 65, "SecurityHardeningTest must have at least 65 JVM unit tests");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
@@ -1320,4 +1320,19 @@ test("v373 polish: Spotify short links & podcasts, YouTube, NetEase /program/, A
   assert.equal(readKt("TransitCardReader.kt").includes("catch (e: TagLostException)"), true);
   assert.equal(readKt("LocalTriggerEngine.kt").includes('matchesHostDomain(host, "uri.amap.com")'), true);
   assert.equal(readKt("MainActivity.kt").includes("if (!handleShortcutIntent(intent) && intent != null)"), true);
+});
+
+test("v374 scroll-lock preserves sticky mastheads on scrolled context menu, plus P2 guardrails", () => {
+  const cssSrc = readWeb("styles.css");
+  const appSrc = readWeb("app.mjs");
+  assert.equal(cssSrc.includes("body.is-scroll-locked {\n  position: fixed;"), false, "body.is-scroll-locked must not use position:fixed which detaches sticky mastheads");
+  assert.equal(appSrc.includes("document.body.style.top ="), false, "syncPageScrollLock must not shift body.style.top");
+  assert.equal(appSrc.includes("function canTargetScrollInsideOverlay("), true);
+  assert.equal(readWeb("card_editor_controller.mjs").includes('getPropertyValue("--safe-top")'), true);
+  assert.equal(readWeb("pro_tools.mjs").includes("Array.isArray(res?.results) && res.results.length > 0"), true);
+  assert.equal(readKt("MainActivity.kt").includes('.apply { isDaemon = true }.start()'), true);
+  assert.equal(readKt("MainActivity.kt").includes('executeSafe(bgExecutor, "shortcut.lookup")'), true);
+  assert.equal(readKt("NtagHardwareEngine.kt").includes("validateVerifyPasswordInput(pwdHex)"), true);
+  assert.equal(readKt("RawApduEngine.kt").includes("MAX_SCRIPT_COMMANDS = 64"), true);
+  assert.equal(readKt("VaultArchive.kt").includes('require(password.isNotEmpty())'), true);
 });

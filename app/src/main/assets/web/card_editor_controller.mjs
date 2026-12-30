@@ -804,9 +804,12 @@ export function createCardEditorController(ctx) {
     const vh = window.innerHeight;
     const mw = Math.max(184, menu.offsetWidth || 192);
     const mh = Math.max(210, menu.offsetHeight || 248);
+    const rootStyle = window.getComputedStyle(document.documentElement);
+    const safeTop = parseFloat(rootStyle.getPropertyValue("--safe-top")) || 0;
+    const safeBottom = parseFloat(rootStyle.getPropertyValue("--safe-bottom")) || 0;
     const padX = 12;
-    const padTop = 16;
-    const padBottom = 24;
+    const padTop = Math.max(16, Math.round(safeTop) + 12);
+    const padBottom = Math.max(24, Math.round(safeBottom) + 16);
 
     let left = clientX - mw / 2;
     left = Math.max(padX, Math.min(vw - mw - padX, left));

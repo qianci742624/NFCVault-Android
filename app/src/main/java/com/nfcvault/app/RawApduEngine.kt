@@ -14,6 +14,28 @@ import org.json.JSONObject
  */
 object RawApduEngine {
 
+    internal const val MAX_SCRIPT_COMMANDS = 64
+
+    internal fun parseScriptLines(commandsText: String): List<String> =
+        commandsText.lines()
+            .map { it.substringBefore("#").substringBefore("//").trim() }
+            .filter { it.isNotEmpty() }
+
+    internal fun summarizeCommandResults(protocolLabel: String, results: JSONArray): Pair<Boolean, String> {
+        val total = results.length()
+        var succeeded = 0
+        for (i in 0 until total) {
+            if (results.optJSONObject(i)?.optBoolean("ok") == true) succeeded += 1
+        }
+        val ok = succeeded > 0
+        val msg = when {
+            succeeded == total && total > 0 -> "$protocolLabel 执行完成（共 $total 条，全部成功）"
+            succeeded > 0 -> "$protocolLabel 部分完成（成功 $succeeded/$total 条）"
+            else -> "$protocolLabel 执行失败（0/$total 条成功）"
+        }
+        return ok to msg
+    }
+
     private fun parseHexCmd(line: String): ByteArray? {
         val clean = NdefHceService.parseStrictHexBytesString(line) ?: return null
         return ByteArray(clean.length / 2) { i ->
@@ -73,10 +95,11 @@ object RawApduEngine {
     }
 
     fun executeScript(tag: Tag, protocol: String, commandsText: String): JSONObject {
-        val lines = commandsText.lines()
-            .map { it.substringBefore("#").substringBefore("//").trim() }
-            .filter { it.isNotEmpty() }
+        val lines = parseScriptLines(commandsText)
         if (lines.isEmpty()) return fail("请输入至少一条十六进制指令（每行一条）")
+        if (lines.size > MAX_SCRIPT_COMMANDS) {
+            return fail("单次脚本最多支持 $MAX_SCRIPT_COMMANDS 条指令（当前 ${lines.size} 条）")
+        }
 
         val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
         val useNfcA = protocol.equals("nfca", ignoreCase = true)
@@ -89,13 +112,14 @@ object RawApduEngine {
                 val results = runCommandLoop(lines, includeSw = false, timeoutErrorFallback = "无应答") {
                     nfcA.transceive(it)
                 }
+                val (allOk, summaryMsg) = summarizeCommandResults("NfcA 指令", results)
                 JSONObject().apply {
-                    put("ok", true)
+                    put("ok", allOk)
                     put("tool", "raw_apdu")
                     put("protocol", "NfcA")
                     put("uid", uidHex)
                     put("results", results)
-                    put("message", "NfcA 指令执行完成（共 ${results.length()} 条）")
+                    put("message", summaryMsg)
                 }
             } catch (e: Exception) {
                 fail("NfcA 连接失败：${e.message ?: "请贴稳卡片"}")
@@ -111,13 +135,14 @@ object RawApduEngine {
             val results = runCommandLoop(lines, includeSw = true, timeoutErrorFallback = "超时或断开") {
                 iso.transceive(it)
             }
+            val (allOk, summaryMsg) = summarizeCommandResults("ISO-DEP APDU", results)
             JSONObject().apply {
-                put("ok", true)
+                put("ok", allOk)
                 put("tool", "raw_apdu")
                 put("protocol", "ISO-DEP")
                 put("uid", uidHex)
                 put("results", results)
-                put("message", "ISO-DEP APDU 执行完成（共 ${results.length()} 条）")
+                put("message", summaryMsg)
             }
         } catch (e: Exception) {
             fail("ISO-DEP 连接失败：${e.message ?: "请贴稳卡片"}")

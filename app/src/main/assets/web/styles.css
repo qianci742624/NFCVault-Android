@@ -3319,12 +3319,6 @@ body.is-scroll-locked {
   overflow: hidden;
   overscroll-behavior: none;
 }
-body.is-scroll-locked {
-  position: fixed;
-  left: 0;
-  right: 0;
-  width: 100%;
-}
 dialog {
   overscroll-behavior: contain;
 }

@@ -476,7 +476,7 @@ export function createProToolsController(ctx) {
         setStatus("m1-status", msg, ok ? "ok" : "error");
       } else if (tool === "raw_apdu") {
         setStatus("apdu-status", msg, ok ? "ok" : "error");
-        if (ok) sub.hardware?.renderRawApduResult?.(res);
+        if (ok || (Array.isArray(res?.results) && res.results.length > 0)) sub.hardware?.renderRawApduResult?.(res);
       } else if (tool === "tag_checkup") {
         if (ok) {
           setStatus("checkup-status", msg, "ok");

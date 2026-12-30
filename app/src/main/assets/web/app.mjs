@@ -196,8 +196,8 @@ document.addEventListener("contextmenu", (e) => {
 // 1. Native Android Back Stack Sync
 // ---------------------------------------------------------------------------
 function syncPageScrollLock() {
-  // Fullscreen stage (#focus-stage) is full-viewport fixed + touch-action:none + touchmove-guarded,
-  // so NEVER mutate body position:fixed on focus open/close (eliminates Frame-0 full-page reflow & scroll jump!).
+  // Keep sticky mastheads pinned in place while scrolled: lock via overflow:hidden + touchmove/wheel
+  // guards instead of toggling body position:fixed (which detaches sticky headers and exposes scrolled cards at top).
   const hasOverlay = Boolean(
     appState.colorPickerOpen ||
     appState.selectSheetOpen ||
@@ -211,28 +211,13 @@ function syncPageScrollLock() {
     (landscapeMedia.matches && appState.settingsSheetOpen)
   );
   if (hasOverlay === appState.isPageScrollLocked) return;
-  if (hasOverlay) {
-    appState.lockedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
-    appState.isPageScrollLocked = true;
-    document.documentElement.classList.add("is-scroll-locked");
-    document.body.classList.add("is-scroll-locked");
-    document.body.style.top = `-${appState.lockedScrollY}px`;
-  } else {
-    appState.isPageScrollLocked = false;
-    document.documentElement.classList.remove("is-scroll-locked");
-    document.body.classList.remove("is-scroll-locked");
-    document.body.style.top = "";
-    window.scrollTo(0, appState.lockedScrollY);
-  }
+  appState.isPageScrollLocked = hasOverlay;
+  document.documentElement.classList.toggle("is-scroll-locked", hasOverlay);
+  document.body.classList.toggle("is-scroll-locked", hasOverlay);
 }
 
-document.addEventListener("touchmove", (e) => {
-  if (appState.focusCardId) {
-    e.preventDefault();
-    return;
-  }
-  if (!appState.isPageScrollLocked) return;
-  let node = e.target;
+function canTargetScrollInsideOverlay(target) {
+  let node = target;
   while (node && node !== document.body && node !== document.documentElement) {
     if (node instanceof Element) {
       const canScrollY = node.scrollHeight > node.clientHeight + 1;
@@ -241,12 +226,28 @@ document.addEventListener("touchmove", (e) => {
         const style = window.getComputedStyle(node);
         const oy = style.overflowY;
         const ox = style.overflowX;
-        if (canScrollY && (oy === "auto" || oy === "scroll")) return;
-        if (canScrollX && (ox === "auto" || ox === "scroll")) return;
+        if (canScrollY && (oy === "auto" || oy === "scroll")) return true;
+        if (canScrollX && (ox === "auto" || ox === "scroll")) return true;
       }
     }
     node = node.parentNode;
   }
+  return false;
+}
+
+document.addEventListener("touchmove", (e) => {
+  if (appState.focusCardId) {
+    e.preventDefault();
+    return;
+  }
+  if (!appState.isPageScrollLocked) return;
+  if (canTargetScrollInsideOverlay(e.target)) return;
+  e.preventDefault();
+}, { passive: false });
+
+document.addEventListener("wheel", (e) => {
+  if (!appState.isPageScrollLocked) return;
+  if (canTargetScrollInsideOverlay(e.target)) return;
   e.preventDefault();
 }, { passive: false });
 

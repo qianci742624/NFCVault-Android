@@ -409,7 +409,15 @@ object NtagHardwareEngine {
         }
     }
 
+    internal fun validateVerifyPasswordInput(pwdHex: String): String? {
+        val clean = pwdHex.trim()
+        if (clean.isEmpty()) return "请输入要验证的 4 字节密码（8 位十六进制）"
+        if (parseFixedHex(clean, 4) == null) return "密码必须为 4 字节（8 位十六进制，如 12345678）"
+        return null
+    }
+
     fun verifyPassword(tag: Tag, pwdHex: String): JSONObject {
+        validateVerifyPasswordInput(pwdHex)?.let { return fail(it) }
         val nfcA = NfcA.get(tag) ?: return fail("当前卡片不支持 NfcA 密码校验")
         return try {
             nfcA.connect()

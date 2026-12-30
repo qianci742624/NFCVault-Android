@@ -540,7 +540,7 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 bgRootRestoreRunning.set(false)
             }
-        }, "nfcvault-root-bg-restore").start()
+        }, "nfcvault-root-bg-restore").apply { isDaemon = true }.start()
     }
 
     override fun onStop() {
@@ -861,113 +861,99 @@ class MainActivity : AppCompatActivity() {
 
     private fun promptExternalShortcutConfirm(cardId: String, mode: String) {
         val cleanMode = if (mode == "hce") "hce" else "trigger"
-        val arr = try { JSONArray(store.getCardsJson()) } catch (_: Exception) { null }
-        var target: JSONObject? = null
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val c = arr.optJSONObject(i) ?: continue
-                if (c.optString("id") == cardId) {
-                    target = c
-                    break
+        executeSafe(bgExecutor, "shortcut.lookup") {
+            val arr = try { JSONArray(store.getCardsJson()) } catch (_: Exception) { null }
+            var target: JSONObject? = null
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val c = arr.optJSONObject(i) ?: continue
+                    if (c.optString("id") == cardId) { target = c; break }
                 }
             }
-        }
-        if (target == null) {
-            dispatchEvent(
-                "onAutomationResult",
-                JSONObject().put("ok", false).put("message", "未找到对应的卡片").toString()
-            )
-            return
-        }
-        val kind = target.optString("kind", "")
-        if (cleanMode == "trigger" && kind == "auto") {
-            promptExternalAutomationConfirm(cardId, dispatchShortcutMode = cleanMode)
-            return
-        }
-        val cardName = target.optString("name", "").trim().ifEmpty { "NFC 贴纸" }
-        val summary = target.optString("summary", "").trim()
-        val payloadText = target.optString("payloadText", "").trim()
-        val uid = target.optString("uid", "").trim()
-        val actionDesc = if (cleanMode == "hce") "开启 HCE 卡片模拟" else "在本机触发卡片动作"
-        val detailLines = buildList {
-            add("卡片名称：$cardName")
-            add("请求操作：$actionDesc")
-            if (kind.isNotEmpty()) add("卡片类型：$kind")
-            if (payloadText.isNotEmpty()) add("内容载荷：$payloadText")
-            else if (summary.isNotEmpty()) add("摘要：$summary")
-            if (uid.isNotEmpty()) add("UID：$uid")
-        }
-        val capturedTarget = target
-        val expectedDigest = computeShortcutCardDigest(capturedTarget)
-        runOnUiThread {
-            if (isFinishing || isDestroyed || appLockManager.needsUnlockOnResume()) return@runOnUiThread
-            try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* replace prior confirm dialog */ }
-            pendingAutoConfirmDialog = null
+            if (target == null) {
+                dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("message", "未找到对应的卡片").toString())
+                return@executeSafe
+            }
+            val kind = target.optString("kind", "")
+            if (cleanMode == "trigger" && kind == "auto") {
+                promptExternalAutomationConfirm(cardId, dispatchShortcutMode = cleanMode)
+                return@executeSafe
+            }
+            val cardName = target.optString("name", "").trim().ifEmpty { "NFC 贴纸" }
+            val summary = target.optString("summary", "").trim()
+            val payloadText = target.optString("payloadText", "").trim()
+            val uid = target.optString("uid", "").trim()
+            val actionDesc = if (cleanMode == "hce") "开启 HCE 卡片模拟" else "在本机触发卡片动作"
+            val detailLines = buildList {
+                add("卡片名称：$cardName")
+                add("请求操作：$actionDesc")
+                if (kind.isNotEmpty()) add("卡片类型：$kind")
+                if (payloadText.isNotEmpty()) add("内容载荷：$payloadText")
+                else if (summary.isNotEmpty()) add("摘要：$summary")
+                if (uid.isNotEmpty()) add("UID：$uid")
+            }
+            val capturedTarget = target
+            val expectedDigest = computeShortcutCardDigest(capturedTarget)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || appLockManager.needsUnlockOnResume()) return@runOnUiThread
+                try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* replace prior confirm dialog */ }
+                pendingAutoConfirmDialog = null
 
-            val decided = AtomicBoolean(false)
-            val dialog = MaterialAlertDialogBuilder(this)
-                .setTitle("确认执行外部卡片请求？")
-                .setMessage(detailLines.joinToString("\n") + "\n\n如非本人主动触发，请点取消。")
-                .setCancelable(true)
-                .setNegativeButton("取消") { d, _ ->
-                    decided.set(true)
-                    d.dismiss()
-                }
-                .setPositiveButton("确认执行") { d, _ ->
-                    d.dismiss()
-                    if (!decided.compareAndSet(false, true)) return@setPositiveButton
-                    if (appLockManager.needsUnlockOnResume()) {
-                        dispatchEvent(
-                            "onAutomationResult",
-                            JSONObject().put("ok", false).put("message", "应用已锁定，已拒绝执行").toString()
-                        )
-                        return@setPositiveButton
+                val decided = AtomicBoolean(false)
+                val dialog = MaterialAlertDialogBuilder(this)
+                    .setTitle("确认执行外部卡片请求？")
+                    .setMessage(detailLines.joinToString("\n") + "\n\n如非本人主动触发，请点取消。")
+                    .setCancelable(true)
+                    .setNegativeButton("取消") { d, _ -> decided.set(true); d.dismiss() }
+                    .setPositiveButton("确认执行") { d, _ ->
+                        d.dismiss()
+                        if (!decided.compareAndSet(false, true)) return@setPositiveButton
+                        executeSafe(bgExecutor, "shortcut.verify") {
+                            if (appLockManager.needsUnlockOnResume()) {
+                                dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("message", "应用已锁定，已拒绝执行").toString())
+                                return@executeSafe
+                            }
+                            val snapshotErr = verifyShortcutCardSnapshot(store.getCardsJson(), cardId, expectedDigest)
+                            if (snapshotErr != null) {
+                                dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("message", snapshotErr).toString())
+                                return@executeSafe
+                            }
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed || appLockManager.needsUnlockOnResume()) return@runOnUiThread
+                                if (cleanMode == "trigger") {
+                                    val res = LocalTriggerEngine.trigger(
+                                        this,
+                                        capturedTarget.optString("ndefBase64", ""),
+                                        kind,
+                                        capturedTarget.optString("payloadText", capturedTarget.optString("summary", "")),
+                                        capturedTarget.optString("wifiPass", ""),
+                                        capturedTarget.optString("uid", "")
+                                    )
+                                    val ok = res.optBoolean("ok")
+                                    if (ok) hapticTickAsync(false)
+                                    pendingShortcutPayload = JSONObject()
+                                        .put("cardId", cardId)
+                                        .put("mode", cleanMode)
+                                        .put("ok", ok)
+                                        .put("message", res.optString("message", if (ok) "" else "触发失败"))
+                                        .toString()
+                                } else {
+                                    pendingShortcutPayload = JSONObject()
+                                        .put("cardId", cardId)
+                                        .put("mode", cleanMode)
+                                        .put("ok", true)
+                                        .toString()
+                                }
+                                deliverPendingShortcut()
+                            }
+                        }
                     }
-                    val snapshotErr = verifyShortcutCardSnapshot(store.getCardsJson(), cardId, expectedDigest)
-                    if (snapshotErr != null) {
-                        dispatchEvent(
-                            "onAutomationResult",
-                            JSONObject().put("ok", false).put("message", snapshotErr).toString()
-                        )
-                        return@setPositiveButton
-                    }
-                    if (cleanMode == "trigger") {
-                        val res = LocalTriggerEngine.trigger(
-                            this,
-                            capturedTarget.optString("ndefBase64", ""),
-                            kind,
-                            capturedTarget.optString("payloadText", capturedTarget.optString("summary", "")),
-                            capturedTarget.optString("wifiPass", ""),
-                            capturedTarget.optString("uid", "")
-                        )
-                        val ok = res.optBoolean("ok")
-                        if (ok) hapticTickAsync(false)
-                        pendingShortcutPayload = JSONObject()
-                            .put("cardId", cardId)
-                            .put("mode", cleanMode)
-                            .put("ok", ok)
-                            .put("message", res.optString("message", if (ok) "" else "触发失败"))
-                            .toString()
-                    } else {
-                        pendingShortcutPayload = JSONObject()
-                            .put("cardId", cardId)
-                            .put("mode", cleanMode)
-                            .put("ok", true)
-                            .toString()
-                    }
-                    deliverPendingShortcut()
-                }
-                .setOnCancelListener {
-                    decided.set(true)
-                }
-                .setOnDismissListener {
-                    if (pendingAutoConfirmDialog === it) {
-                        pendingAutoConfirmDialog = null
-                    }
-                }
-                .create()
-            pendingAutoConfirmDialog = dialog
-            dialog.show()
+                    .setOnCancelListener { decided.set(true) }
+                    .setOnDismissListener { if (pendingAutoConfirmDialog === it) pendingAutoConfirmDialog = null }
+                    .create()
+                pendingAutoConfirmDialog = dialog
+                dialog.show()
+            }
         }
     }
 
