@@ -726,6 +726,13 @@ class CardImageStore(private val context: Context) {
             } else if (matchesDomain(h, "youtube.com") || matchesDomain(h, "youtu.be")) {
                 t = t.replace(Regex("""\s*-\s*YouTube$""", RegexOption.IGNORE_CASE), "")
             }
+            if (!matchesDomain(h, "bilibili.com") && !matchesDomain(h, "b23.tv")) {
+                val strippedOst = t.replace(
+                    Regex("""\s*[(\（][^()\（\）]*《[^》]+》[^()\（\）]*[)\）]\s*$"""),
+                    ""
+                ).trim()
+                if (strippedOst.isNotEmpty()) t = strippedOst
+            }
             t = t.trim()
             if (t.lowercase() in setOf("spotify", "apple music", "youtube", "网易云音乐", "qq音乐", "qq 音乐", "哔哩哔哩", "bilibili", "404")) {
                 return ""

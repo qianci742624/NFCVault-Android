@@ -767,95 +767,77 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun promptExternalAutomationConfirm(autoCardId: String, dispatchShortcutMode: String = "") {
-        val preview = AutomationEngine.describeCardForConfirmation(store, autoCardId)
-        if (preview == null) {
-            dispatchEvent(
-                "onAutomationResult",
-                JSONObject().put("ok", false).put("message", "未找到对应的组合任务卡片").toString()
-            )
-            return
-        }
-        if (preview.error.isNotEmpty()) {
-            dispatchEvent(
-                "onAutomationResult",
-                JSONObject().put("ok", false).put("message", "已拦截不安全的组合任务：${preview.error}").toString()
-            )
-            return
-        }
-        runOnUiThread {
-            if (isFinishing || isDestroyed || appLockManager.needsUnlockOnResume()) return@runOnUiThread
-            try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* replace prior confirm dialog */ }
-            pendingAutoConfirmDialog = null
+        executeSafe(bgExecutor, "auto.lookup") {
+            val preview = AutomationEngine.describeCardForConfirmation(store, autoCardId)
+            if (preview == null) {
+                dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("message", "未找到对应的组合任务卡片").toString())
+                return@executeSafe
+            }
+            if (preview.error.isNotEmpty()) {
+                dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("message", "已拦截不安全的组合任务：${preview.error}").toString())
+                return@executeSafe
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || appLockManager.needsUnlockOnResume()) return@runOnUiThread
+                try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* replace prior confirm dialog */ }
+                pendingAutoConfirmDialog = null
 
-            val summaryBody = buildString {
-                append("外部请求执行「").append(preview.title).append("」（共 ")
-                append(preview.stepCount).append(" 步）：\n\n")
-                append(preview.summaryLines.joinToString("\n"))
-                append("\n\n如非本人主动触发，请点取消。")
-            }
-            val decided = AtomicBoolean(false)
-            val notifyCancelled = {
-                if (decided.compareAndSet(false, true)) {
-                    dispatchEvent(
-                        "onAutomationResult",
-                        JSONObject()
-                            .put("ok", false)
-                            .put("cancelled", true)
-                            .put("message", "已取消外部自动化请求")
-                            .toString()
-                    )
+                val summaryBody = buildString {
+                    append("外部请求执行「").append(preview.title).append("」（共 ")
+                    append(preview.stepCount).append(" 步）：\n\n")
+                    append(preview.summaryLines.joinToString("\n"))
+                    append("\n\n如非本人主动触发，请点取消。")
                 }
-            }
-            val dialog = MaterialAlertDialogBuilder(this)
-                .setTitle("确认执行外部自动化任务？")
-                .setMessage(summaryBody)
-                .setCancelable(true)
-                .setNegativeButton("取消") { d, _ ->
-                    d.dismiss()
-                    notifyCancelled()
-                }
-                .setPositiveButton("确认执行") { d, _ ->
-                    d.dismiss()
-                    if (!decided.compareAndSet(false, true)) return@setPositiveButton
-                    if (appLockManager.needsUnlockOnResume()) {
+                val decided = AtomicBoolean(false)
+                val notifyCancelled = {
+                    if (decided.compareAndSet(false, true)) {
                         dispatchEvent(
                             "onAutomationResult",
-                            JSONObject().put("ok", false).put("message", "应用已锁定，已拒绝执行").toString()
+                            JSONObject().put("ok", false).put("cancelled", true).put("message", "已取消外部自动化请求").toString()
                         )
-                        return@setPositiveButton
                     }
-                    val (triggered, verifyErr) = AutomationEngine.executeVerifiedPreview(this, store, preview, autoExecutor) { res ->
-                        val ok = res.optBoolean("ok")
-                        if (ok) hapticTickAsync(false)
-                        dispatchEvent("onAutomationResult", res.toString())
-                        if (dispatchShortcutMode.isNotEmpty() && ok) {
-                            pendingShortcutPayload = JSONObject()
-                                .put("cardId", autoCardId)
-                                .put("mode", dispatchShortcutMode)
-                                .put("ok", true)
-                                .put("silent", true)
-                                .toString()
-                            deliverPendingShortcut()
+                }
+                val dialog = MaterialAlertDialogBuilder(this)
+                    .setTitle("确认执行外部自动化任务？")
+                    .setMessage(summaryBody)
+                    .setCancelable(true)
+                    .setNegativeButton("取消") { d, _ -> d.dismiss(); notifyCancelled() }
+                    .setPositiveButton("确认执行") { d, _ ->
+                        d.dismiss()
+                        if (!decided.compareAndSet(false, true)) return@setPositiveButton
+                        executeSafe(bgExecutor, "auto.verify") {
+                            if (appLockManager.needsUnlockOnResume()) {
+                                dispatchEvent("onAutomationResult", JSONObject().put("ok", false).put("message", "应用已锁定，已拒绝执行").toString())
+                                return@executeSafe
+                            }
+                            val (triggered, verifyErr) = AutomationEngine.executeVerifiedPreview(this, store, preview, autoExecutor) { res ->
+                                val ok = res.optBoolean("ok")
+                                if (ok) hapticTickAsync(false)
+                                dispatchEvent("onAutomationResult", res.toString())
+                                if (dispatchShortcutMode.isNotEmpty() && ok) {
+                                    pendingShortcutPayload = JSONObject()
+                                        .put("cardId", autoCardId)
+                                        .put("mode", dispatchShortcutMode)
+                                        .put("ok", true)
+                                        .put("silent", true)
+                                        .toString()
+                                    deliverPendingShortcut()
+                                }
+                            }
+                            if (!triggered) {
+                                dispatchEvent(
+                                    "onAutomationResult",
+                                    JSONObject().put("ok", false).put("message", verifyErr.ifBlank { "未找到对应的组合任务卡片" }).toString()
+                                )
+                            }
                         }
                     }
-                    if (!triggered) {
-                        dispatchEvent(
-                            "onAutomationResult",
-                            JSONObject().put("ok", false).put("message", verifyErr.ifBlank { "未找到对应的组合任务卡片" }).toString()
-                        )
-                    }
-                }
-                .setOnCancelListener {
-                    notifyCancelled()
-                }
-                .setOnDismissListener {
-                    if (pendingAutoConfirmDialog === it) {
-                        pendingAutoConfirmDialog = null
-                    }
-                }
-                .create()
-            pendingAutoConfirmDialog = dialog
-            dialog.show()
+                    .setOnCancelListener { notifyCancelled() }
+                    .setOnDismissListener { if (pendingAutoConfirmDialog === it) pendingAutoConfirmDialog = null }
+                    .create()
+                pendingAutoConfirmDialog = dialog
+                dialog.show()
+            }
         }
     }
 

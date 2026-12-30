@@ -2279,4 +2279,17 @@ class SecurityHardeningTest {
             .put("_jpg", java.util.Base64.getEncoder().encodeToString(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())))
         VaultArchive.validateBackupCardObject(validJpgCard)
     }
+
+    @Test
+    fun v375MediaTitleCleansNestedGuillemetOstNotesWhilePreservingSubtitlesAndBilibili() {
+        assertEquals("雨爱", CardImageStore.cleanMediaTitle("雨爱 (电视剧《海派甜心》片尾曲)", "music.163.com"))
+        assertEquals("兰亭序", CardImageStore.cleanMediaTitle("兰亭序（电影《满城尽带黄金甲》插曲） - 网易云音乐", "music.163.com"))
+        assertEquals("雨爱", CardImageStore.cleanMediaTitle("雨爱 (电视剧《海派甜心》片尾曲) - QQ音乐-千万正版音乐", "y.qq.com"))
+        assertEquals("水星 (Suisei)", CardImageStore.cleanMediaTitle("水星 (Suisei) - 网易云音乐", "music.163.com"))
+        assertEquals("【怀旧】重温《仙剑奇侠传》经典OST", CardImageStore.cleanMediaTitle("【怀旧】重温《仙剑奇侠传》经典OST - 歌单 - 网易云音乐", "music.163.com"))
+        assertEquals(
+            "【蓝光】高桥优《ヤキモチ》神曲MV完整版(《起风了》日语原版)",
+            CardImageStore.cleanMediaTitle("【蓝光】高桥优《ヤキモチ》神曲MV完整版(《起风了》日语原版)_哔哩哔哩_bilibili", "www.bilibili.com")
+        )
+    }
 }

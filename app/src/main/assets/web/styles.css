@@ -2542,6 +2542,8 @@ button.menu-row:active:not(:disabled), button.tool:active:not(:disabled) { backg
    ========================================================================== */
 .card-menu-backdrop {
   position: fixed;
+  touch-action: none;
+  overscroll-behavior: none;
   inset: 0;
   z-index: 80;
   background: rgba(15, 23, 42, 0.08);
@@ -3316,7 +3318,6 @@ html, body { overscroll-behavior: none; }
    ========================================================================== */
 html.is-scroll-locked,
 body.is-scroll-locked {
-  overflow: hidden;
   overscroll-behavior: none;
 }
 dialog {

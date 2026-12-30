@@ -817,7 +817,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 374"), true);
+  assert.equal(gradle.includes("versionCode = 375"), true);
   assert.equal(gradle.includes('versionName = "3.2.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
@@ -853,7 +853,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(readme.includes("com.nfcvault.labnext.v30"), false);
   const secTestKt = readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt");
   assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
-  assert.ok((secTestKt.match(/@Test/g) || []).length >= 65, "SecurityHardeningTest must have at least 65 JVM unit tests");
+  assert.ok((secTestKt.match(/@Test/g) || []).length >= 66, "SecurityHardeningTest must have at least 66 JVM unit tests");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
@@ -1335,4 +1335,35 @@ test("v374 scroll-lock preserves sticky mastheads on scrolled context menu, plus
   assert.equal(readKt("NtagHardwareEngine.kt").includes("validateVerifyPasswordInput(pwdHex)"), true);
   assert.equal(readKt("RawApduEngine.kt").includes("MAX_SCRIPT_COMMANDS = 64"), true);
   assert.equal(readKt("VaultArchive.kt").includes('require(password.isNotEmpty())'), true);
+});
+
+test("v375 sticky-safe scroll-lock (no overflow:hidden on is-scroll-locked), Scheme A nested 《》 title parser & async external automation lookup", () => {
+  // 1. Sticky masthead fix: is-scroll-locked must not set overflow:hidden on html+body, and card-menu-backdrop must lock touch-action
+  const cssSrc = readWeb("styles.css");
+  const lockRule = extractBraceBlock(cssSrc, "body.is-scroll-locked {");
+  assert.equal(lockRule.includes("overflow: hidden"), false, "body.is-scroll-locked must not set overflow:hidden which turns body into a scroll container and detaches sticky mastheads");
+  const menuBackdropRule = extractBraceBlock(cssSrc, ".card-menu-backdrop {");
+  assert.equal(menuBackdropRule.includes("touch-action: none;"), true);
+
+  // 2. Scheme A: balanced nested 《》 extraction + strip trailing OST parenthetical containing 《...》
+  const neOst = parseSharedLinkText("分享杨丞琳的单曲《雨爱 (电视剧《海派甜心》片尾曲)》:\u00a0https://163cn.tv/borZ5yEv\u00a0(来自@网易云音乐)");
+  assert.equal(neOst.title, "雨爱");
+  assert.equal(neOst.url, "https://163cn.tv/borZ5yEv");
+
+  const neOstFullWidth = parseSharedLinkText("分享周杰伦的单曲《兰亭序（电影《满城尽带黄金甲》插曲）》: https://163cn.tv/abc (来自@网易云音乐)");
+  assert.equal(neOstFullWidth.title, "兰亭序");
+
+  const neNormalSub = parseSharedLinkText("分享ラブリーサマーちゃん的单曲《水星 (Suisei)》: https://163cn.tv/borz24Eg (来自@网易云音乐)");
+  assert.equal(neNormalSub.title, "水星 (Suisei)");
+
+  const nePlaylist = parseSharedLinkText("分享歌手的歌单《【怀旧】重温《仙剑奇侠传》经典OST》: https://music.163.com/playlist?id=123");
+  assert.equal(nePlaylist.title, "【怀旧】重温《仙剑奇侠传》经典OST");
+
+  const neOnlyParen = parseSharedLinkText("分享歌手的单曲《(电影《测试》主题曲)》: https://163cn.tv/xyz");
+  assert.equal(neOnlyParen.title, "(电影《测试》主题曲)");
+
+  // 3. Audit fix: MainActivity.promptExternalAutomationConfirm offloads vault read & verification to bgExecutor
+  const maKt = readKt("MainActivity.kt");
+  assert.equal(maKt.includes('executeSafe(bgExecutor, "auto.lookup")'), true);
+  assert.equal(maKt.includes('executeSafe(bgExecutor, "auto.verify")'), true);
 });

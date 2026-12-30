@@ -196,8 +196,9 @@ document.addEventListener("contextmenu", (e) => {
 // 1. Native Android Back Stack Sync
 // ---------------------------------------------------------------------------
 function syncPageScrollLock() {
-  // Keep sticky mastheads pinned in place while scrolled: lock via overflow:hidden + touchmove/wheel
-  // guards instead of toggling body position:fixed (which detaches sticky headers and exposes scrolled cards at top).
+  // Keep sticky mastheads pinned in place while scrolled: lock strictly via touchmove/wheel guards +
+  // backdrop touch-action:none (never toggle body position:fixed or html+body overflow:hidden, both of which
+  // detach position:sticky mastheads from the viewport and expose scrolled cards at the top).
   const hasOverlay = Boolean(
     appState.colorPickerOpen ||
     appState.selectSheetOpen ||

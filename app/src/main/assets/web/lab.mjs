@@ -20,6 +20,29 @@ export function resolveCardUrl(input) {
   return parseSharedLinkText(raw).url || raw;
 }
 
+function extractBalancedGuillemetTitle(raw) {
+  const start = raw.indexOf("《");
+  if (start < 0) return "";
+  let depth = 0;
+  for (let i = start; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "《") depth += 1;
+    else if (ch === "》") {
+      depth -= 1;
+      if (depth === 0) return raw.slice(start + 1, i).trim();
+    }
+  }
+  const fallback = raw.match(/《([^《》]{1,48})》/);
+  return fallback ? fallback[1].trim() : "";
+}
+
+function stripNestedGuillemetNote(title) {
+  const trimmed = String(title || "").trim();
+  if (!trimmed) return "";
+  const stripped = trimmed.replace(/\s*[(\（][^()\（\）]*《[^》]+》[^()\（\）]*[)\）]\s*$/, "").trim();
+  return stripped || trimmed;
+}
+
 export function parseSharedLinkText(rawInput) {
   const raw = String(rawInput || "").trim();
   if (!raw) return { url: "", title: "" };
@@ -28,8 +51,8 @@ export function parseSharedLinkText(rawInput) {
   if (biliMatch) {
     title = biliMatch[1].trim().slice(0, 48);
   } else {
-    const titleMatch = raw.match(/《([^《》]{1,40})》/);
-    if (titleMatch) title = titleMatch[1].trim().slice(0, 48);
+    const outerTitle = extractBalancedGuillemetTitle(raw);
+    if (outerTitle) title = stripNestedGuillemetNote(outerTitle).slice(0, 48);
   }
 
   const httpMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
