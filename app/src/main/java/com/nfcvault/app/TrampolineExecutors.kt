@@ -20,12 +20,12 @@ internal object TrampolineExecutors {
     }
 
     val automation: ExecutorService = ThreadPoolExecutor(
-        0,
+        3,
         3,
         30L,
         TimeUnit.SECONDS,
         LinkedBlockingQueue(16),
     ) { r ->
         Thread(r, "nfcvault-trampoline-auto-${autoThreadSeq.incrementAndGet()}").apply { isDaemon = true }
-    }
+    }.apply { allowCoreThreadTimeOut(true) }
 }

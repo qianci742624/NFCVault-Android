@@ -32,6 +32,7 @@ export function createProBatchController(ctx) {
   let serialMachine = createSerialQueueState();
   let serialBatchSeq = 0;
   let serialAttemptSeq = 0;
+  let attemptBytes = "";
   let serialNextTimer = 0;
   const serialSeenOps = new Set();
 
@@ -136,6 +137,7 @@ export function createProBatchController(ctx) {
       return;
     }
     const attemptSid = `serial_${serialMachine.batchId}_${++serialAttemptSeq}`;
+    attemptBytes = b64;
     applySerialTransition({ type: "ARMED", attemptSessionId: attemptSid });
     const started = typeof bridge?.startWriteModeWithGuard === "function"
       ? bridge.startWriteModeWithGuard(b64, "write", attemptSid, "")
@@ -178,6 +180,10 @@ export function createProBatchController(ctx) {
     clearSerialTimer();
     const { outcome, logEntry } = applySerialTransition({ type: "WRITE_RESULT", res });
 
+    if (outcome === "verified" || outcome === "unverified") {
+      ctx.recordStickerOutcome?.(res, "write", attemptBytes);
+    }
+    attemptBytes = "";
     if (logEntry) {
       const logEl = el("serial-log");
       if (logEl) {

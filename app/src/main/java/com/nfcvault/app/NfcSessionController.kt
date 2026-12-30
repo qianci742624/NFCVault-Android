@@ -49,9 +49,12 @@ internal class NfcSessionController(
     @Volatile private var proToolParamsJson: String = "{}"
     @Volatile private var proToolSessionId: String = ""
     private var proToolSeq: Long = 0L
-    @Volatile private var scanSessionId: String = ""
+    private val readSessions = ReadSessionInterruptTracker()
+    private val scanSessionId: String get() = readSessions.current()
+    private var lastWriteStartId: String = ""
     @Volatile private var scanPurpose: String = ""
     private var scanSessionSeq: Long = 0L
+    private var statusSeq: Long = 0L
     @Volatile private var readerModeActive: Boolean = false
     @Volatile private var listenOnlyActive: Boolean = false
     @Volatile private var preferredServiceActive: Boolean = false
@@ -96,14 +99,16 @@ internal class NfcSessionController(
                     pushHardwareStatus()
                 }
             } else if (nfcAdapter?.isEnabled != true) {
-                cancelWrite()
-                clearProToolInternal()
-                clearReadSessionInternal()
-                nfcMode = MODE_IDLE
-                currentRoutingKey = ""
-                readerModeActive = false
-                listenOnlyActive = false
-                preferredServiceActive = false
+                synchronized(this@NfcSessionController) {
+                    cancelWrite()
+                    clearProToolInternal()
+                    clearReadSessionInternal()
+                    nfcMode = MODE_IDLE
+                    currentRoutingKey = ""
+                    readerModeActive = false
+                    listenOnlyActive = false
+                    preferredServiceActive = false
+                }
                 pushHardwareStatus()
             }
         }
@@ -179,7 +184,7 @@ internal class NfcSessionController(
         }
         cancelWrite()
         clearProToolInternal()
-        clearReadSessionInternal()
+        interruptReadSession("pause")
         NdefHceService.onTapCompleted = null
         NdefHceService.onApduStatus = null
         NdefHceService.onApduPacket = null
@@ -257,7 +262,7 @@ internal class NfcSessionController(
         val uid = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
         if (SystemClock.elapsedRealtime() < ignoreUntil && uid == justWrittenUid) return
         cancelWrite()
-        clearReadSessionInternal()
+        interruptReadSession("incoming")
         nfcMode = MODE_IDLE
         executeSafe(nfcExecutor, "nfc") {
             syncNfcRoutingInternal()
@@ -466,11 +471,20 @@ internal class NfcSessionController(
         pendingWriteExpectedTag = null
     }
 
-    @Synchronized
     private fun clearReadSessionInternal() {
+        finishReadSession(null)
+    }
+
+    @Synchronized
+    private fun finishReadSession(reason: String?): String? {
         if (nfcMode == MODE_READ) nfcMode = MODE_IDLE
-        scanSessionId = ""
         scanPurpose = ""
+        return readSessions.clearAndBuildInterruptEvent(reason)
+    }
+
+    private fun interruptReadSession(reason: String) {
+        val payload = finishReadSession(reason) ?: return
+        dispatchEvent("onReadInterrupted", payload)
     }
 
     @Synchronized
@@ -488,12 +502,11 @@ internal class NfcSessionController(
         postScanShieldUntil = 0L
         val incomingSid = extractProSessionId(paramsJson)
         synchronized(this) {
-            if (!foreground) return false
+            if (!foreground || !nfcAdapter.isEnabled) return false
             lastTagUid = ""
             lastTagAtMs = 0L
             cancelWrite()
-            scanSessionId = ""
-            scanPurpose = ""
+            clearReadSessionInternal()
             proToolMode = toolName
             proToolParamsJson = paramsJson.ifBlank { "{}" }
             proToolSessionId = incomingSid.ifBlank { "nat_pro_${++proToolSeq}" }
@@ -547,12 +560,12 @@ internal class NfcSessionController(
         mainHandler.removeCallbacks(releaseShieldRunnable)
         postScanShieldUntil = 0L
         synchronized(this) {
-            if (!foreground) return false
+            if (!foreground || !nfcAdapter.isEnabled) return false
             lastTagUid = ""
             lastTagAtMs = 0L
             cancelWrite()
             clearProToolInternal()
-            scanSessionId = sessionId.ifBlank { "nat_scan_${++scanSessionSeq}" }
+            readSessions.start(sessionId.ifBlank { "nat_scan_${++scanSessionSeq}" })
             scanPurpose = purpose.ifBlank { "read" }
             nfcMode = MODE_READ
         }
@@ -570,9 +583,7 @@ internal class NfcSessionController(
             }
             lastTagUid = ""
             lastTagAtMs = 0L
-            if (nfcMode == MODE_READ) nfcMode = MODE_IDLE
-            scanSessionId = ""
-            scanPurpose = ""
+            clearReadSessionInternal()
         }
         executeSafe(nfcExecutor, "nfc") {
             syncNfcRoutingInternal()
@@ -611,15 +622,15 @@ internal class NfcSessionController(
         mainHandler.removeCallbacks(releaseShieldRunnable)
         postScanShieldUntil = 0L
         synchronized(this) {
-            if (!foreground) return false
+            if (!foreground || !nfcAdapter.isEnabled) return false
             lastTagUid = ""
             lastTagAtMs = 0L
             clearProToolInternal()
-            scanSessionId = ""
-            scanPurpose = ""
+            clearReadSessionInternal()
             pendingWriteBytes = decoded
             pendingWriteLabel = label
             pendingWriteSessionId = sessionId
+            if (sessionId.startsWith("ws_")) lastWriteStartId = sessionId
             pendingWriteExpectedTag = expectedObj
             nfcMode = MODE_WRITE
         }
@@ -649,12 +660,14 @@ internal class NfcSessionController(
         if (ndefBase64.isEmpty()) return false
         mainHandler.removeCallbacks(releaseShieldRunnable)
         postScanShieldUntil = 0L
+        val interruptedReadEvent: String?
         synchronized(this) {
             cancelWrite()
             clearProToolInternal()
-            clearReadSessionInternal()
+            interruptedReadEvent = finishReadSession("hce")
             nfcMode = MODE_IDLE
         }
+        interruptedReadEvent?.let { dispatchEvent("onReadInterrupted", it) }
         store.setTileKeepAliveActive(false)
         store.setActiveHceCard(cardId, ndefBase64, cardName)
         requestQuickTileUpdate()
@@ -792,14 +805,39 @@ internal class NfcSessionController(
     }
 
     fun pushHardwareStatus() {
+        val seq: Long
+        val modeSnap: String
+        val scanSidSnap: String
+        val readStartSnap: String
+        val writeStartSnap: String
+        val writeLabelSnap: String
+        val writeSidSnap: String
+        val proModeSnap: String
+        synchronized(this) {
+            seq = ++statusSeq
+            modeSnap = nfcMode
+            scanSidSnap = scanSessionId
+            readStartSnap = readSessions.lastStarted
+            writeStartSnap = lastWriteStartId
+            writeLabelSnap = pendingWriteLabel
+            writeSidSnap = pendingWriteSessionId
+            proModeSnap = proToolMode
+        }
         val status = JSONObject().apply {
+            put("statusSeq", seq)
+            // Retain accepted IDs across idle, even when a job finishes before its first snapshot.
+            put("lastReadStartId", readStartSnap)
+            put("lastWriteStartId", writeStartSnap)
             put("nfcSupported", nfcAdapter != null)
             put("nfcEnabled", nfcAdapter?.isEnabled == true)
-            put("nfcMode", nfcMode)
-            put("scanMode", nfcMode == MODE_READ)
-            put("writeMode", nfcMode == MODE_WRITE)
-            put("writeLabel", pendingWriteLabel)
-            put("writeSessionId", pendingWriteSessionId)
+            put("nfcMode", modeSnap)
+            put("scanMode", modeSnap == MODE_READ)
+            if (modeSnap == MODE_READ && scanSidSnap.isNotEmpty()) {
+                put("scanSessionId", scanSidSnap)
+            }
+            put("writeMode", modeSnap == MODE_WRITE)
+            put("writeLabel", writeLabelSnap)
+            put("writeSessionId", writeSidSnap)
             put("activeHceId", store.getActiveHceCardId())
             put("activeRootCardId", store.getActiveRootCardId())
             put("activeRootUid", store.getActiveRootUid())
@@ -807,7 +845,7 @@ internal class NfcSessionController(
             put("androidSdk", Build.VERSION.SDK_INT)
             put("listenOnly", listenOnlyActive)
             put("backgroundEmulation", store.isBackgroundEmulationEnabled())
-            put("proToolMode", proToolMode)
+            put("proToolMode", proModeSnap)
             put("quickTileCardId", store.getQuickTileCardId())
         }
         dispatchEvent("onHardwareStatus", status.toString())
@@ -845,12 +883,44 @@ internal class NfcSessionController(
         readerModeActive = false
     }
 
+    internal class ReadSessionInterruptTracker {
+        private var activeSessionId: String = ""
+        @Volatile
+        var lastStarted: String = ""
+            private set
+
+        @Synchronized
+        fun start(sessionId: String) {
+            activeSessionId = sessionId.trim()
+            lastStarted = activeSessionId
+        }
+
+        @Synchronized
+        fun clearAndBuildInterruptEvent(reason: String?): String? {
+            val previous = activeSessionId
+            activeSessionId = ""
+            return if (reason == null) null else buildReadInterruptedEventJson(previous, reason)
+        }
+
+        @Synchronized
+        fun current(): String = activeSessionId
+    }
+
     companion object {
         internal fun extractProSessionId(paramsJson: String): String = try {
             val obj = JSONObject(paramsJson.ifBlank { "{}" })
             obj.optString("proSessionId", "").ifBlank { obj.optString("__proSessionId", "") }.trim()
         } catch (_: Exception) {
             ""
+        }
+
+        internal fun buildReadInterruptedEventJson(previousSessionId: String, reason: String): String? {
+            val sid = previousSessionId.trim()
+            if (sid.isEmpty()) return null
+            return JSONObject()
+                .put("scanSessionId", sid)
+                .put("reason", reason)
+                .toString()
         }
 
         private const val TAG = "NfcSessionController"

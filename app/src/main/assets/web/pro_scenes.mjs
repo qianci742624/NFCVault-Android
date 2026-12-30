@@ -10,6 +10,7 @@ import {
   buildIceRecords,
   buildPaymentLinkUri,
   buildQuickLinkUri,
+  isUnsafeWebOrActionUrl,
 } from "./pro_pure.mjs";
 
 const SCENE_EXPANDED_KEY = "nfcvault-scene-expanded";
@@ -231,10 +232,15 @@ export function createProScenesController(ctx) {
     if (!phone) {
       return reportSceneError("请输入联系电话");
     }
+    if (!/^\+?[0-9*# -]{3,24}$/.test(phone)) {
+      return reportSceneError("联系电话格式无效（仅支持数字、+、*、#、空格与短横线）");
+    }
+    const cleanPhone = phone.replace(/[ -]/g, "");
     const body = (el("tpl-move-body")?.value || "").trim();
+    const encodedSmsPhone = cleanPhone.replace(/#/g, "%23");
     const uri = moveModeKey === "sms"
-      ? `sms:${phone}${body ? `?body=${encodeURIComponent(body)}` : ""}`
-      : `tel:${phone}`;
+      ? `sms:${encodedSmsPhone}${body ? `?body=${encodeURIComponent(body)}` : ""}`
+      : `tel:${cleanPhone}`;
     const b64 = bridge?.encodeNdef?.("url", uri, "") || "";
     if (!b64) {
       return reportSceneError("联系卡片编码失败");
@@ -278,6 +284,9 @@ export function createProScenesController(ctx) {
       uri = (el("tpl-home-wh-url")?.value || "").trim();
       if (!uri) {
         return reportSceneError("请输入 Webhook 或自动化链接");
+      }
+      if (isUnsafeWebOrActionUrl(uri)) {
+        return reportSceneError("不支持该协议类型的自动化链接");
       }
       defaultName = "智能家居场景";
     }

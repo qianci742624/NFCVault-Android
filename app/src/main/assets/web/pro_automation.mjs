@@ -9,6 +9,7 @@ import { createCompositeEditorController } from "./composite_editor.mjs";
 import {
   buildStickerAssetMetaHtml,
   fmtShortTime,
+  isUnsafeWebOrActionUrl,
   normalizeUid,
   simpleHash,
 } from "./pro_pure.mjs";
@@ -111,6 +112,10 @@ export function createProAutomationController(ctx) {
     } else if (actionType === "url") {
       actionValue = (el("uid-auto-value")?.value || "").trim();
       if (!actionValue) { setStatus("uid-auto-status", "请填写要打开的链接或深链", "error"); return; }
+      if (isUnsafeWebOrActionUrl(actionValue)) {
+        setStatus("uid-auto-status", "链接协议不在安全允许范围内", "error");
+        return;
+      }
       actionSummary = `打开链接 ${actionValue.slice(0, 28)}`;
     } else {
       actionValue = (el("uid-auto-value")?.value || "").trim();
@@ -166,18 +171,35 @@ export function createProAutomationController(ctx) {
     }
   }
 
-  function recordStickerWrite(tagUid, card) {
-    const uid = normalizeUid(tagUid);
-    if (!uid || !card || !card.id || !card.ndefBase64) return;
-    stickerAssets[uid] = {
-      tagUid: uid,
-      cardId: card.id,
-      cardName: card.name || "NFC 贴纸",
-      ndefHash: simpleHash(card.ndefBase64),
-      writtenAt: Date.now(),
-    };
+  function persistAssets() {
     saveJson(ASSET_TRACK_KEY, stickerAssets);
     renderStickerAssets();
+  }
+
+  // Only accepted sessions reach here. A temporary write changes the tag,
+  // not its association. Keep the last card write time for that association.
+  function recordStickerOutcome(res, operation, bytes = "", card = null) {
+    const uid = normalizeUid(res?.uid);
+    if (!uid || res.aborted || res.written === false) return;
+    const rec = stickerAssets[uid];
+    if (res.written && (!res.ok || res.verified === false)) {
+      if (!rec || rec.needsCheck) return;
+      rec.needsCheck = true;
+    } else if (!res.ok) {
+      return;
+    } else if (card?.id && bytes && (operation === "batch" || operation === "write")) {
+      stickerAssets[uid] = {
+        tagUid: uid, cardId: card.id, cardName: card.name || "NFC 贴纸",
+        ndefHash: simpleHash(bytes), writtenAt: Date.now(),
+      };
+    } else {
+      if (!rec) return;
+      const empty = operation === "wipe" || operation === "format";
+      if (!empty && !bytes) return;
+      rec.ndefHash = empty ? "" : simpleHash(bytes);
+      delete rec.needsCheck;
+    }
+    persistAssets();
   }
 
   function lookupStickerAsset(tagUid, liveInfo = null) {
@@ -187,23 +209,29 @@ export function createProAutomationController(ctx) {
     if (!rec) return null;
     const card = getCards().find((c) => c.id === rec.cardId) || null;
     const cardHash = card?.ndefBase64 ? simpleHash(card.ndefBase64) : "";
-    let outOfSync = Boolean(cardHash && cardHash !== rec.ndefHash);
-    let syncReason = outOfSync ? "card_updated" : "history_only";
-    if (liveInfo && cardHash) {
-      if (liveInfo.ndefReadStatus === "read_error") {
-        outOfSync = false;
+    let syncReason = "history_only";
+    if (liveInfo) {
+      const status = liveInfo.ndefReadStatus;
+      const empty = status === "empty_ndef";
+      const hasBytes = liveInfo.hasNdef && liveInfo.ndefBase64;
+      if (status === "read_error" || (!empty && !hasBytes)) {
         syncReason = "read_error";
-      } else if (!liveInfo.hasNdef || !liveInfo.ndefBase64) {
-        outOfSync = true;
-        syncReason = "tag_empty";
-      } else if (simpleHash(liveInfo.ndefBase64) !== cardHash) {
-        outOfSync = true;
-        syncReason = "tag_modified";
       } else {
-        outOfSync = false;
-        syncReason = "verified_match";
+        const observed = empty ? "" : simpleHash(liveInfo.ndefBase64);
+        if (rec.needsCheck || observed !== rec.ndefHash) {
+          rec.ndefHash = observed;
+          delete rec.needsCheck;
+          persistAssets();
+        }
+        syncReason = empty ? "tag_empty" : observed === cardHash ? "verified_match" : "tag_modified";
       }
+    } else if (rec.needsCheck) {
+      syncReason = "read_error";
+    } else if (cardHash !== rec.ndefHash) {
+      syncReason = "card_updated";
     }
+    if (!cardHash) syncReason = "no_payload";
+    const outOfSync = Boolean(cardHash && cardHash !== rec.ndefHash && syncReason !== "read_error");
     return { ...rec, card, outOfSync, syncReason };
   }
 
@@ -222,7 +250,7 @@ export function createProAutomationController(ctx) {
     const cardsList = getCards();
     for (const rec of entries) {
       const card = cardsList.find((c) => c.id === rec.cardId);
-      const outOfSync = Boolean(card && card.ndefBase64 && simpleHash(card.ndefBase64) !== rec.ndefHash);
+      const outOfSync = Boolean(!rec.needsCheck && card?.ndefBase64 && simpleHash(card.ndefBase64) !== rec.ndefHash);
       const row = document.createElement("div");
       row.className = "asset-row";
 
@@ -234,6 +262,8 @@ export function createProAutomationController(ctx) {
         timeText: fmtShortTime(rec.writtenAt),
         outOfSync,
         cardMissing: !card,
+        noPayload: !card?.ndefBase64,
+        needsCheck: rec.needsCheck,
       });
 
       const actions = document.createElement("div");
@@ -260,8 +290,7 @@ export function createProAutomationController(ctx) {
       rmBtn.textContent = "解绑";
       rmBtn.addEventListener("click", () => {
         delete stickerAssets[rec.tagUid];
-        saveJson(ASSET_TRACK_KEY, stickerAssets);
-        renderStickerAssets();
+        persistAssets();
       });
       actions.append(rmBtn);
 
@@ -418,7 +447,7 @@ export function createProAutomationController(ctx) {
     resetMultiEditorState,
     renderUidAutoRules,
     handleUidAutoTag,
-    recordStickerWrite,
+    recordStickerOutcome,
     lookupStickerAsset,
     renderStickerAssets,
     refreshHceDebugUi,

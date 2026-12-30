@@ -21,6 +21,7 @@ import java.net.Socket
 import java.net.SocketOption
 import java.net.SocketAddress
 import java.net.URL
+import java.util.UUID
 import java.util.function.BiFunction
 import javax.net.ssl.HandshakeCompletedListener
 import javax.net.ssl.HostnameVerifier
@@ -45,7 +46,7 @@ class CardImageStore(private val context: Context) {
 
     fun resolveSafeFile(fileName: String): File? {
         val clean = fileName.trim()
-        if (!SAFE_NAME_REGEX.matches(clean)) return null
+        if (!isSafeImageFileName(clean)) return null
         val file = File(bgDir, clean)
         return if (file.isFile) file else null
     }
@@ -159,13 +160,13 @@ class CardImageStore(private val context: Context) {
             throw t
         }
 
-        val fileName = "bg_${System.currentTimeMillis()}_${(1000..9999).random()}.jpg"
+        val fileName = "bg_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(12)}.jpg"
         val outFile = File(bgDir, fileName)
         return try {
-            var compressed = false
-            FileOutputStream(outFile).use { fos ->
-                compressed = finalBmp.compress(Bitmap.CompressFormat.JPEG, 86, fos)
+            val compressed = FileOutputStream(outFile).use { fos ->
+                val ok = finalBmp.compress(Bitmap.CompressFormat.JPEG, 86, fos)
                 fos.flush()
+                ok
             }
             if (!compressed || outFile.length() <= 0L) {
                 outFile.delete()
@@ -317,7 +318,12 @@ class CardImageStore(private val context: Context) {
     companion object {
         private const val TARGET_WIDTH = 960
         private const val TARGET_HEIGHT = 605
-        private val SAFE_NAME_REGEX = Regex("^[a-zA-Z0-9._-]+$")
+        private val SAFE_NAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+        internal fun isSafeImageFileName(fileName: String): Boolean {
+            val clean = fileName.trim()
+            return SAFE_NAME_REGEX.matches(clean) && !clean.contains("..")
+        }
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
 
@@ -372,8 +378,23 @@ class CardImageStore(private val context: Context) {
                     val v4 = InetAddress.getByAddress(b.copyOfRange(2, 6))
                     if (isBlockedNetworkAddress(v4)) return true
                 }
+                // Block Teredo (2001:0000::/32), Documentation (2001:db8::/32), and NAT64 local-use (64:ff9b:1::/48)
+                val b2 = b[2].toInt() and 0xFF
+                val b3 = b[3].toInt() and 0xFF
+                val b4 = b[4].toInt() and 0xFF
+                val b5 = b[5].toInt() and 0xFF
+                if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) return true
+                if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0D && b3 == 0xB8) return true
+                if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B && b4 == 0x00 && b5 == 0x01) return true
+                // Check IPv4-translated (::ffff:0:0:0/96)
+                if ((0..7).all { b[it].toInt() == 0 } && (b[8].toInt() and 0xFF) == 0xFF &&
+                    (b[9].toInt() and 0xFF) == 0xFF && b[10].toInt() == 0 && b[11].toInt() == 0
+                ) {
+                    val v4 = InetAddress.getByAddress(b.copyOfRange(12, 16))
+                    if (isBlockedNetworkAddress(v4)) return true
+                }
                 // Check NAT64 (64:ff9b::/96) embedded IPv4
-                if (b0 == 0x00 && b1 == 0x64 && (b[2].toInt() and 0xFF) == 0xFF && (b[3].toInt() and 0xFF) == 0x9B &&
+                if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B &&
                     (4..11).all { b[it].toInt() == 0 }
                 ) {
                     val v4 = InetAddress.getByAddress(b.copyOfRange(12, 16))

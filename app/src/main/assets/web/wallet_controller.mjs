@@ -4,7 +4,7 @@
  */
 import { computeNearestSlotIndex } from "./layouts.mjs";
 import { syncWalletEmulationBadges } from "./wallet.mjs";
-import { bridge, hwState } from "./nfc.mjs";
+import { hwState } from "./nfc.mjs";
 import { logError } from "./storage.mjs";
 import {
   applyCardBgStyle,

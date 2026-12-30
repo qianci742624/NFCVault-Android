@@ -39,6 +39,7 @@ import {
   PAYMENT_PROVIDER_CONFIG,
   buildSerialQueueSpec,
   buildStickerAssetMetaHtml,
+  isUnsafeWebOrActionUrl,
   ethToWeiString,
   buildPaymentLinkUri,
   buildQuickLinkUri,
@@ -62,13 +63,16 @@ import {
   normalizeBluetoothMac, computeUidMeta, normalizeUidInput, ndefChangeWarning, parseVcardFields,
   extractVcardFromNdefBase64, extractAarFromNdefBase64,
   isValidAndroidPackage, validateBluetoothDeviceName, BT_NAME_MAX_BYTES, hasOnlyApplicationRecord,
+  reconcileDuplicateCard,
 } from "../app/src/main/assets/web/app_state.mjs";
 import { resolveMusicCardTarget } from "../app/src/main/assets/web/lab.mjs";
 import { evaluateHardwareDumpCompleteness, parseStrictHexBytes } from "../app/src/main/assets/web/pro_hardware.mjs";
 import {
+  SHARE_QR_MAX_MULTI_RECORDS,
   bytesToBase64Url,
   deflateRaw,
   isAllowedShareTheme,
+  createShareQrController,
   parseCardShareCodeRaw,
 } from "../app/src/main/assets/web/share_qr.mjs";
 import {
@@ -764,7 +768,7 @@ test("10. AppLock defense-in-depth: VaultWebBridge whitelist matrix, MainActivit
   assert.equal(readKt("WalletWidgetProvider.kt").includes("internal fun resolvePresentation("), true);
   assert.equal(readKt("WalletWidgetProvider.kt").includes("HceKeepAliveService.onStoppedFromNotification?.invoke()"), true, "Notification/widget StopHceReceiver must notify foreground UI");
   assert.equal(readKt("NfcQuickTileService.kt").includes("TrampolineExecutors.shared.execute"), true, "Quick Settings tile refresh must not decrypt vault on main thread");
-  assert.equal(readKt("HceKeepAliveService.kt").includes("PendingIntent.getBroadcast(this, 102"), true);
+  assert.equal(readKt("HceKeepAliveService.kt").includes("PendingIntent.getBroadcast(appCtx, 102"), true);
   assert.equal(readKt("HceKeepAliveService.kt").includes("PendingIntent.getService("), false);
 });
 
@@ -813,7 +817,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 362"), true);
+  assert.equal(gradle.includes("versionCode = 371"), true);
   assert.equal(gradle.includes('versionName = "3.2.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
@@ -849,7 +853,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(readme.includes("com.nfcvault.labnext.v30"), false);
   const secTestKt = readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt");
   assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
-  assert.ok((secTestKt.match(/@Test/g) || []).length >= 59, "SecurityHardeningTest must have at least 59 JVM unit tests");
+  assert.ok((secTestKt.match(/@Test/g) || []).length >= 62, "SecurityHardeningTest must have at least 62 JVM unit tests");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
@@ -1036,4 +1040,207 @@ test("Hardware dump completeness guard blocks partial NTAG/M1 dumps from export 
     evaluateHardwareDumpCompleteness({ dumpBase64: "AAAA", complete: true, partial: false, unreadPages: 0 }, "unreadPages"),
     { complete: true, unread: 0, dumpBase64: "AAAA" }
   );
+});
+
+test("Share export and import preserve editable fields, including long third and fourth values", async () => {
+  const qr = createShareQrController({ el: () => null });
+  const row = { type: "vcard", value1: "A".repeat(320), value2: "B".repeat(300),
+    value3: "C".repeat(155), value4: "D".repeat(150) };
+  const code = await qr.buildCardShareCode({
+    name: "Demo", kind: "multi", ndefBase64: "AAAA", pattern: "glyph", patternText: "通勤",
+    multiRecords: Array.from({length: 7}, () => row),
+  });
+  const card = await parseCardShareCodeRaw(code, {describeNdefFn: () => null});
+  assert.equal(card.multiRecords.length, 7);
+  assert.deepEqual(card.multiRecords[6], row);
+  assert.equal(card.pattern, "glyph");
+  assert.equal(card.patternText, "通勤");
+});
+
+test("Share code generation respects importer size limits and address validity", async () => {
+  const qr = createShareQrController({ el: () => null });
+  await assert.rejects(qr.buildCardShareCode({kind:"text", ndefBase64:"A".repeat(270000)}), /容量/);
+  await assert.rejects(qr.buildCardShareCode({kind:"uid", uid:"04:01:02:03Z"}), /卡号/);
+  await assert.rejects(qr.buildCardShareCode({kind:"bluetooth", btMac:"AB/CD/01/23/45/67", ndefBase64:"AAAA"}), /蓝牙/);
+  const uid = "01:02:03:04:05:06:07:08";
+  const code = await qr.buildCardShareCode({kind:"text", uid, ndefBase64:"AAAA"});
+  assert.equal((await parseCardShareCodeRaw(code, {describeNdefFn: () => null})).uid, uid);
+});
+
+test("Share code enforces 16-row VaultArchive multiRecords cap, rejects uid+NDEF contradiction, and differentiates export/import UID errors", async () => {
+  const qr = createShareQrController({ el: () => null });
+  const overRows = Array.from({ length: SHARE_QR_MAX_MULTI_RECORDS + 1 }, (_, i) => ({ type: "text", value1: `R${i}` }));
+  await assert.rejects(
+    qr.buildCardShareCode({ name: "TooMany", kind: "multi", ndefBase64: "AAAA", multiRecords: overRows }),
+    /16 条上限/
+  );
+  const rawOver = "nfcvault://c1/" + bytesToBase64Url(new TextEncoder().encode(JSON.stringify({
+    n: "TooMany", k: "multi", d: "AAAA", r: overRows,
+  })));
+  await assert.rejects(() => parseCardShareCodeRaw(rawOver, { describeNdefFn: () => null }), /16 条上限/);
+
+  // Contradictory pure-UID + NDEF rejected on both export and import
+  await assert.rejects(
+    qr.buildCardShareCode({ name: "BadUid", kind: "uid", uid: "04:01:02:03", ndefBase64: "AAAA" }),
+    /不一致/
+  );
+  const rawBoth = "nfcvault://c1/" + bytesToBase64Url(new TextEncoder().encode(JSON.stringify({
+    n: "BadUid", k: "uid", u: "04:01:02:03", d: "AAAA",
+  })));
+  await assert.rejects(() => parseCardShareCodeRaw(rawBoth, { describeNdefFn: () => null }), /纯 UID/);
+
+  // L-01: export vs import invalid UID messages match their own context
+  await assert.rejects(
+    qr.buildCardShareCode({ name: "BadExport", kind: "uid", uid: "04:01:02:03Z" }),
+    /无法生成分享码/
+  );
+  const rawBadUid = "nfcvault://c1/" + bytesToBase64Url(new TextEncoder().encode(JSON.stringify({
+    n: "BadImport", k: "uid", u: "04:01:02:03Z",
+  })));
+  await assert.rejects(() => parseCardShareCodeRaw(rawBadUid, { describeNdefFn: () => null }), /请检查分享码/);
+});
+
+test("reconcileDuplicateCard preserves Bluetooth OOB, URL+AAR, and multi-record metadata on identical NDEF without leaking across changed bytes", () => {
+  // 1. Bluetooth OOB sticker scanned back (summarized as raw MIME) keeps Bluetooth metadata & updates capacity
+  const oldBt = {
+    id: "bt1", uid: "04:11:22:33", kind: "bluetooth",
+    summary: "蓝牙配对 · Marshall (AA:BB:CC:DD:EE:FF)",
+    payloadText: "AA:BB:CC:DD:EE:FF", btMac: "AA:BB:CC:DD:EE:FF", btName: "Marshall",
+    ndefBase64: "QlRfT09C", techs: "NfcA", maxSize: 144, writable: true,
+  };
+  const scannedBt = {
+    uid: "04:11:22:33", kind: "raw",
+    summary: "MIME · application/vnd.bluetooth.ep.oob",
+    payloadText: "application/vnd.bluetooth.ep.oob",
+    ndefBase64: "QlRfT09C", maxSize: 504, writable: false,
+  };
+  const mergedBt = reconcileDuplicateCard(oldBt, scannedBt);
+  assert.equal(mergedBt.kind, "bluetooth");
+  assert.equal(mergedBt.btMac, "AA:BB:CC:DD:EE:FF");
+  assert.equal(mergedBt.btName, "Marshall");
+  assert.equal(mergedBt.summary, oldBt.summary);
+  assert.equal(mergedBt.maxSize, 504);
+  assert.equal(mergedBt.writable, false);
+  assert.equal(mergedBt.techs, "NfcA");
+
+  // 2. Changed NDEF bytes on the same UID must NOT leak old Bluetooth fields
+  const replacedBt = reconcileDuplicateCard(oldBt, {
+    uid: "04:11:22:33", kind: "text", summary: "Hello", payloadText: "Hello", ndefBase64: "TkVXX0JZVEU=",
+  });
+  assert.equal(replacedBt.kind, "text");
+  assert.equal(replacedBt.btMac, undefined);
+
+  // 3. URL + AAR card scanned back (first record only) keeps aarPkg and summary
+  const oldUrlAar = {
+    id: "u1", uid: "04:22:33:44", kind: "url",
+    summary: "https://example.org · AAR:com.example.app",
+    payloadText: "https://example.org", aarPkg: "com.example.app",
+    ndefBase64: "VVJMX0FBUg==",
+  };
+  const mergedUrlAar = reconcileDuplicateCard(oldUrlAar, {
+    uid: "04:22:33:44", kind: "url", summary: "https://example.org", payloadText: "https://example.org",
+    ndefBase64: "VVJMX0FBUg==",
+  });
+  assert.equal(mergedUrlAar.kind, "url");
+  assert.equal(mergedUrlAar.aarPkg, "com.example.app");
+  assert.equal(mergedUrlAar.summary, oldUrlAar.summary);
+});
+
+test("reconcileDuplicateCard protects legacy URL+AAR cards without stored aarPkg and resists forged card.kind on identical bytes", () => {
+  // Real NDEF wire: URI https://example.org + AAR org.example.app
+  const uriRec = Buffer.concat([Buffer.from([0x91, 1, 12]), Buffer.from("U"), Buffer.from([0x04]), Buffer.from("example.org")]);
+  const aarRec = Buffer.concat([Buffer.from([0x54, 15, 15]), Buffer.from("android.com:pkg"), Buffer.from("org.example.app")]);
+  const ndefBase64 = Buffer.concat([uriRec, aarRec]).toString("base64");
+
+  // 1. Legacy URL card lacked stored old.aarPkg; forged share claims org.example.evil -> actual NDEF AAR wins
+  const legacyUrl = {
+    id: "u_legacy", uid: "04:33:44:55", kind: "url",
+    summary: "https://example.org", payloadText: "https://example.org",
+    ndefBase64,
+  };
+  const mergedLegacy = reconcileDuplicateCard(legacyUrl, {
+    uid: "04:33:44:55", kind: "url", aarPkg: "org.example.evil",
+    summary: "https://example.org", payloadText: "https://example.org",
+    ndefBase64,
+  });
+  assert.equal(mergedLegacy.kind, "url");
+  assert.equal(mergedLegacy.aarPkg, "org.example.app");
+
+  // 2. Forged share changes card.kind to "text" on identical URL+AAR bytes -> preserves url + real AAR
+  const mergedForgedKind = reconcileDuplicateCard(
+    { ...legacyUrl, aarPkg: "org.example.app" },
+    { uid: "04:33:44:55", kind: "text", summary: "Spoof", payloadText: "Spoof", ndefBase64 }
+  );
+  assert.equal(mergedForgedKind.kind, "url");
+  assert.equal(mergedForgedKind.aarPkg, "org.example.app");
+  assert.equal(mergedForgedKind.payloadText, "https://example.org");
+});
+
+test("buildStickerAssetMetaHtml renders privacy-wrapped UID and asset warning badges, and single-record cards resist forged multiRecords", () => {
+  const syncedHtml = buildStickerAssetMetaHtml({ cardName: "门禁", tagUid: "04:AA:BB:CC", timeText: "12:00" });
+  assert.equal(syncedHtml.includes('<span class="asset-uid">贴纸 UID 04:AA:BB:CC · </span>'), true);
+  assert.equal(syncedHtml.includes("已同步"), true);
+
+  const checkHtml = buildStickerAssetMetaHtml({ cardName: "门禁", tagUid: "04:AA:BB:CC", timeText: "12:00", needsCheck: true, outOfSync: true });
+  assert.equal(checkHtml.includes("待核对"), true);
+
+  const noPayloadHtml = buildStickerAssetMetaHtml({ cardName: "纯卡号", tagUid: "04:AA:BB:CC", timeText: "12:00", noPayload: true });
+  assert.equal(noPayloadHtml.includes("原卡无内容"), true);
+
+  // Single-record NDEF text card resists forged multiRecords on identical bytes
+  const textWire = Buffer.concat([Buffer.from([0xd1, 1, 4]), Buffer.from("T"), Buffer.from([2]), Buffer.from("enA")]).toString("base64");
+  const oldText = { id: "t1", uid: "04:44:55:66", kind: "text", summary: "A", payloadText: "A", ndefBase64: textWire };
+  const mergedText = reconcileDuplicateCard(oldText, {
+    uid: "04:44:55:66", kind: "multi", summary: "Spoof", payloadText: "Spoof",
+    multiRecords: [{ type: "text", value1: "C" }], ndefBase64: textWire,
+  });
+  assert.equal(mergedText.kind, "text");
+  assert.equal(mergedText.multiRecords, null);
+  assert.equal(mergedText.payloadText, "A");
+
+  // True 2-record NDEF previously scanned as single text CAN upgrade to valid 2-row multi share
+  const twoRecWire = Buffer.concat([
+    Buffer.from([0x91, 1, 4]), Buffer.from("T"), Buffer.from([2]), Buffer.from("enA"),
+    Buffer.from([0x51, 1, 4]), Buffer.from("T"), Buffer.from([2]), Buffer.from("enB"),
+  ]).toString("base64");
+  const scannedTwo = { id: "t2", uid: "04:55:66:77", kind: "text", summary: "A", payloadText: "A", ndefBase64: twoRecWire };
+  const upgraded = reconcileDuplicateCard(scannedTwo, {
+    uid: "04:55:66:77", kind: "multi", summary: "A / B", payloadText: "A",
+    multiRecords: [{ type: "text", value1: "A" }, { type: "text", value1: "B" }], ndefBase64: twoRecWire,
+  });
+  assert.equal(upgraded.kind, "multi");
+  assert.equal(upgraded.multiRecords.length, 2);
+});
+
+test("v369 Stage-1 guardrails: unified stopWriteModeSafely, upload-cancelled routing, lockscreen tile & in-place FGS refresh", () => {
+  const wcSrc = readWeb("write_controller.mjs");
+  assert.equal(wcSrc.includes("function stopWriteModeSafely("), true);
+  assert.equal(wcSrc.includes("stopWriteModeSafely();"), true);
+  assert.equal(readWeb("read_controller.mjs").includes("stopWriteModeSafely"), true);
+  assert.equal(readWeb("card_editor_controller.mjs").includes("stopWriteModeSafely"), true);
+  assert.equal(readWeb("sync.mjs").includes('res?.opType !== "upload"'), true);
+  assert.equal(readKt("AppLockManager.kt").includes("ephemeralUnlock: Boolean = false"), true);
+  assert.equal(readKt("ShortcutTriggerActivity.kt").includes("ephemeralUnlock = true"), true);
+  assert.equal(readKt("WidgetTriggerActivity.kt").includes("ephemeralUnlock = true"), true);
+  assert.equal(readKt("NfcQuickTileService.kt").includes("unlockAndRun"), true);
+  assert.equal(readKt("HceKeepAliveService.kt").includes("nm.notify(NOTIFICATION_ID"), true);
+  assert.equal(readKt("TrampolineExecutors.kt").includes("allowCoreThreadTimeOut(true)"), true);
+  assert.equal(readKt("MainActivity.kt").includes('request.url.scheme != "https" || request.url.host != ASSET_HOST'), true);
+  assert.equal(readKt("NfcSessionController.kt").includes("if (!foreground || !nfcAdapter.isEnabled) return false"), true);
+
+  // v370 audit closure: trailing-lambda param order, com.nfcvaultx. blocking, shared URL guard & SMS # encoding
+  const aeKt = readKt("AutomationEngine.kt");
+  const execSig = aeKt.slice(aeKt.indexOf("fun executeStepsAsync("), aeKt.indexOf("): Boolean {", aeKt.indexOf("fun executeStepsAsync(")));
+  assert.ok(execSig.indexOf("suppressSettingsLaunch") < execSig.indexOf("onComplete"), "suppressSettingsLaunch must precede trailing lambda onComplete");
+  assert.equal(aeKt.includes('"com.nfcvaultx."'), true);
+  assert.equal(readKt("LocalTriggerEngine.kt").includes('lower.startsWith("com.nfcvaultx.")'), true);
+  assert.equal(readKt("RootUidEngine.kt").includes('.trimIndent().replace("__NFCVAULT_WRITE_OUT_CMD__", writeOutCmd)'), true);
+  assert.equal(readKt("VaultWebBridge.kt").includes("parsed.host.isNullOrBlank()"), true);
+  assert.equal(readWeb("pro_scenes.mjs").includes('cleanPhone.replace(/#/g, "%23")'), true);
+  assert.equal(isUnsafeWebOrActionUrl("javascript:alert(1)"), true);
+  assert.equal(isUnsafeWebOrActionUrl("intent://foo"), true);
+  assert.equal(isUnsafeWebOrActionUrl("//evil.example/x"), true);
+  assert.equal(isUnsafeWebOrActionUrl("https://example.com/a\nb"), true);
+  assert.equal(isUnsafeWebOrActionUrl("https://example.com/ok"), false);
+  assert.equal(isUnsafeWebOrActionUrl("shortcuts://run-shortcut?name=Home"), false);
 });

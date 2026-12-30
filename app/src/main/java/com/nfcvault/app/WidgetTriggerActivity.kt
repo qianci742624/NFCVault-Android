@@ -48,7 +48,8 @@ class WidgetTriggerActivity : AppCompatActivity() {
                 onDenied = { reason, _ ->
                     Toast.makeText(applicationContext, reason, Toast.LENGTH_SHORT).show()
                     finishCleanly()
-                }
+                },
+                ephemeralUnlock = true,
             )
         } else {
             executeProtectedAction(cardId, appLock)
@@ -90,18 +91,25 @@ class WidgetTriggerActivity : AppCompatActivity() {
         val name = target.optString("name", "NFC 卡片").ifBlank { "NFC 卡片" }
         val maskToast = unlockedByTrampoline || appLock.requiresUnlockForAction(isSafeDeactivation = false)
         if (kind == "auto") {
-            val launched = AutomationEngine.executeByCardId(applicationContext, store, cardId, widgetExecutor) { res ->
+            val appCtx = applicationContext
+            val launched = AutomationEngine.executeByCardId(
+                appCtx,
+                store,
+                cardId,
+                widgetExecutor,
+                suppressSettingsLaunch = maskToast,
+            ) { res ->
                 val msg = if (maskToast) {
                     if (res.optBoolean("ok")) "已触发组合自动化任务" else "组合自动化任务执行受限"
                 } else {
                     res.optString("message", "已触发「$name」")
                 }
-                Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+                Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
             }
             if (!launched) {
-                Toast.makeText(applicationContext, "未找到有效的自动化步骤", Toast.LENGTH_SHORT).show()
+                Toast.makeText(appCtx, "未找到有效的自动化步骤", Toast.LENGTH_SHORT).show()
             }
-            WalletWidgetProvider.requestUpdate(applicationContext)
+            WalletWidgetProvider.requestUpdate(appCtx)
         } else {
             val currentActive = store.getActiveHceCardId()
             val ndef = target.optString("ndefBase64", "")

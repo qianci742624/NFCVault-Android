@@ -19,6 +19,7 @@ import {
   summarizeSerialQueue,
   transitionSerialQueue,
   buildStickerAssetMetaHtml,
+  isUnsafeWebOrActionUrl,
   ethToWeiString,
   buildPaymentLinkUri,
   buildQuickLinkUri,
@@ -41,6 +42,7 @@ export {
   summarizeSerialQueue,
   transitionSerialQueue,
   buildStickerAssetMetaHtml,
+  isUnsafeWebOrActionUrl,
   ethToWeiString,
   buildPaymentLinkUri,
   buildQuickLinkUri,
@@ -440,6 +442,7 @@ export function createProToolsController(ctx) {
     stopProTools,
     stopLabTools,
     stopWriteAndScanBeforeTools,
+    recordStickerOutcome: (...args) => sub.automation?.recordStickerOutcome?.(...args),
     setSerialActive: (on) => { serialActive = Boolean(on); },
   });
 
@@ -463,6 +466,9 @@ export function createProToolsController(ctx) {
         if (ok || (res?.partial && Array.isArray(res?.pages))) sub.hardware?.renderNtagPages?.(res);
       } else if (tool === "ntag_write_page" || tool === "ntag_write_dump") {
         setStatus("ntag-page-status", msg, ok ? "ok" : "error");
+        if (ok && res?.uid) {
+          sub.automation?.recordStickerOutcome?.({ uid: res.uid, ok: false, written: true, verified: false }, tool);
+        }
       } else if (tool === "m1_read") {
         setStatus("m1-status", msg, ok ? "ok" : "error");
         if (ok || (res?.partial && Array.isArray(res?.sectors))) sub.hardware?.renderM1Result?.(res);
@@ -564,7 +570,7 @@ export function createProToolsController(ctx) {
     renderReadTransitCard: (res) => sub.transit?.renderReadTransitCard?.(res),
     buildTransitCardName: (res) => sub.transit?.buildTransitCardName?.(res) || "智能卡",
     clearTransitQueryUi: () => sub.transit?.clearTransitQueryUi?.(),
-    recordStickerWrite: (uid, card) => sub.automation?.recordStickerWrite?.(uid, card),
+    recordStickerOutcome: (...args) => sub.automation?.recordStickerOutcome?.(...args),
     lookupStickerAsset: (uid, live) => sub.automation?.lookupStickerAsset?.(uid, live) || null,
     renderStickerAssets: () => sub.automation?.renderStickerAssets?.(),
     refreshHceDebugUi: () => sub.automation?.refreshHceDebugUi?.(),

@@ -7,7 +7,6 @@ import { bridge } from "./nfc.mjs";
 import { logError } from "./storage.mjs";
 import {
   BT_NAME_MAX_BYTES,
-  CARD_THEMES,
   CARD_THEME_HEX,
   copyTextFallback,
   describeCardNdef,
@@ -16,12 +15,14 @@ import {
   isHexColor,
   isValidAndroidPackage,
   kindLabel,
+  normalizeCardPattern,
   normalizeBluetoothMac,
-  normalizeUidInput,
+  normalizeTagUid,
 } from "./app_state.mjs";
 
 export const SHARE_QR_MAX_ENCODED_BYTES = 32 * 1024;
 export const SHARE_QR_MAX_DECOMPRESSED_BYTES = 256 * 1024;
+export const SHARE_QR_MAX_MULTI_RECORDS = 16;
 export const SHARE_QR_ALLOWED_KINDS = Object.freeze([
   "url", "text", "wifi", "uid", "bluetooth", "vcard", "multi", "raw",
 ]);
@@ -113,6 +114,45 @@ export async function inflateRawBounded(bytes, maxOutputBytes = SHARE_QR_MAX_DEC
   return out;
 }
 
+// Keep editable fields intact. The byte limits and VaultArchive 16-row cap apply.
+function shareRecords(rows, compact = false) {
+  if (!Array.isArray(rows)) return null;
+  if (rows.length > SHARE_QR_MAX_MULTI_RECORDS) {
+    throw new Error(`复合记录数量超过 ${SHARE_QR_MAX_MULTI_RECORDS} 条上限，请改用备份迁移`);
+  }
+  return rows.map(row => {
+    const type = String(row?.type || "").toLowerCase();
+    if (!SHARE_QR_ALLOWED_MULTI_TYPES.includes(type)) throw new Error("复合记录类型不支持，请改用备份迁移");
+    const rec = {
+      type,
+      value1: String(row.value1 ?? ""),
+      value2: String(row.value2 ?? ""),
+    };
+    if (!compact || row.value3) rec.value3 = String(row.value3 ?? "");
+    if (!compact || row.value4) rec.value4 = String(row.value4 ?? "");
+    return rec;
+  });
+}
+
+function shareUid(raw, kind, isExport = false) {
+  const uid = String(raw ?? "").trim();
+  if (kind !== "uid" && !uid) return "";
+  const parsed = normalizeTagUid(uid, kind === "uid" ? null : uid);
+  if (!parsed.ok || !parsed.uid) {
+    throw new Error(isExport ? "卡片卡号格式无效，无法生成分享码" : "卡号格式无效，请检查分享码");
+  }
+  return parsed.uid;
+}
+
+function shareMac(value) {
+  if (!value) return "";
+  const mac = normalizeBluetoothMac(value);
+  if (!mac) throw new Error("蓝牙地址格式无效");
+  return mac.match(/../g).join(":");
+}
+
+const glyphText = text => [...String(text || "").trim()].slice(0, 2).join("");
+
 export async function parseCardShareCodeRaw(raw, {
   describeNdefFn = describeCardNdef,
   maxDecompressedBytes = SHARE_QR_MAX_DECOMPRESSED_BYTES,
@@ -138,13 +178,17 @@ export async function parseCardShareCodeRaw(raw, {
     throw new Error("分享码缺少卡号或 NDEF 数据");
   }
   const kind = SHARE_QR_ALLOWED_KINDS.includes(data.k) ? data.k : (data.d ? "text" : "uid");
-  const rawUid = data.u ? String(data.u) : "";
-  const uidRes = rawUid ? normalizeUidInput(rawUid) : { ok: true, uid: "" };
-  const uid = uidRes.ok ? uidRes.uid : "";
   const ndefBase64 = data.d ? String(data.d).trim() : "";
-  if (!uid && !ndefBase64) {
-    throw new Error("分享码卡号格式无效且缺少 NDEF 数据");
+  let uid = "";
+  try {
+    uid = shareUid(data.u, kind);
+  } catch (err) {
+    // Keep 362's recovery rule for bad optional metadata on NDEF cards.
+    if (kind === "uid" || !ndefBase64) throw err;
   }
+  if (kind === "uid" && ndefBase64) throw new Error("纯 UID 分享码不能同时包含 NDEF 内容");
+  if (kind !== "uid" && !ndefBase64) throw new Error("分享码缺少 NDEF 数据");
+  const pattern = data.pattern == null ? undefined : normalizeCardPattern(data.pattern);
   let payloadText = "";
   let wifiPass = "";
   let summary = data.m ? String(data.m).slice(0, 240) : "";
@@ -161,36 +205,34 @@ export async function parseCardShareCodeRaw(raw, {
   const theme = isAllowedShareTheme(rawTheme)
     ? (isHexColor(rawTheme) ? rawTheme.toLowerCase() : rawTheme)
     : "glacier";
-  const rawAar = data.p ? String(data.p).trim().slice(0, 128) : "";
+  const rawAar = data.p ? String(data.p).trim() : "";
   const aarPkg = isValidAndroidPackage(rawAar) ? rawAar : "";
   const cleanBtMac = Array.isArray(data.b) && data.b[0] ? normalizeBluetoothMac(data.b[0]) : "";
   const btMac = cleanBtMac ? cleanBtMac.replace(/(..)(?=.)/g, "$1:") : "";
   const btName = Array.isArray(data.b) && data.b[1]
     ? truncateUtf8Bytes(String(data.b[1]).trim(), BT_NAME_MAX_BYTES)
     : "";
-  const filteredMultiRecords = Array.isArray(data.r)
-    ? data.r.slice(0, 6)
-        .filter((x) => x && typeof x === "object" && SHARE_QR_ALLOWED_MULTI_TYPES.includes(String(x.type || "").toLowerCase()))
-        .map((x) => ({
-          type: String(x.type).toLowerCase(),
-          value1: String(x.value1 || "").slice(0, 256),
-          value2: String(x.value2 || "").slice(0, 256),
-          value3: String(x.value3 || "").slice(0, 128),
-          value4: String(x.value4 || "").slice(0, 128),
-        }))
-    : [];
+  const rows = Array.isArray(data.r) ? data.r : [];
+  if (rows.length > SHARE_QR_MAX_MULTI_RECORDS) {
+    throw new Error(`分享码复合记录超过 ${SHARE_QR_MAX_MULTI_RECORDS} 条上限`);
+  }
+  const allowed = rows.filter(row => SHARE_QR_ALLOWED_MULTI_TYPES.includes(String(row?.type || "").toLowerCase()));
+  const incomplete = allowed.length !== rows.length || data.incomplete === true;
   return {
     id: generateCardId(),
     name: String(data.n || "导入的卡片").slice(0, 60),
     kind,
     theme,
+    pattern,
+    patternText: pattern === "glyph" ? glyphText(data.patternText) : "",
     uid,
     sak: data.s ? String(data.s).slice(0, 8) : "",
     atqa: data.a ? String(data.a).slice(0, 12) : "",
     aarPkg,
     btMac,
     btName,
-    multiRecords: filteredMultiRecords.length > 0 ? filteredMultiRecords : null,
+    multiRecords: allowed.length ? shareRecords(allowed) : null,
+    ...(incomplete ? { incompleteMulti: true } : {}),
     ndefBase64,
     payloadText,
     wifiPass,
@@ -235,24 +277,26 @@ export function createShareQrController(ctx) {
     const payload = { n: String(card.name || "NFC 卡片").slice(0, 60) };
     if (card.theme) payload.t = card.theme;
     if (card.kind) payload.k = card.kind;
-    if (card.uid) payload.u = card.uid;
+    if (card.pattern) {
+      payload.pattern = normalizeCardPattern(card.pattern);
+      if (payload.pattern === "glyph") payload.patternText = glyphText(card.patternText);
+    }
+    if (card.kind === "uid" && card.ndefBase64) throw new Error("卡片类型与内容不一致，请先核对卡片");
+    const uid = shareUid(card.uid, card.kind, true);
+    if (uid) payload.u = uid;
+    if (card.kind !== "uid" && !card.ndefBase64) throw new Error("卡片缺少 NDEF 数据");
     if (card.sak) payload.s = card.sak;
     if (card.atqa) payload.a = card.atqa;
-    if (card.aarPkg) payload.p = String(card.aarPkg).trim().slice(0, 128);
-    if (card.kind === "bluetooth" && (card.btMac || card.btName)) {
-      payload.b = [String(card.btMac || "").trim().slice(0, 17), String(card.btName || "").trim().slice(0, 48)];
+    if (card.incompleteMulti) payload.incomplete = true;
+    if (card.aarPkg) {
+      if (!isValidAndroidPackage(card.aarPkg)) throw new Error("应用包名格式有误");
+      payload.p = String(card.aarPkg).trim();
     }
-    if (Array.isArray(card.multiRecords) && card.multiRecords.length > 0) {
-      payload.r = card.multiRecords.slice(0, 6).map((x) => {
-        const rec = {
-          type: String(x?.type || "url").slice(0, 16),
-          value1: String(x?.value1 || "").slice(0, 256),
-          value2: String(x?.value2 || "").slice(0, 256),
-        };
-        if (x?.value3) rec.value3 = String(x.value3).slice(0, 128);
-        if (x?.value4) rec.value4 = String(x.value4).slice(0, 128);
-        return rec;
-      });
+    if (card.kind === "bluetooth" && (card.btMac || card.btName)) {
+      payload.b = [shareMac(card.btMac), String(card.btName || "").trim()];
+    }
+    if (Array.isArray(card.multiRecords) && card.multiRecords.length) {
+      payload.r = shareRecords(card.multiRecords, true);
     }
     if (card.ndefBase64) {
       payload.d = card.ndefBase64;
@@ -261,19 +305,33 @@ export function createShareQrController(ctx) {
     }
     if (card.hideInfo) payload.h = 1;
     const rawBytes = new TextEncoder().encode(JSON.stringify(payload));
+    const tooLarge = "内容超出分享码容量，请改用备份迁移";
+    if (rawBytes.length > SHARE_QR_MAX_DECOMPRESSED_BYTES) throw new Error(tooLarge);
     const plainCode = "nfcvault://c1/" + bytesToBase64Url(rawBytes);
     if (typeof CompressionStream === "function" && rawBytes.length > 90) {
       try {
         const zipped = await deflateRaw(rawBytes);
         const zipCode = "nfcvault://c2/" + bytesToBase64Url(zipped);
-        if (zipCode.length < plainCode.length) return zipCode;
+        if (zipped.length <= SHARE_QR_MAX_ENCODED_BYTES && zipCode.length < plainCode.length) return zipCode;
       } catch (err) { logError("app", err); }
     }
+    if (rawBytes.length > SHARE_QR_MAX_ENCODED_BYTES) throw new Error(tooLarge);
     return plainCode;
   }
 
   async function parseCardShareCode(raw) {
-    return parseCardShareCodeRaw(raw, { describeNdefFn: describeCardNdef });
+    return parseCardShareCodeRaw(raw, {
+      describeNdefFn(card) {
+        if (typeof bridge?.describeNdef !== "function") {
+          throw new Error("当前环境无法校验 NDEF，请在应用内导入");
+        }
+        const info = describeCardNdef(card);
+        if (!info || typeof info.kind !== "string" || !info.kind) {
+          throw new Error("分享码中的 NDEF 无法解析，未保存，请重新获取分享码");
+        }
+        return info;
+      },
+    });
   }
 
   async function showShareQr(card, backFn) {
@@ -311,6 +369,9 @@ export function createShareQrController(ctx) {
         copyBtn.textContent = "已复制分享码";
         showToast("已复制分享码");
         setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = "复制分享码"; }, 1600);
+      }).catch(() => {
+        copyBtn.textContent = "复制分享码";
+        showToast("复制失败，请重试或检查剪贴板权限", true);
       });
     }, "btn-primary");
     actions.append(
@@ -321,7 +382,14 @@ export function createShareQrController(ctx) {
     vaultBody.append(box);
   }
 
-  async function importShareCode(raw) {
+  let parsingShare = false;
+  async function importShareCode(raw, input = null) {
+    if (parsingShare) return;
+    parsingShare = true;
+    const reportError = msg => {
+      setQrImportStatus(msg, true);
+      showToast(msg, true);
+    };
     try {
       const candidate = await parseCardShareCode(raw);
       if (!candidate.theme || !isAllowedShareTheme(candidate.theme)) {
@@ -331,14 +399,18 @@ export function createShareQrController(ctx) {
         try { candidate.wifiPass = bridge?.extractWifiPass?.(candidate.ndefBase64) || ""; } catch (err) { logError("app", err); }
       }
       setQrImportStatus("", false);
-      if (appState.detail === "6") openDetail(null);
-      saveCandidate(candidate);
-      return true;
+      saveCandidate(candidate, {
+        preserveReadForm: true,
+        onSaveError: reportError,
+        onSaved() {
+          if (input && input.value.trim() === raw) input.value = "";
+          if (appState.detail === "6") openDetail(null);
+        },
+      });
     } catch (err) {
-      const msg = err?.message || "分享码无效";
-      setQrImportStatus(msg, true);
-      showToast(msg, true);
-      return false;
+      reportError(err?.message || "分享码无效");
+    } finally {
+      parsingShare = false;
     }
   }
 
@@ -399,8 +471,7 @@ export function createShareQrController(ctx) {
       setQrImportStatus("请先粘贴分享码", true);
       return showToast("请先粘贴分享码", true);
     }
-    const imported = await importShareCode(val);
-    if (imported && ta) ta.value = "";
+    await importShareCode(val, ta);
   });
 
   return {

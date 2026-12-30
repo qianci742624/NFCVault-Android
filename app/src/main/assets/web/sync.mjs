@@ -396,7 +396,7 @@ export function initSyncAndSecurity(ctx) {
   registerVaultEvents({
     onWebDavResult(res) {
       const resOpId = Number(res?.opId || 0);
-      const isDownloadOp = res?.opType === "download" || Boolean(res?.preview) || res?.merged !== undefined || Boolean(res?.cancelled);
+      const isDownloadOp = res?.opType === "download" || (res?.opType !== "upload" && (Boolean(res?.preview) || res?.merged !== undefined || Boolean(res?.cancelled)));
       if (!isDownloadOp) {
         if (!activeUploadId || resOpId !== activeUploadId) return;
         activeUploadId = 0;

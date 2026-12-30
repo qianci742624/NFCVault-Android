@@ -9,6 +9,7 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -56,8 +57,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             val process = ProcessBuilder("su", "-c", "sh")
                 .redirectErrorStream(false)
                 .start()
-            val outBuf = StringBuilder()
-            val errBuf = StringBuilder()
+            val outBuf = StringBuffer()
+            val errBuf = StringBuffer()
             val tOut = Thread({
                 try {
                     BufferedReader(InputStreamReader(process.inputStream)).useLines { lines ->
@@ -195,13 +196,24 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         }
     }
 
-    @Synchronized
     fun applyStaticUid(
         cardId: String,
         uidInput: String,
         sakHex: String = "",
         atqaHex: String = "",
         atsHex: String = ""
+    ): JSONObject {
+        return synchronized(suMountLock) {
+            applyStaticUidLocked(cardId, uidInput, sakHex, atqaHex, atsHex)
+        }
+    }
+
+    private fun applyStaticUidLocked(
+        cardId: String,
+        uidInput: String,
+        sakHex: String,
+        atqaHex: String,
+        atsHex: String
     ): JSONObject {
         val uidBytes = NdefCodec.parseHexUid(uidInput)
             ?: return failJson("UID 格式无效，请输入 4、7 或 10 字节（8、14 或 20 位）十六进制卡号。")
@@ -291,18 +303,17 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         val patchedText = patchNxpCoreConf(originalText, uidBytes, sakByte, atqaBytes, atsBytes, logs)
             ?: return failJson("配置文件中未解析到合法的 NXP_CORE_CONF 块，已中止写入。\n" + logs.joinToString("\n"))
 
-        val localStage = File(context.cacheDir, "patched_libnfc.conf")
         val wasNfcEnabled = NfcAdapter.getDefaultAdapter(context)?.isEnabled != false
-        val res = try {
-            localStage.writeText(patchedText, Charsets.UTF_8)
-            val quotedTarget = shellSingleQuote(targetPath)
-            val quotedPrev = shellSingleQuote(if (prevMounted != targetPath) prevMounted else "")
-            val quotedStage = shellSingleQuote(localStage.absolutePath)
-            val mountScript = buildApplyMountScript(quotedTarget, quotedPrev, quotedStage, restoreNfcOnFail = wasNfcEnabled)
-            runSu(mountScript, 18)
-        } finally {
-            localStage.delete()
-        }
+        val quotedTarget = shellSingleQuote(targetPath)
+        val quotedPrev = shellSingleQuote(if (prevMounted != targetPath) prevMounted else "")
+        val mountScript = buildApplyMountScript(
+            quotedTarget = quotedTarget,
+            quotedPrev = quotedPrev,
+            quotedStage = "''",
+            restoreNfcOnFail = wasNfcEnabled,
+            patchedConfContent = patchedText,
+        )
+        val res = runSu(mountScript, 18)
 
         if (res.exitCode != 0 || !res.stdout.contains("BIND_OK")) {
             invalidateCache()
@@ -327,8 +338,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         }
     }
 
-    @Synchronized
     fun restoreDefaultUid(): JSONObject {
+        synchronized(suMountLock) {
         val prevTarget = store.getActiveRootTargetPath()
         val target = if (prevTarget.isNotEmpty() && isValidConfigPath(prevTarget)) {
             prevTarget
@@ -397,6 +408,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                     "退出码: ${res.exitCode}\n" +
                     "状态: ${res.stdout.ifEmpty { res.stderr }}"
             )
+        }
         }
     }
 
@@ -497,8 +509,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             val span = findNxpCoreConfBlock(conf) ?: return null
             val rawBody = conf.substring(span.openBraceIdx + 1, span.closeBraceIdx)
             val strippedBody = rawBody
-                .replace(Regex("""/\*[\s\S]*?\*/"""), " ")
-                .replace(Regex("""(?m)(#|//).*$"""), " ")
+                .replace(Regex("""/\*[\s\S]*?\*/|(?m)(?:#|//).*$"""), " ")
             val hexTokens = Regex("""\b(?:0[xX])?([0-9a-fA-F]{2})\b""").findAll(strippedBody).map { it.groupValues[1].toInt(16) }.toList()
             if (hexTokens.size < 4 || hexTokens[0] != 0x20 || hexTokens[1] != 0x02) {
                 logs.add("NXP_CORE_CONF 头部非标准 NCI CORE_SET_CONFIG (20 02)")
@@ -612,12 +623,26 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
 
 
 
+        private val suMountLock = Any()
+
         internal fun buildApplyMountScript(
             quotedTarget: String,
             quotedPrev: String,
             quotedStage: String,
             restoreNfcOnFail: Boolean = true,
-        ): String = """
+            patchedConfContent: String? = null,
+        ): String {
+            val writeOutCmd = if (patchedConfContent != null) {
+                var eofMarker = "NFCVAULT_CONF_EOF_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                while (patchedConfContent.contains(eofMarker)) {
+                    eofMarker += "_X"
+                }
+                val normalized = if (patchedConfContent.endsWith("\n")) patchedConfContent else "$patchedConfContent\n"
+                "umask 022\ncat <<'$eofMarker' > \"${'$'}OUT\"\n${normalized}$eofMarker"
+            } else {
+                "cp \"${'$'}STAGE\" \"${'$'}OUT\""
+            }
+            return """
             set -e
             TARGET=$quotedTarget
             PREV_TARGET=$quotedPrev
@@ -649,7 +674,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
 
             mkdir -p "${'$'}WORKDIR"
             chmod 0755 "${'$'}WORKDIR"
-            cp "${'$'}STAGE" "${'$'}OUT"
+            __NFCVAULT_WRITE_OUT_CMD__
             chmod 0644 "${'$'}OUT"
             chown root:root "${'$'}OUT" 2>/dev/null || true
 
@@ -665,7 +690,8 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             svc nfc enable || exit 1
             trap - EXIT
             echo "BIND_OK"
-        """.trimIndent()
+        """.trimIndent().replace("__NFCVAULT_WRITE_OUT_CMD__", writeOutCmd)
+        }
 
         internal fun buildRestoreMountScript(
             quotedTarget: String,

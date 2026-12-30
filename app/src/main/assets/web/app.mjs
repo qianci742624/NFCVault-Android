@@ -10,7 +10,6 @@ import {
   isScopedUnavailableInfo,
   logError,
   matchesUnavailableScope,
-  normalizeCardPrivacy,
   parseStoredCardsJson,
   persistCardsRaw,
 } from "./storage.mjs";
@@ -174,7 +173,8 @@ function stopWriteAndScanBeforeTools() {
     hwState.writeMode = false;
     ctrls.write?.updateWriteUi?.();
   }
-  if (hwState.scanMode) {
+  interruptedRead = false;
+  if (ctrls.read?.getActiveReadScanSessionId?.() || hwState.scanMode) {
     ctrls.read?.clearActiveReadScanSessionId?.();
     try { bridge?.setScanMode?.(false); } catch (err) { logError("app.stopScan", err); }
     hwState.scanMode = false;
@@ -530,6 +530,7 @@ function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
   if (appState.splitTab === "write") {
     ctrls.write?.renderWriteSources?.();
     if (armHardware || forceArmWrite) {
+      interruptedRead = false;
       ctrls.read?.setAutoScanMode?.(false);
       ctrls.write?.maybeAutoArmWrite?.(forceArmWrite);
     }
@@ -549,6 +550,8 @@ function selectSplitTab(name, armHardware = true, forceArmWrite = false) {
 }
 
 let resumeRepaintRaf = 0;
+let interruptedRead = false;
+let lastHwStatusSeq = 0;
 function recoverResumeSurface() {
   if (document.hidden) return;
   // Clear any background-throttled fullscreen closing animation or stuck backdrop
@@ -561,19 +564,28 @@ function recoverResumeSurface() {
     rootEl.classList.remove("is-focus-open", "simulating");
     ctrls.motion?.clearFlight?.();
   }
-  // Re-arm auto-read if the user remained on the Read surface across background/foreground resume
+  // A focus callback also nudges the compositor. It must not start a new read
+  // after an explicit stop or a completed single-shot scan.
+  const resumeRead = interruptedRead;
+  interruptedRead = false;
   const onReadSurface = landscapeMedia.matches
     ? appState.splitTab === "read"
     : appState.currentTab === "read";
   if (
-    onReadSurface &&
+    resumeRead && onReadSurface &&
+    !hwState.proToolMode && !ctrls.proTools?.isToolSheetOpen?.() &&
     appState.userSettings.autoRead &&
     !hwState.activeHceId &&
     !hwState.writeMode &&
     !writeSessionCtrl.isBusy() &&
     !appState.focusCardId
   ) {
-    ctrls.read?.setAutoScanMode?.(true, { silentOnReject: true });
+    const resumed = ctrls.read?.setAutoScanMode?.(true, { silentOnReject: true });
+    // If AppLock or a transient non-foreground state rejected the start while NFC is on,
+    // retain interruptedRead so the post-unlock onHostResumed retries once.
+    if (resumed === false && hwState.nfcEnabled) {
+      interruptedRead = true;
+    }
   }
   // Trigger a guaranteed, zero-layout-shift GPU compositor frame commit (fixes Android WebView blank surface on resume)
   const shell = document.querySelector(".shell");
@@ -591,6 +603,7 @@ function recoverResumeSurface() {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     const hadScan = Boolean(ctrls.read?.getActiveReadScanSessionId?.());
+    if (hadScan) interruptedRead = true;
     ctrls.read?.clearActiveReadScanSessionId?.();
     if (hadScan) {
       hwState.scanMode = false;
@@ -613,6 +626,7 @@ function selectTab(name, armHardware = true, forceArmWrite = false) {
   if (!names.includes(name)) return;
   const old = appState.currentTab;
   if (old === "read" && name !== "read" && !landscapeMedia.matches) {
+    interruptedRead = false;
     ctrls.read?.clearActiveReadScanSessionId?.();
   }
   if (old === "settings" && appState.detail !== null) ctrls.settings?.openDetail?.(null, { skipReturn: true });
@@ -789,6 +803,7 @@ ctrls.wallet = runBootStep("createWallet", () => createWalletController({
   emitHaptic,
   isGlobalInfoHidden: () => ctrls.settings?.isGlobalInfoHidden?.() ?? true,
   renderWriteSources: () => ctrls.write?.renderWriteSources?.(),
+  stopWriteModeSafely: (opts) => ctrls.write?.stopWriteModeSafely?.(opts),
   renderFocusStage: () => ctrls.emulation?.renderFocusStage?.(),
   toggleInlineEmulation: (card) => ctrls.emulation?.toggleInlineEmulation?.(card),
   startEmulatingCard: (card) => ctrls.emulation?.startEmulatingCard?.(card),
@@ -816,6 +831,7 @@ ctrls.write = runBootStep("createWrite", () => createWriteController({
 }));
 
 ctrls.read = runBootStep("createRead", () => createReadController({
+  cancelPendingRead: () => { interruptedRead = false; },
   el,
   appState,
   landscapeMedia,
@@ -833,6 +849,7 @@ ctrls.read = runBootStep("createRead", () => createReadController({
   renderWriteSources: () => ctrls.write?.renderWriteSources?.(),
   renderCreateBgPreview: () => ctrls.cardEditor?.renderCreateBgPreview?.(),
   saveCandidate: (card, opts) => ctrls.settings?.saveCandidate?.(card, opts),
+  stopWriteModeSafely: (opts) => ctrls.write?.stopWriteModeSafely?.(opts),
   stopLabTools,
   stopProTools,
   getLabCtrl: () => ctrls.lab,
@@ -884,11 +901,55 @@ window.__vaultEvents = {
     ctrls.cardEditor?.handleCardImagePicked?.(info);
   },
 
+  onReadInterrupted(info) {
+    const active = ctrls.read?.getActiveReadScanSessionId?.();
+    if (!active || active !== info?.scanSessionId) return;
+    ctrls.read?.clearActiveReadScanSessionId?.();
+    interruptedRead = info.reason === "pause";
+    hwState.scanMode = false;
+    ctrls.read?.updateScanUi?.();
+  },
+
   onHardwareStatus(state) {
+    if (typeof state?.statusSeq === "number") {
+      if (state.statusSeq <= lastHwStatusSeq) return;
+      lastHwStatusSeq = state.statusSeq;
+    }
+    // A newer sequence may still have been captured before the latest bridge call.
+    // Check only fields present on this snapshot, never values left in hwState.
+    const readId = ctrls.read?.getActiveReadScanSessionId?.();
+    const writeId = writeSessionCtrl.getActive()?.sessionId;
+    if (readId && typeof state.lastReadStartId === "string" && state.lastReadStartId !== readId) return;
+    if (
+      writeId &&
+      typeof bridge?.startWriteModeWithGuard === "function" &&
+      typeof state.lastWriteStartId === "string" &&
+      state.lastWriteStartId !== writeId
+    ) return;
+    // A cancelled wallet write cannot be rearmed by a delayed active snapshot.
+    if (state.writeMode && String(state.writeSessionId || "").startsWith("ws_") &&
+        state.writeSessionId !== writeId) return;
     const prevHceId = hwState.activeHceId;
     const prevRootId = hwState.activeRootCardId;
     Object.assign(hwState, state);
-    if (!hwState.writeMode) {
+    // Legacy bridges still report only the scan flag.
+    if (typeof bridge?.startScanSession === "function") {
+      const hceActivated = Boolean(hwState.activeHceId && !state.scanMode && (!prevHceId || hwState.activeHceId !== prevHceId));
+      const blocked = !hwState.nfcEnabled || hwState.writeMode || hwState.proToolMode ||
+        hwState.nfcMode === "pro" || hceActivated;
+      if (blocked) {
+        interruptedRead = false;
+        ctrls.read?.clearActiveReadScanSessionId?.();
+      }
+      hwState.scanMode = Boolean(ctrls.read?.getActiveReadScanSessionId?.());
+    }
+    if (!hwState.nfcEnabled) {
+      if (writeSessionCtrl.isBusy() || hwState.writeMode) {
+        writeSessionCtrl.stop();
+        hwState.writeMode = false;
+        hwState.writeLabel = "";
+      }
+    } else if (!hwState.writeMode) {
       writeSessionCtrl.markHardwareIdle(() => {
         ctrls.write?.updateWriteUi?.();
       }, 6000);
@@ -918,6 +979,7 @@ window.__vaultEvents = {
   onReaderUnavailable(info = null) {
     const hasScoped = isScopedUnavailableInfo(info);
     const readHandled = Boolean(ctrls.read?.handleReaderUnavailable?.(info));
+    if (readHandled) interruptedRead = false;
     const labHandled = Boolean(ctrls.lab?.handleReaderUnavailable?.(info));
     const proHandled = Boolean(ctrls.proTools?.handleReaderUnavailable?.(info));
     const activeWrite = writeSessionCtrl.getActive() || writeSessionCtrl.getSettling();
@@ -983,8 +1045,9 @@ window.__vaultEvents = {
       return;
     }
     ctrls.read?.clearActiveReadScanSessionId?.();
+    interruptedRead = false;
     ctrls.read?.recordRead?.(info);
-    if (hwState.scanMode) {
+    if (activeSid || hwState.scanMode) {
       hwState.scanMode = false;
       ctrls.read?.updateScanUi?.();
       try { bridge?.setScanMode?.(false); } catch (err) { logError("app", err); }
@@ -1028,6 +1091,9 @@ window.__vaultEvents = {
 
     el("write-count-badge").hidden = true;
     const isCardWrite = res?.label === "batch" || res?.label === "write";
+    const { sourceId, label, ndefBase64, operation } = resolvedCb.session;
+    const writtenCard = isCardWrite && sourceId ? appState.cards.find((c) => c.id === sourceId) : null;
+    ctrls.proTools?.recordStickerOutcome?.(res, operation, ndefBase64, writtenCard);
     if (ok && !isCardWrite) {
       writeSessionCtrl.stop();
       hwState.writeMode = false;
@@ -1035,16 +1101,8 @@ window.__vaultEvents = {
       ctrls.write?.updateWriteUi?.();
       el("write-result-msg").textContent = res.message;
     } else if (ok) {
-      const writtenSourceId = resolvedCb.matched ? resolvedCb.session.sourceId : "";
-      const writtenLabel = resolvedCb.matched ? resolvedCb.session.label : "";
-      const writtenCard = writtenSourceId ? appState.cards.find((c) => c.id === writtenSourceId) : null;
-      if (writtenCard) {
-        recordCardUsage(writtenCard.id);
-        if (res.uid && ctrls.proTools) {
-          ctrls.proTools?.recordStickerWrite?.(res.uid, writtenCard);
-        }
-      }
-      const prefix = writtenLabel ? `「${writtenLabel}」` : "";
+      if (writtenCard) recordCardUsage(writtenCard.id);
+      const prefix = label ? `「${label}」` : "";
       const msg = el("write-result-msg");
       msg.textContent = prefix + res.message;
       if (res.uid) {
@@ -1057,6 +1115,8 @@ window.__vaultEvents = {
         // Single-shot targeted sync completed: clear pending target & stop session
         appState.pendingStickerSync = null;
         writeSessionCtrl.stop();
+        hwState.writeMode = false;
+        hwState.writeLabel = "";
         msg.append("（已完成指定同步并停止）");
         ctrls.write?.updateWriteUi?.();
       } else {
@@ -1071,7 +1131,17 @@ window.__vaultEvents = {
       hwState.writeMode = false;
       hwState.writeLabel = "";
       ctrls.write?.updateWriteUi?.();
-      el("write-result-msg").textContent = res?.message || "写入失败，请重新贴近贴纸";
+      const msg = el("write-result-msg");
+      const error = String(res?.message || "写入失败，请重新贴近贴纸");
+      if (res.aborted && error.startsWith("目标贴纸 UID 不一致")) {
+        msg.textContent = "目标贴纸 UID 不一致，已中止写入以防误覆盖";
+        const detail = document.createElement("span");
+        detail.className = "write-result-uid";
+        detail.textContent = `（预期 ${resolvedCb.session.targetSnapshot?.uid || "未知"}，当前 ${res.uid || "未知"}）`;
+        msg.append(detail);
+      } else {
+        msg.textContent = error;
+      }
     }
 
     clearTimeout(writeFlashTimer);
@@ -1229,6 +1299,7 @@ ctrls.lab = runBootStep("createLab", () => createLabController({
   renderWriteSources: () => ctrls.write?.renderWriteSources?.(),
   openDetail: (btn, opts) => ctrls.settings?.openDetail?.(btn, opts),
   lookupStickerAsset: (uid) => ctrls.proTools?.lookupStickerAsset?.(uid) || null,
+  recordStickerOutcome: (...args) => ctrls.proTools?.recordStickerOutcome?.(...args),
   closeToolSheet: () => ctrls.proTools?.closeToolSheet?.(),
   shouldRememberTemplateDraft: () => Boolean(appState.userSettings.rememberTemplateDraft),
   onInlineFormMutated: () => ctrls.read?.updateClearButtonState?.(),

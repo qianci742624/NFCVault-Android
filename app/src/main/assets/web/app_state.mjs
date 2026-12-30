@@ -447,6 +447,15 @@ export function parseStrictHexBytes(raw) {
   return trimmed.replace(/[ :-]/g, "").toUpperCase();
 }
 
+// Only preserve an existing eight-byte NDEF identifier, never relax manual UID entry.
+export function normalizeTagUid(raw, original) {
+  const value = String(raw || "").trim();
+  if (value === original && /^[0-9a-fA-F]{2}(?:[ :-]?[0-9a-fA-F]{2}){7}$/.test(value)) {
+    return { ok: true, uid: value.replace(/[ :-]/g, "").toUpperCase().match(/../g).join(":") };
+  }
+  return normalizeUidInput(value);
+}
+
 export function normalizeUidInput(raw) {
   const trimmed = raw.trim().toUpperCase();
   if (!trimmed) return { ok: true, uid: "" };
@@ -689,28 +698,26 @@ export function diagnoseScannedTag(info) {
   return parts.join(" · ");
 }
 
-export function copyTextFallback(text) {
-  if (navigator.clipboard?.writeText) {
-    return navigator.clipboard.writeText(text).catch(() => {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-    });
-  }
+export async function copyTextFallback(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch { /* Try the WebView fallback inside the active dialog. */ }
   const ta = document.createElement("textarea");
   ta.value = text;
   ta.style.position = "fixed";
   ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.select();
-  document.execCommand("copy");
-  ta.remove();
-  return Promise.resolve();
+  const previous = document.activeElement;
+  (document.querySelector("dialog[open]") || document.body).appendChild(ta);
+  try {
+    ta.select();
+    if (!document.execCommand("copy")) throw new Error("复制失败");
+  } finally {
+    ta.remove();
+    previous?.focus?.({ preventScroll: true });
+  }
 }
 
 export function generateCardId(prefix = "c_") {
@@ -753,4 +760,101 @@ export function findExistingCardForScan(info, cards = []) {
   if (uid) return cards.find((c) => norm(c.uid) === uid) || null;
   if (info?.ndefBase64) return cards.find((c) => !c.uid && c.ndefBase64 === info.ndefBase64) || null;
   return null;
+}
+
+/**
+ * Reconciles an incoming scan/share candidate against an existing matched card during duplicate update.
+ * Preserves local RF metadata on same-UID updates, and preserves richer local card models
+ * (bluetooth, url+AAR, multi-record, pure-AAR) when NDEF bytes are identical.
+ */
+export function reconcileDuplicateCard(old, card) {
+  const merged = { ...card };
+  if (old.uid && card.uid) {
+    for (const key of ["techs", "ats", "sak", "atqa"]) {
+      if (!merged[key] && old[key]) merged[key] = old[key];
+    }
+    if (!merged.maxSize && old.maxSize) {
+      merged.maxSize = old.maxSize;
+      merged.writable = old.writable;
+    }
+  }
+  if (!old.ndefBase64 || old.ndefBase64 !== card.ndefBase64) return merged;
+
+  // A share can omit the name or contradict the local editor model even
+  // though it carries the same OOB message. Keep the local address/name pair.
+  if (old.kind === "bluetooth") {
+    const local = normalizeBluetoothMac(old.btMac);
+    const incoming = normalizeBluetoothMac(card.btMac);
+    merged.kind = "bluetooth";
+    // A nonempty record list overrides kind when picking an editor.
+    merged.multiRecords = null;
+    merged.incompleteMulti = false;
+    if (local) {
+      merged.btMac = old.btMac;
+      merged.btName = old.btName || (local === incoming ? card.btName : "") || "";
+      merged.payloadText = old.payloadText || old.btMac;
+      merged.summary = old.summary || merged.summary;
+    } else if (old.btName && !merged.btName) {
+      merged.btName = old.btName;
+    }
+    return merged;
+  }
+
+  // The package in the actual AAR record takes priority over a share hint,
+  // even when the local URL card lacked stored aarPkg or a share altered card.kind.
+  const ndefAar = extractAarFromNdefBase64(old.ndefBase64);
+  if (old.kind === "url" && (old.aarPkg || ndefAar)) {
+    merged.kind = "url";
+    merged.multiRecords = null;
+    merged.incompleteMulti = false;
+    merged.btMac = merged.btName = "";
+    merged.aarPkg = ndefAar || old.aarPkg;
+    merged.payloadText = old.payloadText || (merged.payloadText === "android.com:pkg" ? "" : merged.payloadText);
+    if (old.summary) merged.summary = old.summary;
+    return merged;
+  }
+
+  const records = readRecords(old.ndefBase64);
+  const countOnTag = records.filter(record => !isAar(record)).length;
+
+  // Prevent forged multiRecords on identical single-record NDEF bytes from hijacking
+  // plain url, text, wifi, or vcard cards into the composite editor, while still allowing
+  // a legitimate multi-record share to upgrade a multi-record tag previously scanned as one type.
+  if (["url", "text", "wifi", "vcard"].includes(old.kind)) {
+    const validMultiUpgrade = card.kind === "multi" && !card.incompleteMulti &&
+      Array.isArray(card.multiRecords) && countOnTag > 1 &&
+      card.multiRecords.length === countOnTag &&
+      (readAar(records) || "") === (card.aarPkg || "");
+    if (!validMultiUpgrade) {
+      merged.kind = old.kind;
+      merged.multiRecords = null;
+      merged.incompleteMulti = false;
+      merged.btMac = "";
+      merged.btName = "";
+      for (const key of ["payloadText", "summary", "wifiPass", "vcName", "vcPhone", "vcEmail", "vcUrl"]) {
+        if (old[key] && !merged[key]) merged[key] = old[key];
+      }
+      if (old.kind === "url" && old.payloadText) merged.payloadText = old.payloadText;
+      if (old.kind === "text" && old.payloadText) merged.payloadText = old.payloadText;
+      if (old.kind === "wifi" && old.payloadText) merged.payloadText = old.payloadText;
+      if (old.summary && (card.kind === "multi" || !merged.summary)) merged.summary = old.summary;
+    }
+    return merged;
+  }
+
+  // A reader may only report the first record. Keep the local multi-record editor model
+  // for identical bytes unless the incoming composition adds missing rows.
+  if (old.kind !== "multi" || old.incompleteMulti) return merged;
+  const oldCount = Array.isArray(old.multiRecords) ? old.multiRecords.length : 0;
+  const richer = card.kind === "multi" && !card.incompleteMulti &&
+    Array.isArray(card.multiRecords) && card.multiRecords.length > oldCount &&
+    card.multiRecords.length === countOnTag &&
+    (readAar(records) || "") === (card.aarPkg || "");
+  if ((oldCount && !richer) || (!oldCount && hasOnlyApplicationRecord(old.ndefBase64, old.aarPkg))) {
+    for (const key of ["kind", "summary", "payloadText", "multiRecords", "aarPkg", "wifiPass"]) {
+      merged[key] = old[key];
+    }
+    delete merged.incompleteMulti;
+  }
+  return merged;
 }

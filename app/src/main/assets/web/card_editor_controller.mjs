@@ -3,10 +3,9 @@
  * Unidirectional DAG Level 2.
  */
 import { bridge, hwState } from "./nfc.mjs";
-import { logError, validateCardEncoding } from "./storage.mjs";
+import { logError } from "./storage.mjs";
 import { resolveCardUrl } from "./lab.mjs";
 import {
-  CARD_THEMES,
   CARD_THEME_HEX,
   DEFAULT_BG_STYLE,
   applyCardBgStyle,
@@ -21,7 +20,7 @@ import {
   normalizeBgStyle,
   normalizeCardPattern,
   normalizeBluetoothMac,
-  normalizeUidInput,
+  normalizeTagUid,
   repairCardPayloadFromNdef,
   resolveEditableCardModel,
   validateBluetoothDeviceName,
@@ -41,6 +40,7 @@ export function createCardEditorController(ctx) {
     getDistinctCardGroups,
     renderWallet,
     renderWriteSources,
+    stopWriteModeSafely,
     renderFocusStage,
     startEmulatingCard,
     stopAllEmulationAndCloseFocus,
@@ -520,7 +520,7 @@ export function createCardEditorController(ctx) {
     const newName = el("edit-name").value.trim();
     if (!newName) { setEditStatus("请输入卡片名称", true); return; }
 
-    const uidRes = normalizeUidInput(el("edit-uid").value);
+    const uidRes = normalizeTagUid(el("edit-uid").value, card.ndefBase64 && card.kind !== "uid" ? card.uid : null);
     if (!uidRes.ok) { setEditStatus(uidRes.error, true); return; }
 
     let newKind = card.kind;
@@ -754,7 +754,13 @@ export function createCardEditorController(ctx) {
     }
     if (delId === appState.selectedWriteSourceId) {
       appState.selectedWriteSourceId = "";
-      bridge?.stopWriteMode();
+      if (typeof stopWriteModeSafely === "function") {
+        stopWriteModeSafely({ clearPendingSync: true });
+      } else {
+        hwState.writeMode = false;
+        hwState.writeLabel = "";
+        bridge?.stopWriteMode?.();
+      }
     }
     renderWallet();
     renderWriteSources();

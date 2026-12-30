@@ -2025,4 +2025,137 @@ class SecurityHardeningTest {
         assertEquals(-1, nonNxp.cfgPage)
         assertNull(TagDiagnosticsEngine.resolveVersionProbe(byteArrayOf(0, 4, 4)))
     }
+
+    @Test
+    fun readSessionInterruptEventEmitsOncePerActiveSessionAndSkipsIdle() {
+        val tracker = NfcSessionController.ReadSessionInterruptTracker()
+        // No active read session -> no interrupt event emitted
+        assertNull(tracker.clearAndBuildInterruptEvent("pause"))
+        assertNull(NfcSessionController.buildReadInterruptedEventJson("", "pause"))
+        assertNull(NfcSessionController.buildReadInterruptedEventJson("   ", "incoming"))
+
+        // Pause interrupts active session once; duplicate pause does not re-emit
+        tracker.start("auto_scan_1_abc")
+        val pauseEvent = JSONObject(tracker.clearAndBuildInterruptEvent("pause")!!)
+        assertEquals("auto_scan_1_abc", pauseEvent.getString("scanSessionId"))
+        assertEquals("pause", pauseEvent.getString("reason"))
+        assertEquals("", tracker.current())
+        assertNull("Repeated pause must not emit a duplicate interrupt event", tracker.clearAndBuildInterruptEvent("pause"))
+
+        // Incoming tag & HCE takeover report their exact previous session ID and reason
+        tracker.start("read_scan_2_def")
+        val incomingEvent = JSONObject(tracker.clearAndBuildInterruptEvent("incoming")!!)
+        assertEquals("read_scan_2_def", incomingEvent.getString("scanSessionId"))
+        assertEquals("incoming", incomingEvent.getString("reason"))
+
+        tracker.start("read_scan_3_ghi")
+        val hceEvent = JSONObject(tracker.clearAndBuildInterruptEvent("hce")!!)
+        assertEquals("read_scan_3_ghi", hceEvent.getString("scanSessionId"))
+        assertEquals("hce", hceEvent.getString("reason"))
+    }
+
+    @Test
+    fun readSnapshotRetainsAcceptedIdAfterSilentStopAndInterrupt() {
+        val tracker = NfcSessionController.ReadSessionInterruptTracker()
+        assertEquals("", tracker.lastStarted)
+        tracker.start("A")
+        assertNull(tracker.clearAndBuildInterruptEvent(null))
+        assertEquals("", tracker.current())
+        assertEquals("A", tracker.lastStarted)
+        tracker.start("B")
+        val event = JSONObject(tracker.clearAndBuildInterruptEvent("pause")!!)
+        assertEquals("B", event.getString("scanSessionId"))
+        assertEquals("B", tracker.lastStarted)
+        assertEquals("", tracker.current())
+    }
+
+    @Test
+    fun v369SecurityHardeningCoversEphemeralUnlockUriControlsBroadcastTargetsAndIpv6Ssrf() {
+        // 1. K-P1-1: ephemeralUnlock must never flip global unlockedOnce state
+        val (stillLocked, stillBg) = AppLockManager.nextUnlockedStateOnAuthSuccess(
+            currentUnlockedOnce = false,
+            currentBackgroundSinceMs = 12_345L,
+            ephemeralUnlock = true,
+        )
+        assertFalse(stillLocked)
+        assertEquals(12_345L, stillBg)
+        val (nowUnlocked, clearedBg) = AppLockManager.nextUnlockedStateOnAuthSuccess(
+            currentUnlockedOnce = false,
+            currentBackgroundSinceMs = 12_345L,
+            ephemeralUnlock = false,
+        )
+        assertTrue(nowUnlocked)
+        assertEquals(0L, clearedBg)
+
+        // 2. Supplement #1: UriSafetyPolicy rejects control chars & protocol-relative //
+        for (bad in listOf("//evil.example/path", "https://example.com/a\r\nb", "https://example.com/\u0000x")) {
+            assertNull("Expected trigger URI rejected: $bad", UriSafetyPolicy.extractAndValidateTriggerUri(bad))
+            try {
+                UriSafetyPolicy.normalizeAllowedUri(bad)
+                fail("Expected normalizeAllowedUri to reject: $bad")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
+        }
+        assertNull(UriSafetyPolicy.validateEmbeddedAppScheme("weixin://scan\r\nqrcode"))
+
+        // 3. K-P1-6 & K-P1-7: trusted embedded scheme hosts & strict AAR package validation
+        assertTrue(LocalTriggerEngine.isTrustedEmbeddedSchemeHost("qr.alipay.com"))
+        assertTrue(LocalTriggerEngine.isTrustedEmbeddedSchemeHost("sub.weixin.qq.com"))
+        assertFalse(LocalTriggerEngine.isTrustedEmbeddedSchemeHost("evil.example.com"))
+        assertEquals("com.tencent.mm", LocalTriggerEngine.sanitizeAarPackage("com.tencent.mm", "com.nfcvault.app"))
+        assertNull(LocalTriggerEngine.sanitizeAarPackage("com.nfcvault.app", "com.nfcvault.app"))
+        assertNull(LocalTriggerEngine.sanitizeAarPackage("com.nfcvault.app.debug", "com.nfcvault.app"))
+        assertNull(LocalTriggerEngine.sanitizeAarPackage("com.nfcvaultx.app", "com.nfcvaultx.app.debug"))
+        assertNull(LocalTriggerEngine.sanitizeAarPackage("com.nfcvaultx.app.debug", "com.nfcvaultx.app"))
+        assertNull(LocalTriggerEngine.sanitizeAarPackage("bad pkg/name", "com.nfcvaultx.app"))
+
+        // 4. K-P1-4: AutomationEngine broadcast optional target package & expanded blocked prefixes
+        assertEquals("com.joaomgcd.tasker" to "com.joaomgcd.tasker.ACTION_RUN", AutomationEngine.parseBroadcastTarget("com.joaomgcd.tasker/com.joaomgcd.tasker.ACTION_RUN"))
+        assertEquals(null to "com.example.MY_ACTION", AutomationEngine.parseBroadcastTarget("com.example.MY_ACTION"))
+        assertNull(AutomationEngine.parseBroadcastTarget("com.nfcvault.app/com.example.ACTION"))
+        assertNull(AutomationEngine.parseBroadcastTarget("com.nfcvaultx.app/com.example.ACTION"))
+        assertNull(AutomationEngine.parseBroadcastTarget("com.nfcvaultx.app.debug/com.example.ACTION"))
+        assertNull(AutomationEngine.parseBroadcastTarget("com.nfcvaultx.INTERNAL_ACTION"))
+        assertNull(AutomationEngine.parseBroadcastTarget("com.google.android.gms.ACTION"))
+        assertNull(AutomationEngine.parseBroadcastTarget("com.oplus.system.ACTION"))
+
+        // 5. K-P1-8 & 3.4: RootUidEngine stdin heredoc preserves exact conf indentation while trimming shell skeleton
+        val indentedConf = "    NXP_CORE_CONF={ 20, 02, 05, 01, 33, 02, 04, 01 }\n    # indented line\n"
+        val stdinScript = RootUidEngine.buildApplyMountScript(
+            quotedTarget = "'/vendor/etc/libnfc-nxp.conf'",
+            quotedPrev = "''",
+            quotedStage = "''",
+            restoreNfcOnFail = true,
+            patchedConfContent = indentedConf,
+        )
+        assertTrue("Script skeleton must be trimmed cleanly", stdinScript.startsWith("set -e\n"))
+        assertTrue(stdinScript.contains("umask 022"))
+        assertTrue(stdinScript.contains("cat <<'NFCVAULT_CONF_EOF_"))
+        assertTrue("Heredoc body must preserve original leading indentation byte-for-byte", stdinScript.contains(indentedConf))
+        assertFalse(stdinScript.contains("cp \"\$STAGE\""))
+        val logs = mutableListOf<String>()
+        val confWithHashSlashStar = """
+            NXP_CORE_CONF={
+              # comment with /* stray opener
+              20, 02, 07, 01, 33, 04, 01, 02, 03, 04
+            }
+        """.trimIndent()
+        val patched = RootUidEngine.patchNxpCoreConf(confWithHashSlashStar, byteArrayOf(0x0A, 0x0B, 0x0C, 0x0D), null, null, null, logs)
+        assertNotNull("Hash comment containing /* must not swallow valid NCI bytes", patched)
+
+        // 6. P2 WebDavSyncManager same-origin guard
+        assertTrue(WebDavSyncManager.isSameServerOrigin("https://dav.example.com/a", "https://DAV.EXAMPLE.COM:443/b"))
+        assertFalse(WebDavSyncManager.isSameServerOrigin("https://dav.example.com/a", "https://evil.example.com/a"))
+        assertFalse(WebDavSyncManager.isSameServerOrigin("https://dav.example.com/a", "https://dav.example.com:8443/a"))
+
+        // 7. Supplement #3: CardImageStore IPv6 transition blocks & strict safe image filename
+        for (ip in listOf("2001:0000:4136:e378:8000:63bf:3fff:fdd2", "2001:db8::1", "64:ff9b:1::1", "::ffff:0:127.0.0.1")) {
+            assertTrue("Expected IPv6 transition/reserved address blocked: $ip", CardImageStore.isBlockedNetworkAddress(InetAddress.getByName(ip)))
+        }
+        assertTrue(CardImageStore.isSafeImageFileName("bg_1700000000000_abcdef123456.jpg"))
+        assertFalse(CardImageStore.isSafeImageFileName("."))
+        assertFalse(CardImageStore.isSafeImageFileName(".."))
+        assertFalse(CardImageStore.isSafeImageFileName("a..b.jpg"))
+    }
 }

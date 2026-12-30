@@ -12,6 +12,11 @@ SUITES = [
     "review361.py",
     "review361b.py",
     "review361c.py",
+    "review362.py",
+    "review363.py",
+    "review364.py",
+    "review366.py",
+    "review367.py",
     "verify_361_r3.py",
 ]
 

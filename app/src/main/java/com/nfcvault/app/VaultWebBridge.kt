@@ -1,11 +1,14 @@
 package com.nfcvault.app
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Looper
+import android.os.PersistableBundle
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
@@ -13,7 +16,10 @@ import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -398,18 +404,45 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun openExternalUrl(url: String): Boolean = requireUnlockedOr("openExternalUrl", false) {
         val trimmed = url.trim()
-        if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return@requireUnlockedOr false
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            activity.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            val scheme = try { Uri.parse(trimmed).scheme ?: "unknown" } catch (_: Exception) { "unknown" }
-            Log.w(TAG, "Unable to open external url (scheme=$scheme, err=${e.javaClass.simpleName})")
-            false
+        if (trimmed.any { it.code <= 0x1F || it.code == 0x7F }) return@requireUnlockedOr false
+        val parsed = try { Uri.parse(trimmed) } catch (_: Exception) { return@requireUnlockedOr false }
+        val scheme = parsed.scheme?.lowercase().orEmpty()
+        if ((scheme != "https" && scheme != "http") || parsed.host.isNullOrBlank()) {
+            return@requireUnlockedOr false
         }
+        if (activity.isFinishing || activity.isDestroyed) return@requireUnlockedOr false
+        val launch = {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(intent)
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to open external url (scheme=$scheme, err=${e.javaClass.simpleName})")
+                false
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return@requireUnlockedOr launch()
+        }
+        val launched = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        activity.runOnUiThread {
+            try {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    launched.set(launch())
+                }
+            } finally {
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(1500L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        launched.get()
     }
 
     @JavascriptInterface
@@ -431,7 +464,13 @@ internal class VaultWebBridge(
     fun copyText(text: String) = requireUnlocked("copyText") {
         activity.runOnUiThread {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("NFCVault X", text))
+            val clip = ClipData.newPlainText("NFCVault X", text)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            cm.setPrimaryClip(clip)
         }
     }
 
@@ -590,7 +629,13 @@ internal class VaultWebBridge(
             archive.discard(VaultArchive.SOURCE_WEBDAV, opId)
             activity.dispatchEvent(
                 "onWebDavResult",
-                JSONObject().put("ok", false).put("opType", "download").put("opId", opId).put("cancelled", true).put("message", "应用已锁定，已取消云端恢复").toString()
+                JSONObject()
+                    .put("ok", false)
+                    .put("opType", "download")
+                    .put("opId", opId)
+                    .put("cancelled", true)
+                    .put("message", "应用已锁定，已取消云端恢复，请解锁后重新拉取")
+                    .toString()
             )
             return true
         }

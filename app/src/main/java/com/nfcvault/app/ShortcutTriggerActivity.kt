@@ -45,7 +45,8 @@ class ShortcutTriggerActivity : AppCompatActivity() {
                 onDenied = { reason, _ ->
                     Toast.makeText(applicationContext, reason, Toast.LENGTH_SHORT).show()
                     finishCleanly()
-                }
+                },
+                ephemeralUnlock = true,
             )
         } else {
             if (isTileStart) runTileStartOnce(appLock) else runShortcutOnce(cardId, mode, appLock)
@@ -132,16 +133,23 @@ class ShortcutTriggerActivity : AppCompatActivity() {
             HceKeepAliveService.refreshIfRunning(applicationContext)
         }
         if (kind == "auto") {
-            val launched = AutomationEngine.executeByCardId(applicationContext, store, cardId, shortcutExecutor) { res ->
+            val appCtx = applicationContext
+            val launched = AutomationEngine.executeByCardId(
+                appCtx,
+                store,
+                cardId,
+                shortcutExecutor,
+                suppressSettingsLaunch = maskToast,
+            ) { res ->
                 val msg = if (maskToast) {
                     if (res.optBoolean("ok")) "已触发组合自动化任务" else "组合自动化任务执行受限"
                 } else {
                     res.optString("message", "已触发「$name」").ifBlank { "已触发「$name」" }
                 }
-                Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+                Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
             }
             if (!launched) {
-                Toast.makeText(applicationContext, "未找到有效的自动化步骤", Toast.LENGTH_SHORT).show()
+                Toast.makeText(appCtx, "未找到有效的自动化步骤", Toast.LENGTH_SHORT).show()
             }
         } else {
             val res = LocalTriggerEngine.trigger(

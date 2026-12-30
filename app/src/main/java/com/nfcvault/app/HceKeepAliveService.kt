@@ -56,6 +56,7 @@ class HceKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        serviceRunning = false
         if (screenOffRegistered) {
             try {
                 unregisterReceiver(screenOffReceiver)
@@ -88,8 +89,8 @@ class HceKeepAliveService : Service() {
 
         val cardName = store.getActiveHceCardName().ifBlank { "NFC 贴纸" }
         val locked = AppLockManager(applicationContext).requiresUnlockForAction(isSafeDeactivation = false)
-        ensureChannel()
-        val notification = buildNotification(cardName, locked)
+        ensureChannel(this)
+        val notification = buildNotification(this, cardName, locked)
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -102,7 +103,9 @@ class HceKeepAliveService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            serviceRunning = true
         } catch (e: Exception) {
+            serviceRunning = false
             Log.w(TAG, "startForeground denied", e)
             // Gracefully fall back without crashing if OS denies FGS start
             stopSelf()
@@ -113,6 +116,7 @@ class HceKeepAliveService : Service() {
     }
 
     private fun stopSelfSafely() {
+        serviceRunning = false
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (e: Exception) {
@@ -121,50 +125,10 @@ class HceKeepAliveService : Service() {
         stopSelf()
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "NFC 后台模拟",
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = "允许后台运行时保持 NFC 贴纸 HCE 模拟状态"
-                    setShowBadge(false)
-                }
-                nm.createNotificationChannel(channel)
-            }
-        }
-    }
+    private fun ensureChannel(ctx: Context) = ensureNotificationChannel(ctx)
 
-    private fun buildNotification(cardName: String, locked: Boolean): Notification {
-        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val (titleText, bodyText) = resolveNotificationContent(locked, cardName)
-
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openPending = PendingIntent.getActivity(this, 101, openIntent, piFlags)
-
-        val stopIntent = Intent(this, WalletWidgetProvider.StopHceReceiver::class.java).apply {
-            action = WalletWidgetProvider.ACTION_STOP_HCE
-        }
-        val stopPending = PendingIntent.getBroadcast(this, 102, stopIntent, piFlags)
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_nfc)
-            .setContentTitle(titleText)
-            .setContentText(bodyText)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setOngoing(true)
-            .setSilent(true)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(openPending)
-            .addAction(0, "停止模拟", stopPending)
-            .build()
-    }
+    private fun buildNotification(ctx: Context, cardName: String, locked: Boolean): Notification =
+        buildNotificationStatic(ctx, cardName, locked)
 
     companion object {
         private const val TAG = "HceKeepAliveService"
@@ -172,6 +136,9 @@ class HceKeepAliveService : Service() {
         private const val NOTIFICATION_ID = 4301
         private const val ACTION_SYNC = "com.nfcvault.app.action.SYNC_BG_HCE"
         private const val ACTION_STOP = "com.nfcvault.app.action.STOP_BG_HCE"
+
+        @Volatile
+        private var serviceRunning: Boolean = false
 
         @Volatile
         var onStoppedFromNotification: (() -> Unit)? = null
@@ -214,10 +181,65 @@ class HceKeepAliveService : Service() {
             return "正在后台模拟：$clean" to "靠近读卡器即可感应"
         }
 
+        private fun ensureNotificationChannel(ctx: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        "NFC 后台模拟",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = "允许后台运行时保持 NFC 贴纸 HCE 模拟状态"
+                        setShowBadge(false)
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+            }
+        }
+
+        private fun buildNotificationStatic(appCtx: Context, cardName: String, locked: Boolean): Notification {
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val (titleText, bodyText) = resolveNotificationContent(locked, cardName)
+            val openIntent = Intent(appCtx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val openPending = PendingIntent.getActivity(appCtx, 101, openIntent, piFlags)
+            val stopIntent = Intent(appCtx, WalletWidgetProvider.StopHceReceiver::class.java).apply {
+                action = WalletWidgetProvider.ACTION_STOP_HCE
+            }
+            val stopPending = PendingIntent.getBroadcast(appCtx, 102, stopIntent, piFlags)
+            return NotificationCompat.Builder(appCtx, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_nfc)
+                .setContentTitle(titleText)
+                .setContentText(bodyText)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setOngoing(true)
+                .setSilent(true)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setContentIntent(openPending)
+                .addAction(0, "停止模拟", stopPending)
+                .build()
+        }
+
         fun refreshIfRunning(context: Context) {
             val appCtx = context.applicationContext
             val store = VaultStore(appCtx)
-            if (store.shouldKeepHceAlive()) {
+            if (!store.shouldKeepHceAlive()) return
+            if (serviceRunning) {
+                // Update FGS notification in-place via NotificationManager.notify() so Android 12+
+                // background lock-timeout refreshes never fail with ForegroundServiceStartNotAllowedException.
+                try {
+                    val cardName = store.getActiveHceCardName().ifBlank { "NFC 贴纸" }
+                    val locked = AppLockManager(appCtx).requiresUnlockForAction(isSafeDeactivation = false)
+                    ensureNotificationChannel(appCtx)
+                    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(NOTIFICATION_ID, buildNotificationStatic(appCtx, cardName, locked))
+                } catch (e: Exception) {
+                    Log.w(TAG, "In-place FGS notification refresh failed", e)
+                }
+            } else {
                 sync(appCtx, store)
             }
         }

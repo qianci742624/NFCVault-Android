@@ -98,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     }
     private val bgRootRestoreRunning = AtomicBoolean(false)
     @Volatile private var pendingShortcutPayload: String? = null
+    private var rendererCrashCount: Int = 0
 
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val nfcExecutor = Executors.newSingleThreadExecutor()
@@ -317,7 +318,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setLockedUiState(locked: Boolean, message: String = "") {
+    private fun setLockedUiState(locked: Boolean, message: String = "", nudgeCompositor: Boolean = true) {
         if (locked) {
             try { pendingAutoConfirmDialog?.dismiss() } catch (_: Exception) { /* dialog cleanup on lock */ }
             pendingAutoConfirmDialog = null
@@ -333,7 +334,7 @@ class MainActivity : AppCompatActivity() {
             lockVeil.visibility = View.GONE
             webView.visibility = View.VISIBLE
             ensureWebViewEntryLoaded()
-            nudgeWebViewCompositor()
+            if (nudgeCompositor) nudgeWebViewCompositor()
             replayPendingLockedIntents()
         }
         WalletWidgetProvider.requestUpdate(applicationContext)
@@ -341,9 +342,9 @@ class MainActivity : AppCompatActivity() {
         HceKeepAliveService.refreshIfRunning(applicationContext)
     }
 
-    private fun enforceAppLock() {
+    private fun enforceAppLock(nudgeOnAlreadyUnlocked: Boolean = true) {
         if (!appLockManager.needsUnlockOnResume()) {
-            setLockedUiState(false)
+            setLockedUiState(false, nudgeCompositor = nudgeOnAlreadyUnlocked)
             return
         }
         setLockedUiState(true, "验证身份以继续访问卡包")
@@ -417,7 +418,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun recoverWebViewAfterRendererCrash() {
         if (isFinishing || isDestroyed) return
-        Log.w(TAG, "WebView renderer process gone; rebuilding WebView cleanly")
+        if (++rendererCrashCount > 3) {
+            Log.e(TAG, "WebView renderer crashed repeatedly ($rendererCrashCount); aborting rebuild loop")
+            return
+        }
+        Log.w(TAG, "WebView renderer process gone; rebuilding WebView cleanly ($rendererCrashCount/3)")
         val oldView = if (::webView.isInitialized) webView else null
         try {
             oldView?.removeJavascriptInterface("NFCVault")
@@ -488,7 +493,7 @@ class MainActivity : AppCompatActivity() {
         } else if (webViewEntryLoaded) {
             scheduleLaunchVeilFallback(240L)
         }
-        enforceAppLock()
+        enforceAppLock(nudgeOnAlreadyUnlocked = false)
         nfcController.onResume()
         nudgeWebViewCompositor()
     }
@@ -1002,7 +1007,11 @@ class MainActivity : AppCompatActivity() {
         val quoted = JSONObject.quote(jsonPayload)
         val js =
             "window.__vaultEvents && window.__vaultEvents.$handlerName && window.__vaultEvents.$handlerName(JSON.parse($quoted));"
-        webView.post { webView.evaluateJavascript(js, null) }
+        webView.post {
+            if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                webView.evaluateJavascript(js, null)
+            }
+        }
     }
 
     internal fun hapticTick(heavy: Boolean = false) {
@@ -1090,7 +1099,7 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest
-            ): Boolean = request.url.host != ASSET_HOST
+            ): Boolean = request.url.scheme != "https" || request.url.host != ASSET_HOST
 
             override fun onPageCommitVisible(view: WebView, url: String?) {
                 super.onPageCommitVisible(view, url)
@@ -1099,6 +1108,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
+                rendererCrashCount = 0
                 pageFinished = true
                 revealWebViewIfNeeded(forceImmediate = true)
                 nfcController.onPageReady()

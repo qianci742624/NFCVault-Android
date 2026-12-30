@@ -9,7 +9,7 @@
 ## 功能
 
 - **读取贴纸**：读取 UID 与 NDEF 内容（网址、文本、Wi-Fi、碰一碰链接等）存入卡包；前台空闲时贴卡进入预览。未打开应用时可由系统将匹配的标签转给本应用。系统默认处理程序和厂商设置会影响候选列表
-- **钱包式卡包**：标准卡片比例叠卡界面，10 种纯色卡面，可上传自定义背景图，可隐藏卡片信息；长按卡片拖动排序
+- **钱包式卡包**：标准卡片比例叠卡界面（支持堆叠 / 列表 / 网格三种视图），13 种预设纯色卡面与自定义取色器，支持纹理与自定义背景图，可一键隐藏卡片信息；长按弹出浮动菜单或拖动排序
 - **HCE 模拟**：以 NFC Forum Type 4 NDEF（AID `D2760000850101` / `D2760000850100`）模拟卡片内容，另一台手机贴上即可读取；模拟时关闭本机轮询（纯被读模式）避免双机射频冲突，界面显示 APDU 握手状态
 - **写入实体贴纸**：把内容写进 NTAG213/215/216 等可写贴纸，支持容量校验和可选的连续写入。格式化和清空分别确认，均只操作一张贴纸
 - **本机触发**：不贴卡，在自己手机上按卡片内容打开链接/应用（含支付宝碰一碰等深链）、拉起系统 Wi-Fi 连接确认、复制文本，模拟系统读到这张卡的反应
@@ -19,7 +19,7 @@
 ## 权限与隐私
 
 - 申请权限：`NFC`、`CAMERA`（离线扫码）、`VIBRATE`、`INTERNET`（仅用于用户主动配置的 WebDAV 加密同步与音乐封面抓取）、`USE_BIOMETRIC`（应用锁）、`FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` / `POST_NOTIFICATIONS`（可选后台 HCE 保活通知）
-- 卡片数据默认通过 Android Keystore（AES-256-GCM）加密落盘为 `cards_v1.enc`（旧版明文 `cards_v1.json` 首次启动自动加密迁移并回读校验，失败则保留明文回退不丢卡）；自定义卡面背景图与当前活跃 HCE 缓存仍存于 App 私有目录；应用锁覆盖主界面、快捷方式、桌面小组件（锁定时遮蔽卡名）、快捷磁贴与后台模拟通知（锁定时隐藏卡名），关闭活跃 HCE 免验证；银行卡/交通卡数据不写入读取历史、不落盘；WebDAV 凭据由 Android Keystore 加密，云端同步（NFV2 600,000 次 PBKDF2）与 `.nfcv` 备份在本地 AES-256-GCM 加密后保存/上传
+- 卡片数据默认通过 Android Keystore（AES-256-GCM）加密落盘为 `cards_v1.enc`（新写入 fail-closed；仅旧版明文 `cards_v1.json` 首次迁移失败时保留原明文回退不丢卡）；自定义卡面背景图、当前活跃 HCE 缓存（`active_hce_ndef`）及 WebView `localStorage`（UID 自动化规则、贴纸记录、扫描历史）保存在 App 私有沙盒目录；应用锁覆盖主界面、快捷方式、桌面小组件（锁定时遮蔽卡名）、快捷磁贴（含系统锁屏 `isLocked` 检查）与后台模拟通知（锁定时原地遮蔽卡名），关闭活跃 HCE 免验证；银行卡/交通卡数据不写入读取历史、不落盘；WebDAV 凭据由 Android Keystore 加密，云端同步（NFV2 600,000 次 PBKDF2）与 `.nfcv` 备份在本地 AES-256-GCM 加密后保存/上传
 - Root 功能仅在用户主动使用时调用，只处理 `libnfc*.conf` 配置的挂载与还原
 - 完整隐私政策（中英双语）：[PRIVACY.md](./PRIVACY.md)
 
@@ -35,11 +35,11 @@
 
 - **轻点 NDEF 卡面**：展开沉浸式全屏模拟视图；再点卡片、点空白处或侧滑返回即取消模拟。模拟时保持 App 前台、手机亮屏解锁
 - **轻点卡片右上角波纹图标**：不进全屏，直接快捷开启/关闭该卡模拟
-- **长按卡片**：震动浮起后松手进入「编辑卡片」抽屉；按住不放上下拖动调整顺序
-- **编辑抽屉**：修改名称、链接/文本/Wi-Fi 内容、UID、卡面颜色与背景图，切换「隐藏卡片信息」，以及本机触发、写入实体贴纸、Root 模拟卡号、复制信息、删除
+- **长按卡片**：震动浮起后松手弹出浮动操作菜单（编辑卡片、本机触发、写入实体贴纸、二维码分享、删除等）；按住不放上下拖动调整顺序
+- **编辑抽屉**：修改名称、链接/文本/Wi-Fi/名片/蓝牙/复合卡内容、UID、卡面颜色、纹理与背景图，顶部小眼睛按钮可全局一键隐藏卡片信息
 - **读取页**：点「开始读取」后贴卡，预览后保存到卡包，也可直接转入写入
 - **写入页**：选定来源，点开始写入，再贴近目标。纯 UID 卡不能作为写入来源。清空会用空 NDEF 记录覆盖已有内容，格式化仅用于未初始化的空白贴纸。离开应用时取消等待写入。
-- **「设置」（宽屏位于右上角）**：主题（页面动效和外观）、卡叠间距、隐私默认值、进入读取页自动读取、全屏常亮、触感震动、系统 NFC 设置入口，以及 Root UID 引擎
+- **「设置」（宽屏位于右上角）**：外观与动效、卡叠间距、隐私默认值、进入读取页自动读取、全屏常亮、触感震动、应用锁、加密备份与 WebDAV 云同步、二维码分享导入，以及「NFC 工具 → 底层与 Root → Root 与射频状态」
 
 ## 从源码构建
 
@@ -69,15 +69,15 @@ GitHub Actions 已内置构建流程（`.github/workflows/build-apk.yml`）：pu
 
 ```
 app/src/main/
-├── assets/web/          # 界面（HTML/CSS/JS，WebView 承载）
-└── java/com/nfcvault/app/
-    ├── MainActivity.kt        # 主界面与 NFC 调度
-    ├── NdefCodec.kt           # NDEF 编解码、写贴纸
-    ├── NdefHceService.kt      # HCE 模拟服务
-    ├── LocalTriggerEngine.kt  # 本机触发
-    ├── CardImageStore.kt      # 卡面背景图
-    ├── RootUidEngine.kt       # Root 修改静态 UID
-    └── VaultStore.kt          # 卡包数据存储
+├── assets/web/          # WebView 前端（30 个 ES 模块 + HTML/CSS）
+└── java/com/nfcvault/app/     # 32 个 Kotlin 原生模块（核心代表如下）
+    ├── MainActivity.kt / VaultWebBridge.kt   # 主界面、安全宿主与 JS 桥接
+    ├── NfcSessionController.kt / NdefCodec.kt # NFC 会话调度与 NDEF 编解码/写入
+    ├── NdefHceService.kt / HceKeepAliveService.kt # Type 4 HCE 与后台保活服务
+    ├── LocalTriggerEngine.kt / AutomationEngine.kt # 本机触发与组合自动化
+    ├── NtagHardwareEngine.kt / MifareClassicEngine.kt / TransitCardReader.kt / RawApduEngine.kt
+    ├── RootUidEngine.kt / TagDiagnosticsEngine.kt # 可选 Root 射频与贴纸体检
+    └── VaultStore.kt / VaultArchive.kt / WebDavSyncManager.kt / AppLockManager.kt / CardImageStore.kt
 ```
 
 ## 说明

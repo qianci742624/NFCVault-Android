@@ -118,9 +118,14 @@ object UriSafetyPolicy {
      * Normalizes a user/card URI for NDEF encoding or automation open_url using strict allowlist validation.
      * Throws IllegalArgumentException if empty or scheme is not in the allowlist.
      */
+    private fun containsControlChar(s: String): Boolean =
+        s.any { ch -> ch.code <= 0x1F || ch.code == 0x7F }
+
     fun normalizeAllowedUri(rawUri: String, allowInternal: Boolean = true): String {
         val trimmed = rawUri.trim()
         require(trimmed.isNotEmpty()) { "URI 不能为空" }
+        require(!containsControlChar(trimmed)) { "URI 包含非法控制字符" }
+        require(!trimmed.startsWith("//")) { "不允许协议相对路径 URI" }
         if (HOST_PORT_REGEX.matches(trimmed)) {
             return "https://$trimmed"
         }
@@ -141,7 +146,7 @@ object UriSafetyPolicy {
      */
     fun extractAndValidateTriggerUri(raw: String, allowInternal: Boolean = true): String? {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
+        if (trimmed.isEmpty() || containsControlChar(trimmed) || trimmed.startsWith("//")) return null
         val hasWhitespace = trimmed.any { it.isWhitespace() }
         val candidate = when {
             !hasWhitespace && HOST_PORT_REGEX.matches(trimmed) -> "https://$trimmed"
@@ -173,7 +178,7 @@ object UriSafetyPolicy {
      */
     fun validateEmbeddedAppScheme(rawSchemeParam: String?): String? {
         val candidate = rawSchemeParam?.trim().orEmpty()
-        if (candidate.isEmpty()) return null
+        if (candidate.isEmpty() || containsControlChar(candidate)) return null
         val scheme = extractScheme(candidate) ?: return null
         if (scheme == "http" || scheme == "https" || !isSchemeAllowed(scheme, allowInternal = false)) {
             return null

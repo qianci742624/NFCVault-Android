@@ -212,6 +212,7 @@ export function createLabController(ctx) {
     openDetail,
     selectWriteWithCard,
     lookupStickerAsset,
+    recordStickerOutcome,
     closeToolSheet,
     shouldRememberTemplateDraft,
     onInlineFormMutated,
@@ -289,6 +290,7 @@ export function createLabController(ctx) {
       }
     }
 
+    if (activeMode !== "lock") recordStickerOutcome?.(res, activeMode);
     const ok = Boolean(res?.ok);
     const msg = res?.message || (ok ? "操作成功" : "操作失败");
     labMode = null;

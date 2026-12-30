@@ -239,7 +239,7 @@ export function createCompositeEditorController(ctx) {
     if (!card) return false;
     const saved = Array.isArray(card.multiRecords) ? card.multiRecords : [];
     const pureAar = saved.length === 0 && hasOnlyApplicationRecord(card.ndefBase64, card.aarPkg);
-    if ((!saved.length && !pureAar) || saved.length > MAX_MULTI_RECORDS ||
+    if (card.incompleteMulti || (!saved.length && !pureAar) || saved.length > MAX_MULTI_RECORDS ||
         saved.some((row) => !row || !MULTI_TYPES.some(([type]) => type === row.type))) {
       showToast("无法完整回填记录，可在当前页改名，原内容已保留", true);
       return false;

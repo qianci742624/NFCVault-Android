@@ -8,7 +8,6 @@ import {
   applyCardThemeVisual,
   base64ByteLength,
   bgUrlFor,
-  kindLabel,
   normalizeTargetTagSnapshot,
 } from "./app_state.mjs";
 
@@ -81,8 +80,7 @@ export function createWriteController(ctx) {
       appState.selectedWriteSourceId = cardId;
       if (hwState.writeMode || writeSessionCtrl.isLocked()) {
         if (forceArm) {
-          bridge?.stopWriteMode?.();
-          writeSessionCtrl.stop();
+          stopWriteModeSafely();
           beginWrite("write", data.ndefBase64, {
             sourceId: cardId,
             label: data.label,
@@ -106,8 +104,7 @@ export function createWriteController(ctx) {
     if (!data?.ndefBase64) return;
     if (hwState.writeMode || writeSessionCtrl.isLocked()) {
       if (forceArm) {
-        bridge?.stopWriteMode?.();
-        writeSessionCtrl.stop();
+        stopWriteModeSafely();
         beginWrite("batch", data.ndefBase64, {
           sourceId: appState.selectedWriteSourceId,
           label: data.label,
@@ -202,7 +199,8 @@ export function createWriteController(ctx) {
       const activeIsTemp = activeSession?.sourceId === "__draft__" || activeSession?.sourceId === "__scanned__" ||
         (!activeSession?.sourceId && (appState.selectedWriteSourceId === "__draft__" || appState.selectedWriteSourceId === "__scanned__"));
       note.textContent = activeSession?.targetSnapshot?.uid
-        ? `单次指定同步 · 仅写入标签 ${activeSession.targetSnapshot.uid}，轻点此处停止`
+        ? (isGlobalInfoHidden() ? "仅写入指定贴纸，轻点停止"
+          : `单次指定同步 · 仅写入标签 ${activeSession.targetSnapshot.uid}，轻点此处停止`)
         : op === "batch"
           ? "已锁定当前卡片，轻点此处停止写入"
           : (activeIsTemp && op !== "format" && op !== "wipe")
@@ -214,7 +212,8 @@ export function createWriteController(ctx) {
       note.textContent = settling
         ? "正在核对上次写入结果，请稍候…"
         : syncUid
-        ? `待单次同步至标签 ${syncUid}（轻点此处重试）`
+        ? (isGlobalInfoHidden() ? "待同步至指定贴纸，轻点重试"
+          : `待单次同步至标签 ${syncUid}（轻点此处重试）`)
         : resolved
           ? (selectedIsTemp ? "临时卡片（未保存至卡包）· 轻点开始写入" : "轻点开始写入，将标签靠近设备背面")
           : available
@@ -556,6 +555,16 @@ export function createWriteController(ctx) {
     updateWriteUi();
   }
 
+  function stopWriteModeSafely({ clearPendingSync = false } = {}) {
+    if (clearPendingSync) appState.pendingStickerSync = null;
+    const wasActive = Boolean(hwState.writeMode || writeSessionCtrl.isBusy());
+    writeSessionCtrl.stop();
+    hwState.writeMode = false;
+    hwState.writeLabel = "";
+    if (wasActive) updateWriteUi();
+    try { bridge?.stopWriteMode?.(); } catch (err) { logError("write.stop", err); }
+  }
+
   function toggleWriteMode() {
     if (!hwState.nfcEnabled) {
       showToast("请先开启系统 NFC", true);
@@ -563,12 +572,7 @@ export function createWriteController(ctx) {
       return;
     }
     if (hwState.writeMode || writeSessionCtrl.isLocked()) {
-      appState.pendingStickerSync = null;
-      writeSessionCtrl.stop();
-      hwState.writeMode = false;
-      hwState.writeLabel = "";
-      updateWriteUi();
-      bridge?.stopWriteMode();
+      stopWriteModeSafely({ clearPendingSync: true });
       emitHaptic(false);
       return;
     }
@@ -645,6 +649,7 @@ export function createWriteController(ctx) {
     updateWriteUi,
     beginWrite,
     renderWriteSources,
+    stopWriteModeSafely,
     toggleWriteMode,
     maintainTag,
   };

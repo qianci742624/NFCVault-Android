@@ -57,15 +57,47 @@ object AutomationEngine {
 
     fun isAllowedUrl(rawUrl: String): Boolean = normalizeAllowedUrl(rawUrl) != null
 
-    fun isAllowedBroadcastAction(action: String): Boolean {
-        val clean = action.trim()
-        if (!BROADCAST_ACTION_REGEX.matches(clean)) return false
-        val lower = clean.lowercase()
-        if (lower.startsWith("android.") || lower.startsWith("com.android.") || lower.startsWith("com.nfcvault.")) {
-            return false
+    private val BLOCKED_BROADCAST_PREFIXES = listOf(
+        "android.",
+        "com.android.",
+        "com.google.android.",
+        "com.nfcvault.",
+        "com.nfcvaultx.",
+        "com.miui.",
+        "com.oplus.",
+        "com.coloros.",
+        "com.samsung.",
+    )
+
+    /**
+     * Parses optional explicit target package prefix (`com.pkg.name/com.pkg.ACTION`) or plain action (`com.pkg.ACTION`).
+     * Returns `Pair(targetPkgOrNull, action)` or null if invalid / blocked.
+     */
+    internal fun parseBroadcastTarget(raw: String): Pair<String?, String>? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        val slash = clean.indexOf('/')
+        val targetPkg: String?
+        val action: String
+        if (slash >= 0) {
+            if (clean.indexOf('/', slash + 1) >= 0) return null
+            val pkg = clean.substring(0, slash).trim()
+            action = clean.substring(slash + 1).trim()
+            if (!PACKAGE_NAME_REGEX.matches(pkg)) return null
+            val pkgLower = pkg.lowercase()
+            if (pkgLower.startsWith("com.nfcvault.") || pkgLower.startsWith("com.nfcvaultx.")) return null
+            targetPkg = pkg
+        } else {
+            targetPkg = null
+            action = clean
         }
-        return true
+        if (!BROADCAST_ACTION_REGEX.matches(action)) return null
+        val lower = action.lowercase()
+        if (BLOCKED_BROADCAST_PREFIXES.any { lower.startsWith(it) }) return null
+        return targetPkg to action
     }
+
+    fun isAllowedBroadcastAction(action: String): Boolean = parseBroadcastTarget(action) != null
 
     /**
      * Validates autoSteps array on both backup import (VaultArchive) and native execution.
@@ -288,7 +320,7 @@ object AutomationEngine {
         if (verifyErr != null) {
             return false to verifyErr
         }
-        val queued = executeStepsAsync(context, preview.stepsJson, preview.title, executor, onComplete)
+        val queued = executeStepsAsync(context, preview.stepsJson, preview.title, executor, onComplete = onComplete)
         return if (queued) true to "" else false to "自动化任务队列繁忙，请稍后再试"
     }
 
@@ -297,6 +329,7 @@ object AutomationEngine {
         store: VaultStore,
         cardId: String,
         executor: ExecutorService,
+        suppressSettingsLaunch: Boolean = false,
         onComplete: ((JSONObject) -> Unit)? = null
     ): Boolean {
         val arr = try { JSONArray(store.getCardsJson()) } catch (e: Exception) {
@@ -309,7 +342,14 @@ object AutomationEngine {
                 if (c.optString("kind", "") != "auto") return false
                 val steps = c.optJSONArray("autoSteps") ?: return false
                 val title = c.optString("name", "组合任务")
-                return executeStepsAsync(context, steps.toString(), title, executor, onComplete)
+                return executeStepsAsync(
+                    context,
+                    steps.toString(),
+                    title,
+                    executor,
+                    suppressSettingsLaunch = suppressSettingsLaunch,
+                    onComplete = onComplete,
+                )
             }
         }
         return false
@@ -359,7 +399,12 @@ object AutomationEngine {
         }
     }
 
-    private fun executeRingerModeStep(appCtx: Context, v1: String, state: StepRunState) {
+    private fun executeRingerModeStep(
+        appCtx: Context,
+        v1: String,
+        state: StepRunState,
+        suppressSettingsLaunch: Boolean = false,
+    ) {
         try {
             val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -372,12 +417,14 @@ object AutomationEngine {
                 state.needsDndPerm = true
                 state.failed += 1
                 state.notes.add("静音需授予勿扰权限")
-                runOnMainThreadSync {
-                    val iPerm = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (!suppressSettingsLaunch) {
+                    runOnMainThreadSync {
+                        val iPerm = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        appCtx.startActivity(iPerm)
+                        true
                     }
-                    appCtx.startActivity(iPerm)
-                    true
                 }
             } else {
                 am.ringerMode = mode
@@ -470,8 +517,16 @@ object AutomationEngine {
 
     private fun executeBroadcastStep(appCtx: Context, v1: String, v2: String, state: StepRunState) {
         if (v1.isEmpty()) return
+        val parsed = parseBroadcastTarget(v1)
+        if (parsed == null) {
+            state.notes.add("广播被安全策略拦截")
+            state.failed += 1
+            return
+        }
+        val (targetPkg, action) = parsed
         try {
-            val intent = Intent(v1).apply {
+            val intent = Intent(action).apply {
+                if (!targetPkg.isNullOrEmpty()) setPackage(targetPkg)
                 if (v2.isNotEmpty()) putExtra("nfcvault_payload", v2)
             }
             appCtx.sendBroadcast(intent)
@@ -489,7 +544,8 @@ object AutomationEngine {
         stepsJson: String,
         title: String,
         executor: ExecutorService,
-        onComplete: ((JSONObject) -> Unit)? = null
+        suppressSettingsLaunch: Boolean = false,
+        onComplete: ((JSONObject) -> Unit)? = null,
     ): Boolean {
         val appCtx = context.applicationContext
         val task = Runnable {
@@ -520,7 +576,7 @@ object AutomationEngine {
                 val shouldContinue = when (type) {
                     "delay" -> executeDelayStep(v1, state)
                     "volume_media" -> { executeVolumeMediaStep(appCtx, v1, state); true }
-                    "ringer_mode" -> { executeRingerModeStep(appCtx, v1, state); true }
+                    "ringer_mode" -> { executeRingerModeStep(appCtx, v1, state, suppressSettingsLaunch); true }
                     "copy_text" -> { executeCopyTextStep(appCtx, v1, state); true }
                     "toast" -> { executeToastStep(appCtx, v1, state); true }
                     "open_app" -> { executeOpenAppStep(appCtx, v1, state); true }

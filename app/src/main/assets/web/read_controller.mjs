@@ -23,7 +23,7 @@ import {
   normalizeBgStyle,
   ndefChangeWarning,
   parseVcardFields,
-  normalizeUidInput,
+  normalizeTagUid,
   utf8ByteLength,
 } from "./app_state.mjs";
 
@@ -46,6 +46,7 @@ export function createReadController(ctx) {
     renderWriteSources,
     renderCreateBgPreview,
     saveCandidate,
+    stopWriteModeSafely,
     stopLabTools,
     stopProTools,
     getLabCtrl,
@@ -177,6 +178,7 @@ export function createReadController(ctx) {
   }
 
   function toggleScanMode() {
+    ctx.cancelPendingRead?.();
     if (!hwState.nfcEnabled) {
       showToast("请先开启系统 NFC", true);
       bridge?.openNfcSettings?.();
@@ -185,8 +187,14 @@ export function createReadController(ctx) {
     const next = !hwState.scanMode;
     if (next) {
       if (hwState.writeMode || writeSessionCtrl.isLocked()) {
-        writeSessionCtrl.stop();
-        bridge?.stopWriteMode?.();
+        if (typeof stopWriteModeSafely === "function") {
+          stopWriteModeSafely();
+        } else {
+          writeSessionCtrl.stop();
+          hwState.writeMode = false;
+          hwState.writeLabel = "";
+          bridge?.stopWriteMode?.();
+        }
       }
       stopLabTools?.(true);
       stopProTools?.(true);
@@ -578,7 +586,7 @@ export function createReadController(ctx) {
       return null;
     }
     const uidGroup = el("group-uid");
-    const uidRes = normalizeUidInput(uidGroup && !uidGroup.hidden ? (el("input-uid")?.value || "") : "");
+    const uidRes = normalizeTagUid(uidGroup && !uidGroup.hidden ? (el("input-uid")?.value || "") : "", appState.scannedData?.hasNdef ? appState.scannedData.uid : null);
     if (!uidRes.ok) {
       setFormStatus(uidRes.error, true);
       return null;
@@ -638,7 +646,7 @@ export function createReadController(ctx) {
     const autoBase = appState.currentKind === "uid" ? "门禁卡" : appState.currentKind === "wifi" ? "Wi-Fi 贴纸" : "NFC 贴纸";
     const name = rawName || nextAutoCardName(autoBase, appState.cards);
 
-    const uidRes = normalizeUidInput(el("group-uid").hidden ? "" : el("input-uid").value);
+    const uidRes = normalizeTagUid(el("group-uid").hidden ? "" : el("input-uid").value, appState.currentKind !== "uid" && appState.scannedData?.hasNdef ? appState.scannedData.uid : null);
     if (!uidRes.ok) { setFormStatus(uidRes.error, true); return null; }
     const uid = uidRes.uid;
 
@@ -911,10 +919,14 @@ export function createReadController(ctx) {
     const assetTxt = el("scan-asset-text");
     const assetBtn = el("scan-asset-sync");
     if (assetBar && assetTxt && assetBtn) {
-      const asset = info.uid && getProToolsCtrl() ? getProToolsCtrl().lookupStickerAsset(info.uid, info) : null;
+      const asset = info.uid && getProToolsCtrl() ? getProToolsCtrl().lookupStickerAsset(info.uid, fromHistory ? null : info) : null;
       if (asset && asset.card) {
         assetBar.hidden = false;
-        if (asset.syncReason === "read_error") {
+        if (fromHistory) {
+          assetTxt.textContent = `已关联卡包「${asset.card.name}」· 历史记录，请重新贴近核对`;
+        } else if (asset.syncReason === "no_payload") {
+          assetTxt.textContent = `已关联卡包「${asset.card.name}」· 原卡无可核对的 NDEF 内容`;
+        } else if (asset.syncReason === "read_error") {
           assetTxt.textContent = `已关联卡包「${asset.card.name}」· 本次未能读取标签内容，请重新贴近`;
         } else if (asset.syncReason === "tag_empty") {
           assetTxt.textContent = `已关联卡包「${asset.card.name}」· 标签当前无内容，待同步`;
@@ -925,8 +937,8 @@ export function createReadController(ctx) {
         } else {
           assetTxt.textContent = `已关联卡包「${asset.card.name}」· 实读核对一致`;
         }
-        assetBtn.hidden = !asset.outOfSync;
-        assetBtn.onclick = () => {
+        assetBtn.hidden = fromHistory || !asset.outOfSync;
+        assetBtn.onclick = assetBtn.hidden ? null : () => {
           syncSticker(asset.card.id, {
             uid: info.uid || "",
             maxSize: Number(info.maxSize) || 0,
@@ -936,6 +948,7 @@ export function createReadController(ctx) {
       } else {
         assetBar.hidden = true;
         assetBtn.hidden = true;
+        assetBtn.onclick = null;
       }
     }
 

@@ -110,6 +110,7 @@ class AppLockManager(context: Context) {
         activity: FragmentActivity,
         onUnlocked: () -> Unit = {},
         onDenied: (reason: String, canRetry: Boolean) -> Unit = { _, _ -> activity.moveTaskToBack(true) },
+        ephemeralUnlock: Boolean = false,
     ) {
         if (!needsUnlockOnResume()) {
             onUnlocked()
@@ -150,8 +151,13 @@ class AppLockManager(context: Context) {
                     synchronized(sessionLock) {
                         promptShowing = false
                         activePromptHostId = 0
-                        unlockedOnce = true
-                        backgroundSinceMs = 0L
+                        val (nextUnlocked, nextBg) = nextUnlockedStateOnAuthSuccess(
+                            currentUnlockedOnce = unlockedOnce,
+                            currentBackgroundSinceMs = backgroundSinceMs,
+                            ephemeralUnlock = ephemeralUnlock,
+                        )
+                        unlockedOnce = nextUnlocked
+                        backgroundSinceMs = nextBg
                     }
                     onUnlocked()
                 }
@@ -227,6 +233,13 @@ class AppLockManager(context: Context) {
             }
             return true to nowMs
         }
+
+        internal fun nextUnlockedStateOnAuthSuccess(
+            currentUnlockedOnce: Boolean,
+            currentBackgroundSinceMs: Long,
+            ephemeralUnlock: Boolean,
+        ): Pair<Boolean, Long> =
+            if (ephemeralUnlock) currentUnlockedOnce to currentBackgroundSinceMs else true to 0L
 
         internal fun evaluateNeedsUnlock(
             enabled: Boolean,

@@ -28,6 +28,12 @@ function fmtShortTime(ts) {
 
 export const SERIAL_MAX_ITEMS = 200;
 
+export function isUnsafeWebOrActionUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  return /[\x00-\x1f\x7f]/.test(s) || /^(javascript|data|vbscript|file|content|blob|intent):/i.test(s) || s.startsWith("//");
+}
+
 /**
  * 纯函数：根据模式（pattern / list）构建批量编号队列并校验上限。
  */
@@ -385,15 +391,15 @@ export function transitionSerialQueue(prevState, event) {
   return { state: prev, logEntry: null, outcome: "ignored" };
 }
 
-export function buildStickerAssetMetaHtml({ cardName = "", tagUid = "", timeText = "", outOfSync = false, cardMissing = false } = {}) {
-  const badgeHtml = cardMissing
-    ? `<span class="lab-badge is-warn">原卡已删</span>`
-    : outOfSync
-      ? `<span class="lab-badge is-warn">待同步</span>`
-      : `<span class="lab-badge">已同步</span>`;
+export function buildStickerAssetMetaHtml({ cardName = "", tagUid = "", timeText = "", outOfSync = false, cardMissing = false, noPayload = false, needsCheck = false } = {}) {
+  const warning = cardMissing ? "原卡已删" : noPayload ? "原卡无内容"
+    : needsCheck ? "待核对" : outOfSync ? "待同步" : "";
+  const badgeHtml = warning
+    ? `<span class="lab-badge is-warn">${warning}</span>`
+    : `<span class="lab-badge">已同步</span>`;
   return (
     `<div class="asset-title-line"><strong>${escapeHtml(cardName)}</strong>${badgeHtml}</div>` +
-    `<span class="micro-note">贴纸 UID ${escapeHtml(tagUid)} · ${escapeHtml(timeText)}</span>`
+    `<span class="micro-note"><span class="asset-uid">贴纸 UID ${escapeHtml(tagUid)} · </span>${escapeHtml(timeText)}</span>`
   );
 }
 
@@ -492,8 +498,11 @@ export function buildPaymentLinkUri(provider, rawHandle, amountOrOpts = "") {
     if (!/^[a-zA-Z0-9@._-]{6,512}$/.test(ln)) return { ok: false, uri: "", error: "Lightning 地址或发票格式无效" };
     uri = `lightning:${ln}`;
   } else {
+    if (isUnsafeWebOrActionUrl(handle)) {
+      return { ok: false, uri: "", error: "不支持该协议类型的收款链接" };
+    }
     const fixed = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(handle) ? handle : `https://${handle}`;
-    if (/^(javascript|data|vbscript|file):/i.test(fixed)) {
+    if (isUnsafeWebOrActionUrl(fixed)) {
       return { ok: false, uri: "", error: "不支持该协议类型的收款链接" };
     }
     uri = fixed;

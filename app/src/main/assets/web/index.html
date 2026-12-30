@@ -1442,7 +1442,7 @@
 
       <div class="disclaimer-clause">
         <strong>5. 安全声明、威胁模型与联系方式</strong>
-        <p>本地卡库默认通过 Android Keystore（AES-256-GCM）加密存为 cards_v1.enc（旧版 cards_v1.json 自动安全迁移并回读校验）；自定义背景图与活跃 HCE 缓存仍存于应用私有目录。应用锁保护主界面、快捷方式、小组件（锁定遮蔽卡名）、磁贴与后台通知（锁定隐藏卡名）。WebDAV 凭据使用 Android Keystore 加密，.nfcv 与云端同步使用 PBKDF2 + AES-256-GCM 加密。设备丢失、Root 环境被其他应用滥用或备份文件外泄等风险不在本应用控制范围内。本应用不面向 13 岁以下儿童且不收集任何人的个人信息。完整中英双语政策见仓库 PRIVACY.md；开发者：千词（qianci），反馈见 GitHub Issues。</p>
+        <p>本地卡库默认通过 Android Keystore（AES-256-GCM）加密存为 cards_v1.enc（新写入采用 fail-closed 策略，仅旧版明文 cards_v1.json 首次迁移失败时保留原明文回退）；自定义背景图、应用私有 SharedPreferences 中的活跃 HCE 缓存（active_hce_ndef）与 WebView localStorage（UID 自动化规则、贴纸记录、脱敏读取历史）保存在应用私有沙盒目录。应用锁保护主界面、快捷方式、小组件（锁定遮蔽卡名）、快捷磁贴（含系统锁屏 isLocked 检查）与后台通知（锁定原地隐藏卡名），并可在设置中开启「锁屏时停止 HCE」。WebDAV 凭据使用 Android Keystore 加密，.nfcv 与云端同步使用 PBKDF2 + AES-256-GCM 加密。设备丢失、Root 环境被其他应用滥用或备份文件外泄等风险不在本应用控制范围内。本应用不面向 13 岁以下儿童且不收集任何人的个人信息。完整中英双语政策见仓库 PRIVACY.md；开发者：千词（qianci），反馈见 GitHub Issues。</p>
       </div>
     </div>
 

@@ -1,3 +1,4 @@
+import os
 import functools, http.server, pathlib, threading
 from playwright.sync_api import sync_playwright
 
@@ -162,7 +163,7 @@ def edit_first_card_save(page, new_name):
 
 
 with sync_playwright() as p:
-    b = p.chromium.launch()
+    b = p.chromium.launch(executable_path=os.getenv("CHROMIUM") or None)
 
     # ============================================================
     # Suite A: New P1 Upload Guard, Config Lock, Reject/Throw, Merge Button UX

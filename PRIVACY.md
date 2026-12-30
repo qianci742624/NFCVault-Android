@@ -55,7 +55,7 @@ NFCVault X（以下简称「本应用」）是一款 NFC 卡片管理工具。�
 
 ## 7. 安全与威胁模型
 
-- **本地卡库**：卡包数据现默认通过 Android Keystore（AES-256-GCM）加密落盘为 `cards_v1.enc`（从旧版 `cards_v1.json` 升级时自动加密迁移并回读校验，任一步失败均保留明文回退）；自定义卡面背景图与当前活跃 HCE 缓存仍保存在应用私有沙盒目录中。应用锁（生物识别 / 锁屏凭据）同步保护主界面、桌面快捷方式、小组件启动（锁定时遮蔽卡名）、快捷磁贴与 HCE 后台通知（锁定时隐藏卡名）；关闭正在运行的 HCE 无需解锁。
+- **本地卡库**：卡包数据默认通过 Android Keystore（AES-256-GCM）加密落盘为 `cards_v1.enc`（新写入采用 fail-closed 策略，加密失败拒绝写入；仅从旧版明文 `cards_v1.json` 首次迁移失败时保留原明文回退以防丢卡）。自定义卡面背景图、应用私有 `SharedPreferences` 中的当前活跃 HCE 缓存（`active_hce_ndef` 等，用于系统 HCE 服务响应）以及 WebView `localStorage`（UID 自动化规则、贴纸资产记录、脱敏读取历史）保存在应用私有沙盒目录中。应用锁（生物识别 / 锁屏凭据）同步保护主界面、桌面快捷方式、小组件启动（锁定时遮蔽卡名）、快捷磁贴（含系统锁屏 `isLocked` 保护）与 HCE 后台通知（锁定时原地更新隐藏卡名）；关闭正在运行的 HCE 无需解锁，可在设置中开启「锁屏时停止 HCE」避免锁屏状态下被近场读取。
 - **凭据与备份**：WebDAV 账号、密码与加密口令使用 Android Keystore（AES-256-GCM）加密保存；导出的 `.nfcv` 备份与 WebDAV 上传内容在本地经 PBKDF2 + AES-256-GCM 加密。
 - **风险边界**：没有任何电子存储方式是 100% 安全的；设备丢失、已 Root 设备被其他特权应用直接读取沙盒文件、或备份文件与密码泄露等风险不在本应用控制范围内。
 
@@ -127,7 +127,7 @@ The App is not directed at children under 13 and does not knowingly collect chil
 
 ## 7. Security & Threat Model
 
-- **Local card vault**: Card records are encrypted at rest in `cards_v1.enc` via Android Keystore (AES-256-GCM), automatically migrated from legacy `cards_v1.json` with read-back verification and safe plaintext fallback on error. Custom card background images and the active HCE cache remain unencrypted inside the App's private sandbox directory. App Lock (biometrics / device credential) guards the main screen, pinned shortcuts, widget start/trigger actions (masking card names while locked), Quick Settings tile, and HCE background notification (hiding card names while locked); stopping active HCE requires no unlock.
+- **Local card vault**: Card records are encrypted at rest in `cards_v1.enc` via Android Keystore (AES-256-GCM) with fail-closed writes (only first-time migration from legacy plaintext `cards_v1.json` preserves the legacy file on error to prevent card loss). Custom card background images, active HCE service cache (`active_hce_ndef` in app-private `SharedPreferences`), and WebView `localStorage` (UID automation rules, sticker asset tracking, masked read history) remain inside the App's private sandbox directory. App Lock (biometrics / device credential) guards the main screen, pinned shortcuts, widget start/trigger actions (masking card names while locked), Quick Settings tile (including system lockscreen `isLocked` protection), and HCE background notification (updated in-place to hide card names while locked); stopping active HCE requires no unlock, and you can enable "Stop HCE on lock" in Settings to prevent lockscreen contactless reads.
 - **Credentials & backups**: WebDAV account credentials and passphrase are encrypted at rest with Android Keystore (AES-256-GCM). Exported `.nfcv` archives and WebDAV sync payloads are encrypted on-device with PBKDF2 + AES-256-GCM.
 - **Risk boundaries**: No electronic storage is 100% secure; risks such as device loss, other privileged apps reading sandbox files on a rooted device, or leaked backup files/passwords are outside the App's control.
 

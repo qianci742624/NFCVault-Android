@@ -59,10 +59,11 @@ object LocalTriggerEngine {
 
         val uidBytes = NdefCodec.parseHexUid(uidHex)
 
-        val aarPkg = ndefMessage?.records?.firstOrNull { rec ->
+        val rawAarPkg = ndefMessage?.records?.firstOrNull { rec ->
             rec.tnf == NdefRecord.TNF_EXTERNAL_TYPE &&
                 String(rec.type, StandardCharsets.US_ASCII) == "android.com:pkg"
-        }?.let { String(it.payload, StandardCharsets.UTF_8).trim() }?.takeIf { it.isNotEmpty() }
+        }?.let { String(it.payload, StandardCharsets.UTF_8).trim() }
+        val aarPkg = sanitizeAarPackage(rawAarPkg, context.packageName)
 
         if (ndefMessage != null) {
             val primary = ndefMessage.records.firstOrNull()
@@ -124,10 +125,41 @@ object LocalTriggerEngine {
         }
     }
 
+    private val EMBEDDED_SCHEME_TRUSTED_HOSTS = listOf(
+        "alipay.com",
+        "qr.alipay.com",
+        "weixin.qq.com",
+        "w.url.cn",
+        "taobao.com",
+        "tb.cn",
+        "amap.com",
+        "bilibili.com",
+        "b23.tv",
+        "music.163.com",
+        "y.qq.com",
+        "open.spotify.com",
+    )
+
     internal fun matchesHostDomain(host: String, domain: String): Boolean {
         val h = host.lowercase().trimEnd('.')
         val d = domain.lowercase().trimEnd('.')
         return h == d || h.endsWith(".$d")
+    }
+
+    internal fun isTrustedEmbeddedSchemeHost(host: String): Boolean {
+        val clean = host.trim().lowercase().trimEnd('.')
+        if (clean.isEmpty()) return false
+        return EMBEDDED_SCHEME_TRUSTED_HOSTS.any { matchesHostDomain(clean, it) }
+    }
+
+    internal fun sanitizeAarPackage(raw: String?, selfPackage: String): String? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty() || !AutomationEngine.PACKAGE_NAME_REGEX.matches(clean)) return null
+        val lower = clean.lowercase()
+        if (clean.equals(selfPackage, ignoreCase = true) || lower.startsWith("com.nfcvault.") || lower.startsWith("com.nfcvaultx.")) {
+            return null
+        }
+        return clean
     }
 
     internal fun validateTriggerUriString(raw: String): String? =
@@ -336,6 +368,10 @@ object LocalTriggerEngine {
 
     private fun extractEmbeddedScheme(uri: Uri): Uri? {
         return try {
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host?.trim().orEmpty()
+            if (!isTrustedEmbeddedSchemeHost(host)) return null
             val safeCandidate = validateEmbeddedSchemeParam(uri.getQueryParameter("scheme")) ?: return null
             Uri.parse(safeCandidate)
         } catch (_: Exception) {

@@ -436,7 +436,9 @@ export function createProHardwareController(ctx) {
       if (asset && asset.card) {
         assetRow.hidden = false;
         const cname = asset.card.name || asset.cardName || "已关联卡片";
-        assetEl.textContent = asset.syncReason === "read_error"
+        assetEl.textContent = asset.syncReason === "no_payload"
+          ? `「${cname}」· 原卡无可核对的 NDEF 内容`
+          : asset.syncReason === "read_error"
           ? `「${cname}」· 未能核对内容`
           : asset.syncReason === "tag_empty"
             ? `「${cname}」· 标签为空，待同步`

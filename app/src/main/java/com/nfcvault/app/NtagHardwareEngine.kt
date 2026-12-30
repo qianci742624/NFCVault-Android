@@ -226,6 +226,7 @@ object NtagHardwareEngine {
             return fail("禁止直接写入第 0–3 页（UID / 静态锁定位 / CC 头），以防砖卡")
         }
         val nfcA = NfcA.get(tag) ?: return fail("当前卡片不支持 NfcA 写页")
+        val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
         return try {
             nfcA.connect()
             nfcA.timeout = 1200
@@ -241,6 +242,7 @@ object NtagHardwareEngine {
             JSONObject().apply {
                 put("ok", true)
                 put("tool", "ntag_write_page")
+                put("uid", uidHex)
                 put("page", pageIndex)
                 put("hex", NdefCodec.bytesToHex(data, " "))
                 put("message", "已成功写入第 $pageIndex 页（${NdefCodec.bytesToHex(data, " ")}）")

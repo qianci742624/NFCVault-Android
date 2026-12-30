@@ -13,6 +13,7 @@ import {
   getDefaultCardTheme,
   kindLabel,
   normalizeCardPattern,
+  reconcileDuplicateCard,
 } from "./app_state.mjs";
 
 export function createSettingsController(ctx) {
@@ -497,22 +498,41 @@ export function createSettingsController(ctx) {
   el("focus-info").onclick=()=>showFacts(appState.cards.find(c=>c.id===appState.focusCardId));
   el("edit-info").onclick=()=>showFacts(appState.cards.find(c=>c.id===appState.editingCardId));
 
+  function updateBlockReason(old) {
+    if (old.kind === "auto") return "组合任务包含本机步骤，请另存为新卡片。";
+    if ([hwState.activeRootCardId, hwState.activeHceId, appState.desiredEmulation?.cardId,
+      appState.transition?.targetCardId].includes(old.id)) return "请先停止模拟再更新。";
+    return "";
+  }
+
   function saveCandidate(card, opts = {}) {
+    const reportFailure = opts.onSaveError || ((msg) => setFormStatus(msg, true));
     const normalize=v=>(v||"").replace(/[: -]/g,"").toUpperCase();
     const uid=normalize(card.uid);
     const matches=appState.cards.filter(c=>uid ? normalize(c.uid)===uid :
       !c.uid && card.ndefBase64 && c.ndefBase64===card.ndefBase64);
     function storeCandidate(old) {
+      if (old) {
+        const current = appState.cards.find(c => c.id === old.id);
+        const reason = !current || current.kind !== old.kind || current.uid !== old.uid ||
+          current.ndefBase64 !== old.ndefBase64 || current.updatedAt !== old.updatedAt
+          ? "卡片已变化，请重新核对后再更新。" : updateBlockReason(current);
+        if (reason) {
+          if (panel.open) closePanel();
+          return reportFailure(reason);
+        }
+        old = current;
+      }
       const encCheck = validateCardEncoding(card);
       if (!encCheck.ok) {
         if (panel.open) closePanel();
-        return setFormStatus(encCheck.error, true);
+        return reportFailure(encCheck.error);
       }
       const oldId = old?.id || "";
       const oldBg = old?.bgImage || "";
       const next = old
         ? {
-            ...card,
+            ...reconcileDuplicateCard(old, card),
             id: old.id,
             createdAt: old.createdAt,
             updatedAt: Date.now(),
@@ -553,16 +573,15 @@ export function createSettingsController(ctx) {
       );
       if (!ok) {
         if (panel.open) closePanel();
-        return setFormStatus(
-          appState.cardsReadOnly ? "卡库数据读取异常，已进入只读保护并停止写入" : "卡包保存失败，请检查可用空间",
-          true
+        return reportFailure(
+          appState.cardsReadOnly ? "卡库数据读取异常，已进入只读保护并停止写入" : "卡包保存失败，请检查可用空间"
         );
       }
       if (panel.open) closePanel();
       renderWallet();
       renderWriteSources();
       opts?.onSaved?.(next);
-      if (!opts?.keepDraftIfRemember || !appState.userSettings.rememberTemplateDraft) {
+      if (!opts.preserveReadForm && (!opts.keepDraftIfRemember || !appState.userSettings.rememberTemplateDraft)) {
         clearCreateForm(false, false);
       }
       selectTab("cards");
@@ -584,11 +603,11 @@ export function createSettingsController(ctx) {
       }
       const text=!identical ? "NDEF 内容不同，更新会替换原内容。" :
         card.ndefBase64 ? "两张卡的 NDEF 内容相同。" : "两张卡均只记录了卡号。";
-      const active=[hwState.activeRootCardId,hwState.activeHceId].includes(old.id);
+      const reason = updateBlockReason(old);
       const update=action("更新已有卡片",()=>storeCandidate(old),identical?"btn-primary":"btn-soft");
-      update.disabled=active;
+      update.disabled=Boolean(reason);
       vaultBody.append(row("已有卡片",old.name),row("新名称",card.name),
-        node("p",text+(active?" 请先停止模拟再更新。":" 更新保留原排序和卡色。"),"micro-note"),
+        node("p",text+" "+(reason || "更新保留原排序和卡色。"),"micro-note"),
         action("查看已有卡片",()=>showFacts(old,review),"vault-text"),
         action("另存为新卡片",()=>storeCandidate(null),identical?"btn-soft":"btn-primary"),update);
     }

@@ -209,10 +209,13 @@ class WebDavSyncManager(context: Context) {
                 Log.w(TAG, "Refusing partial WebDAV config save while existing credentials failed decryption")
                 return false
             }
-            val finalPass = if (password.isNotEmpty()) password else current.password
-            val finalKey = if (passphrase.isNotEmpty()) passphrase else current.passphrase
+            val newUrl = url.trim()
+            val sameServer = current.url.isBlank() || isSameServerOrigin(current.url, newUrl)
+            // Never silently reuse saved credentials against a different WebDAV server origin.
+            val finalPass = if (password.isNotEmpty()) password else if (sameServer) current.password else ""
+            val finalKey = if (passphrase.isNotEmpty()) passphrase else if (sameServer) current.passphrase else ""
             val editor = prefs.edit()
-                .putString("url", url.trim())
+                .putString("url", newUrl)
                 .putString(KEY_ENC_USER, protectSecret(username.trim()))
                 .putString(KEY_ENC_PASS, protectSecret(finalPass))
                 .putString(KEY_ENC_KEY, protectSecret(finalKey))
@@ -548,6 +551,12 @@ class WebDavSyncManager(context: Context) {
             } finally {
                 spec.clearPassword()
             }
+        }
+
+        internal fun isSameServerOrigin(urlA: String, urlB: String): Boolean {
+            val a = try { URL(urlA.trim()) } catch (_: Exception) { return false }
+            val b = try { URL(urlB.trim()) } catch (_: Exception) { return false }
+            return isSameOrigin(a, b)
         }
 
         internal fun encryptBlob(
