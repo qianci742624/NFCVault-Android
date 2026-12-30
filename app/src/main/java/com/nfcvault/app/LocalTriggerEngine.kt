@@ -136,6 +136,7 @@ object LocalTriggerEngine {
         "bilibili.com",
         "b23.tv",
         "music.163.com",
+        "163cn.tv",
         "y.qq.com",
         "open.spotify.com",
     )
@@ -231,6 +232,16 @@ object LocalTriggerEngine {
             if (tryStartActivity(context, directView)) {
                 return result(true, "已直达关联应用触发")
             }
+            if (scheme == "orpheus" && rawStr.contains("/?autoplay=1", ignoreCase = true)) {
+                val plainOrpheus = Uri.parse(rawStr.replace("/?autoplay=1", "", ignoreCase = true))
+                val altView = Intent(Intent.ACTION_VIEW, plainOrpheus).apply {
+                    setPackage(aarPkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (tryStartActivity(context, altView)) {
+                    return result(true, "已直达关联应用触发")
+                }
+            }
         }
 
         if (aarPkg != null) {
@@ -283,7 +294,7 @@ object LocalTriggerEngine {
         val host = uri.host?.lowercase().orEmpty()
 
         if (matchesHostDomain(host, "music.163.com")) {
-            val songId = Regex("""(?:[?&]id=|/song/)(\d+)""").find(raw)?.groupValues?.get(1)
+            val songId = Regex("""(?:[?&]id=|/(?:song|playlist|album|djradio|program)/)(\d+)""", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
             val isPlaylist = raw.contains("playlist", ignoreCase = true)
             val isAlbum = raw.contains("album", ignoreCase = true)
             val isRadio = raw.contains("djradio", ignoreCase = true) || raw.contains("program", ignoreCase = true)
@@ -316,10 +327,14 @@ object LocalTriggerEngine {
         }
 
         if (matchesHostDomain(host, "y.qq.com")) {
-            val rawMid = Regex("""songDetail/([A-Za-z0-9]+)""").find(raw)?.groupValues?.get(1)
+            val detailToken = Regex("""songDetail/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.trim()
+            val rawMid = detailToken?.takeIf { !it.all(Char::isDigit) }
+                ?: Regex("""[?&]songmid=([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
                 ?: uri.getQueryParameter("songmid")
             val cleanMid = rawMid?.trim()?.takeIf { Regex("^[A-Za-z0-9]{1,64}$").matches(it) }
-            val songId = uri.getQueryParameter("songid")?.trim()
+            val songId = Regex("""[?&]songid=(\d+)""", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+                ?: detailToken?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                ?: uri.getQueryParameter("songid")?.trim()
             if (cleanMid != null) {
                 val pJson = JSONObject()
                     .put("song", JSONArray().put(JSONObject().put("type", "0").put("songmid", cleanMid)))

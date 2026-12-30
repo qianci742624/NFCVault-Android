@@ -2158,4 +2158,45 @@ class SecurityHardeningTest {
         assertFalse(CardImageStore.isSafeImageFileName(".."))
         assertFalse(CardImageStore.isSafeImageFileName("a..b.jpg"))
     }
+
+    @Test
+    fun v372MediaMetadataExtractionHandlesNetEaseQqSpotifyBilibiliAndPreservesSsrfHttpBlock() {
+        // 1. Trusted media HTTP->HTTPS upgrade works ONLY for official media/CDN domains, never arbitrary hosts
+        assertEquals("https://p1.music.126.net/abc.jpg", CardImageStore.resolveOgImageUrl(URL("https://music.163.com/song?id=1"), "http://p1.music.126.net/abc.jpg"))
+        assertEquals("https://y.gtimg.cn/music/photo_new/T002R500x500M000abc.jpg", CardImageStore.resolveOgImageUrl(URL("https://y.qq.com/"), "http://y.gtimg.cn/music/photo_new/T002R500x500M000abc.jpg"))
+        assertEquals("https://i0.hdslb.com/bfs/archive/x.jpg", CardImageStore.resolveOgImageUrl(URL("https://www.bilibili.com/"), "http://i0.hdslb.com/bfs/archive/x.jpg"))
+        assertNull("Untrusted HTTP OG image must remain blocked", CardImageStore.resolveOgImageUrl(URL("https://music.163.com/"), "http://evil.example.com/a.jpg"))
+        assertEquals("http://evil.example.com/a", CardImageStore.upgradeTrustedMediaUrl("http://evil.example.com/a"))
+        assertEquals("https://y.music.163.com/m/song?id=404465743", CardImageStore.upgradeTrustedMediaUrl("http://y.music.163.com/m/song?id=404465743"))
+
+        // 2. Spotify canonical URL + title cleaning
+        assertEquals(
+            "https://open.spotify.com/track/4PNii2qmrTZD0fzQ7gr0UT",
+            CardImageStore.extractCanonicalSpotifyUrl("https://open.spotify.com/track/4PNii2qmrTZD0fzQ7gr0UT?sci=spotify%3Acard-config%3Aabc")
+        )
+        assertEquals("水星", CardImageStore.cleanMediaTitle("水星 - song and lyrics by Lovely Summer Chan | Spotify", "open.spotify.com"))
+
+        // 3. NetEase ID extraction, JSON-LD / song detail parsing, and title cleaning
+        assertEquals("song" to "404465743", CardImageStore.extractNetEaseMediaId("https://y.music.163.com/m/song?id=404465743&uct2=abc"))
+        assertEquals("playlist" to "987654", CardImageStore.extractNetEaseMediaId("https://music.163.com/playlist/987654"))
+        val neJson = """{"songs":[{"name":"水星 (Suisei)","album":{"picUrl":"http://p2.music.126.net/cover123.jpg"}}]}"""
+        val (neTitle, nePic) = CardImageStore.parseNetEaseSongDetailJson(neJson)
+        assertEquals("水星 (Suisei)", neTitle)
+        assertEquals("http://p2.music.126.net/cover123.jpg", nePic)
+        assertEquals(
+            "http://p1.music.126.net/ld.jpg",
+            CardImageStore.extractCoverImageUrl("""<script type="application/ld+json">{"images":["http:\/\/p1.music.126.net\/ld.jpg"]}</script>""", "music.163.com")
+        )
+
+        // 4. QQ Music ID & album cover extraction
+        val qqHtml = """<script>window.__ssrFirstPageData__={"songmid":"0039MnYb0qxYhV","songid":102065756,"albummid":"002Neh8l0uciQZ"};</script><title>雨爱 - QQ音乐-千万正版音乐</title>"""
+        assertEquals("0039MnYb0qxYhV" to "102065756", CardImageStore.extractQqMusicIds("https://c6.y.qq.com/base/fcgi-bin/u?__=sumYVbg4Uf7z", qqHtml))
+        assertEquals("https://y.gtimg.cn/music/photo_new/T002R500x500M000002Neh8l0uciQZ.jpg", CardImageStore.extractQqAlbumCoverUrl(qqHtml))
+        assertEquals("雨爱", CardImageStore.extractPageTitle(qqHtml, "y.qq.com"))
+
+        // 5. Bilibili cover thumbnail suffix strip & title cleaning
+        val biliHtml = """<meta property="og:title" content="🍄我吃醋了🍄_哔哩哔哩_bilibili"><meta property="og:image" content="//i0.hdslb.com/bfs/archive/abc123.jpg@100w_100h_1c.png">"""
+        assertEquals("🍄我吃醋了🍄", CardImageStore.extractPageTitle(biliHtml, "www.bilibili.com"))
+        assertEquals("//i0.hdslb.com/bfs/archive/abc123.jpg", CardImageStore.extractCoverImageUrl(biliHtml, "www.bilibili.com"))
+    }
 }

@@ -65,7 +65,7 @@ import {
   isValidAndroidPackage, validateBluetoothDeviceName, BT_NAME_MAX_BYTES, hasOnlyApplicationRecord,
   reconcileDuplicateCard,
 } from "../app/src/main/assets/web/app_state.mjs";
-import { resolveMusicCardTarget } from "../app/src/main/assets/web/lab.mjs";
+import { parseSharedLinkText, resolveMusicCardTarget } from "../app/src/main/assets/web/lab.mjs";
 import { evaluateHardwareDumpCompleteness, parseStrictHexBytes } from "../app/src/main/assets/web/pro_hardware.mjs";
 import {
   SHARE_QR_MAX_MULTI_RECORDS,
@@ -817,7 +817,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 371"), true);
+  assert.equal(gradle.includes("versionCode = 372"), true);
   assert.equal(gradle.includes('versionName = "3.2.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
@@ -853,7 +853,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   assert.equal(readme.includes("com.nfcvault.labnext.v30"), false);
   const secTestKt = readCached("app/src/test/java/com/nfcvault/app/SecurityHardeningTest.kt");
   assert.equal(secTestKt.includes("com.sun.net.httpserver"), false);
-  assert.ok((secTestKt.match(/@Test/g) || []).length >= 62, "SecurityHardeningTest must have at least 62 JVM unit tests");
+  assert.ok((secTestKt.match(/@Test/g) || []).length >= 63, "SecurityHardeningTest must have at least 63 JVM unit tests");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
@@ -1243,4 +1243,50 @@ test("v369 Stage-1 guardrails: unified stopWriteModeSafely, upload-cancelled rou
   assert.equal(isUnsafeWebOrActionUrl("https://example.com/a\nb"), true);
   assert.equal(isUnsafeWebOrActionUrl("https://example.com/ok"), false);
   assert.equal(isUnsafeWebOrActionUrl("shortcuts://run-shortcut?name=Home"), false);
+});
+
+test("v372 media link parser extracts Bilibili bracket titles, recognizes 163cn.tv & QQ short links, and supports Spotify/short-link metadata backfill", () => {
+  // 1. Bilibili title without 《》
+  const b1 = parseSharedLinkText("【🍄我吃醋了🍄-哔哩哔哩】 https://b23.tv/HjJVoSQ");
+  assert.equal(b1.title, "🍄我吃醋了🍄");
+  assert.equal(b1.url, "https://b23.tv/HjJVoSQ");
+
+  // 2. Bilibili title with nested 【蓝光】 and 《》
+  const b2 = parseSharedLinkText("【【蓝光】高桥优《ヤキモチ》神曲MV完整版(《起风了》日语原版)-哔哩哔哩】 https://b23.tv/oveWBEJ");
+  assert.equal(b2.title, "【蓝光】高桥优《ヤキモチ》神曲MV完整版(《起风了》日语原版)");
+  assert.equal(b2.url, "https://b23.tv/oveWBEJ");
+  const b2Target = resolveMusicCardTarget("【【蓝光】高桥优《ヤキモチ》神曲MV完整版(《起风了》日语原版)-哔哩哔哩】 https://b23.tv/oveWBEJ");
+  assert.equal(b2Target.aarPkg, "tv.danmaku.bili");
+  assert.equal(b2Target.isShortLink, true);
+
+  // 3. NetEase 163cn.tv short link recognized as NetEase with crimson theme & com.netease.cloudmusic AAR
+  const ne = resolveMusicCardTarget("分享ラブリーサマーちゃん的单曲《水星 (Suisei)》: https://163cn.tv/borz24Eg (来自@网易云音乐)");
+  assert.equal(ne.extractedTitle, "水星 (Suisei)");
+  assert.equal(ne.aarPkg, "com.netease.cloudmusic");
+  assert.equal(ne.theme, "crimson");
+  assert.equal(ne.sourceHttpsUrl, "https://163cn.tv/borz24Eg");
+  assert.equal(ne.isShortLink, true);
+
+  // 4. QQ Music short link + expanded numeric songDetail / songmid
+  const qqShort = resolveMusicCardTarget("杨丞琳《雨爱》https://c6.y.qq.com/base/fcgi-bin/u?__=sumYVbg4Uf7z @QQ音乐");
+  assert.equal(qqShort.extractedTitle, "雨爱");
+  assert.equal(qqShort.aarPkg, "com.tencent.qqmusic");
+  assert.equal(qqShort.isShortLink, true);
+  const qqMid = resolveMusicCardTarget("https://y.qq.com/n/ryqq/songDetail/0039MnYb0qxYhV");
+  assert.equal(qqMid.directScheme.startsWith("qqmusic://qq.com/media/playSonglist?p="), true);
+  assert.equal(qqMid.directScheme.includes("songmid"), true);
+  const qqId = resolveMusicCardTarget("https://y.qq.com/n/ryqq/songDetail/102065756");
+  assert.equal(qqId.directScheme.includes("songid"), true);
+
+  // 5. Spotify direct target preserves canonical sourceHttpsUrl for oEmbed title + cover fetch
+  const sp = resolveMusicCardTarget("https://open.spotify.com/track/4PNii2qmrTZD0fzQ7gr0UT?sci=spotify%3Acard-config%3A6H7T4PXWID3AqIP8obTryf");
+  assert.equal(sp.finalUri, "spotify:track:4PNii2qmrTZD0fzQ7gr0UT");
+  assert.equal(sp.sourceHttpsUrl, "https://open.spotify.com/track/4PNii2qmrTZD0fzQ7gr0UT");
+  assert.equal(sp.extractedTitle, "");
+
+  // 6. Native bridge & lab.mjs wire title + resolvedUrl backfill
+  assert.equal(readKt("VaultWebBridge.kt").includes('put("resolvedUrl", res.resolvedUrl)'), true);
+  assert.equal(readKt("VaultWebBridge.kt").includes('put("title", res.title)'), true);
+  assert.equal(readWeb("lab.mjs").includes('const fetchedTitle = String(res?.title || "").trim()'), true);
+  assert.equal(readWeb("lab.mjs").includes('const resolvedUrl = String(res?.resolvedUrl || "").trim()'), true);
 });

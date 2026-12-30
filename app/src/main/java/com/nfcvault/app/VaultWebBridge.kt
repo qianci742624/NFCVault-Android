@@ -788,12 +788,14 @@ internal class VaultWebBridge(
     @JavascriptInterface
     fun fetchCoverImageAsync(url: String) = requireUnlocked("fetchCoverImageAsync") {
         activity.executeSafe(coverExecutor, "bridge.cover") {
-            val (fileName, err) = imageStore.fetchCoverFromUrl(url)
+            val res = imageStore.fetchMediaMetadataFromUrl(url)
             val payload = JSONObject().apply {
-                put("ok", fileName != null)
+                put("ok", res.fileName != null)
                 put("sourceUrl", url)
-                put("fileName", fileName ?: "")
-                put("error", err)
+                put("fileName", res.fileName ?: "")
+                put("title", res.title)
+                put("resolvedUrl", res.resolvedUrl)
+                put("error", res.error)
             }
             activity.dispatchEvent("onCoverFetched", payload.toString())
         }

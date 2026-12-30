@@ -23,8 +23,14 @@ export function resolveCardUrl(input) {
 export function parseSharedLinkText(rawInput) {
   const raw = String(rawInput || "").trim();
   if (!raw) return { url: "", title: "" };
-  const titleMatch = raw.match(/《([^《》]{1,30})》/);
-  const title = titleMatch ? titleMatch[1].trim() : "";
+  let title = "";
+  const biliMatch = raw.match(/【(.+?)\s*[-—]\s*哔哩哔哩】/);
+  if (biliMatch) {
+    title = biliMatch[1].trim().slice(0, 48);
+  } else {
+    const titleMatch = raw.match(/《([^《》]{1,40})》/);
+    if (titleMatch) title = titleMatch[1].trim().slice(0, 48);
+  }
 
   const httpMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
   if (httpMatch) {
@@ -84,7 +90,7 @@ export function resolveMusicCardTarget(rawInput) {
   let directScheme = "";
   let directLabel = "";
 
-  if (lower.includes("music.163.com") || lower.startsWith("orpheus://")) {
+  if (lower.includes("music.163.com") || lower.includes("163cn.tv") || lower.startsWith("orpheus://")) {
     platform = "netease";
     defaultName = "网易云音乐";
     theme = "crimson";
@@ -136,8 +142,9 @@ export function resolveMusicCardTarget(rawInput) {
       directScheme = cleanUrl;
       directLabel = "QQ 音乐直达协议";
     } else {
-      const mid = cleanUrl.match(/songDetail\/([A-Za-z0-9]+)/i)?.[1] || cleanUrl.match(/[?&]songmid=([A-Za-z0-9]+)/i)?.[1];
-      const sid = cleanUrl.match(/[?&]songid=(\d+)/i)?.[1];
+      const detailTok = cleanUrl.match(/songDetail\/([A-Za-z0-9]+)/i)?.[1] || "";
+      const mid = (detailTok && !/^\d+$/.test(detailTok) ? detailTok : "") || cleanUrl.match(/[?&]songmid=([A-Za-z0-9]+)/i)?.[1] || "";
+      const sid = cleanUrl.match(/[?&]songid=(\d+)/i)?.[1] || (detailTok && /^\d+$/.test(detailTok) ? detailTok : "") || "";
       if (mid) {
         const p = JSON.stringify({ song: [{ type: "0", songmid: mid }], action: "play" });
         directScheme = `qqmusic://qq.com/media/playSonglist?p=${encodeURIComponent(p)}`;
@@ -174,13 +181,20 @@ export function resolveMusicCardTarget(rawInput) {
     detectedPkg = "com.apple.android.music";
   }
 
-  const sourceHttpsUrl = /^https:\/\//i.test(cleanUrl) ? cleanUrl : "";
+  const isKnownShortLink =
+    lower.includes("163cn.tv") ||
+    lower.includes("b23.tv") ||
+    (lower.includes("y.qq.com") && !directScheme);
+  const sourceHttpsUrl = /^https:\/\//i.test(cleanUrl)
+    ? cleanUrl
+    : (detectedPkg && /^http:\/\//i.test(cleanUrl) ? cleanUrl.replace(/^http:\/\//i, "https://") : "");
   if (directScheme) {
     return {
       finalUri: directScheme,
       sourceHttpsUrl,
       aarPkg: detectedPkg,
       directScheme,
+      isShortLink: false,
       theme,
       defaultName,
       extractedTitle: title,
@@ -193,10 +207,15 @@ export function resolveMusicCardTarget(rawInput) {
     sourceHttpsUrl,
     aarPkg: detectedPkg,
     directScheme: "",
+    isShortLink: isKnownShortLink,
     theme,
     defaultName,
     extractedTitle: title,
-    note: detectedPkg ? `已识别 ${defaultName}，精简链并强绑定客户端` : `已提取纯链接：${cleanUrl.slice(0, 46)}`,
+    note: isKnownShortLink
+      ? `已识别 ${defaultName}短链，开启「自动联网解析与抓封面」将展开直达协议`
+      : detectedPkg
+        ? `已识别 ${defaultName}，精简链并强绑定客户端`
+        : `已提取纯链接：${cleanUrl.slice(0, 46)}`,
   };
 }
 
@@ -228,6 +247,7 @@ export function createLabController(ctx) {
   let labHceActive = false;
   let lastMusicDirectScheme = "";
   let lastMusicCoverHttpsUrl = "";
+  let lastMusicPendingMeta = null;
 
   function setLabStatus(id, text, state = "") {
     const node = el(id);
@@ -365,7 +385,16 @@ export function createLabController(ctx) {
       return null;
     }
     lastMusicCoverHttpsUrl = resolved.sourceHttpsUrl || "";
-    const name = String(overrideName || el("card-name")?.value || "").trim() || resolved.extractedTitle || resolved.defaultName;
+    const manualName = String(overrideName || el("card-name")?.value || "").trim();
+    const name = manualName || resolved.extractedTitle || resolved.defaultName;
+    lastMusicPendingMeta = {
+      sourceHttpsUrl: resolved.sourceHttpsUrl || "",
+      canUpdateTitle: !manualName && !resolved.extractedTitle,
+      initialName: name,
+      canUpgradeLink: !resolved.directScheme,
+      originalPayload: resolved.finalUri,
+      usedDefaultTheme: !hasExplicitDefaultCardColor(),
+    };
     const b64 = resolved.aarPkg
       ? (bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "url", value1: resolved.finalUri }]), resolved.aarPkg) || "")
       : (bridge?.encodeNdef?.("url", resolved.finalUri, "") || "");
@@ -598,6 +627,8 @@ export function createLabController(ctx) {
     if (!kind || kind === "music-tpl") {
       if (el("lab-tpl-url")) el("lab-tpl-url").value = "";
       lastMusicDirectScheme = "";
+      lastMusicCoverHttpsUrl = "";
+      lastMusicPendingMeta = null;
       if (el("lab-tpl-preview-row")) el("lab-tpl-preview-row").hidden = true;
       if (el("lab-tpl-preview")) el("lab-tpl-preview").textContent = "";
       if (el("lab-tpl-copy-scheme")) el("lab-tpl-copy-scheme").hidden = true;
@@ -622,19 +653,35 @@ export function createLabController(ctx) {
 
   function maybeFetchMusicCover(card, sourceHttpsUrl = "") {
     const want = Boolean(el("lab-tpl-fetch-cover")?.checked);
-    const rawCandidate = String(sourceHttpsUrl || lastMusicCoverHttpsUrl || "").trim();
+    const meta = lastMusicPendingMeta || {
+      sourceHttpsUrl: "",
+      canUpdateTitle: false,
+      initialName: card?.name || "",
+      canUpgradeLink: false,
+      originalPayload: card?.payloadText || "",
+      usedDefaultTheme: false,
+    };
+    const rawCandidate = String(sourceHttpsUrl || lastMusicCoverHttpsUrl || meta.sourceHttpsUrl || "").trim();
     const fallbackUrl = String(card?.payloadText || card?.summary || "").trim();
     const url = /^https:\/\//i.test(rawCandidate)
       ? rawCandidate
       : (/^https:\/\//i.test(fallbackUrl) ? fallbackUrl : "");
     lastMusicCoverHttpsUrl = "";
+    lastMusicPendingMeta = null;
     if (!want || !url || typeof bridge?.fetchCoverImageAsync !== "function") return;
     const queue = pendingCoversByUrl.get(url) || [];
-    queue.push(card.id);
+    queue.push({
+      cardId: card.id,
+      canUpdateTitle: Boolean(meta.canUpdateTitle),
+      initialName: String(meta.initialName || card.name || ""),
+      canUpgradeLink: Boolean(meta.canUpgradeLink),
+      originalPayload: String(meta.originalPayload || card.payloadText || ""),
+      usedDefaultTheme: Boolean(meta.usedDefaultTheme),
+    });
     pendingCoversByUrl.set(url, queue);
     try {
       bridge.fetchCoverImageAsync(url);
-      showToast("正在后台抓取音乐封面…", false);
+      showToast("正在后台解析直达协议与封面…", false);
     } catch (err) {
       queue.pop();
       if (!queue.length) pendingCoversByUrl.delete(url);
@@ -645,42 +692,76 @@ export function createLabController(ctx) {
   registerVaultEvents({
     onCoverFetched(res) {
       const srcUrl = String(res?.sourceUrl || "").trim();
-      let targetId = "";
+      let pending = null;
       if (srcUrl && pendingCoversByUrl.has(srcUrl)) {
         const q = pendingCoversByUrl.get(srcUrl);
-        targetId = q.shift() || "";
+        pending = q.shift() || null;
         if (!q.length) pendingCoversByUrl.delete(srcUrl);
       } else if (!srcUrl && pendingCoversByUrl.size === 1) {
         const [[onlyUrl, q]] = pendingCoversByUrl.entries();
-        targetId = q.shift() || "";
+        pending = q.shift() || null;
         if (!q.length) pendingCoversByUrl.delete(onlyUrl);
       }
-      if (!targetId) {
-        if (res?.ok && res?.fileName) {
-          try { bridge?.deleteCardImage?.(res.fileName); } catch (err) { logError("lab.cleanupOrphanCover", err); }
+      const newBgFile = res?.ok && res?.fileName ? String(res.fileName) : "";
+      if (!pending || !pending.cardId) {
+        if (newBgFile) {
+          try { bridge?.deleteCardImage?.(newBgFile); } catch (err) { logError("lab.cleanupOrphanCover", err); }
         }
         return;
       }
-      if (res?.ok && res?.fileName) {
-        let applied = false;
-        const ok = commitCards((draft) => {
-          const c = draft.find((x) => x.id === targetId);
-          if (!c) return draft;
-          if (c.bgImage && c.bgImage !== res.fileName) {
-            return draft;
-          }
-          c.bgImage = res.fileName;
+
+      const fetchedTitle = String(res?.title || "").trim().slice(0, 48);
+      const resolvedUrl = String(res?.resolvedUrl || "").trim();
+      const upgraded = pending.canUpgradeLink && resolvedUrl ? resolveMusicCardTarget(resolvedUrl) : null;
+      let upgradedB64 = "";
+      if (upgraded?.directScheme) {
+        upgradedB64 = upgraded.aarPkg
+          ? (bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "url", value1: upgraded.finalUri }]), upgraded.aarPkg) || "")
+          : (bridge?.encodeNdef?.("url", upgraded.finalUri, "") || "");
+      }
+
+      let mutated = false;
+      let bgApplied = false;
+      const ok = commitCards((draft) => {
+        const c = draft.find((x) => x.id === pending.cardId);
+        if (!c) return draft;
+        if (newBgFile && (!c.bgImage || c.bgImage === newBgFile)) {
+          c.bgImage = newBgFile;
           c.bgStyle = { opacity: 100, scale: 100, scrim: 35, blur: 0, posX: 50, posY: 50 };
-          applied = true;
-          return draft;
-        }, { silent: true });
-        if (!ok || !applied) {
-          try { bridge?.deleteCardImage?.(res.fileName); } catch (err) { logError("lab.cleanupUnusedCover", err); }
-          return;
+          bgApplied = true;
+          mutated = true;
         }
+        if (fetchedTitle && pending.canUpdateTitle && c.name === pending.initialName) {
+          c.name = fetchedTitle;
+          mutated = true;
+        }
+        if (
+          upgraded?.directScheme &&
+          upgradedB64 &&
+          c.kind === "url" &&
+          c.payloadText === pending.originalPayload &&
+          c.id !== hwState.activeHceId
+        ) {
+          c.payloadText = upgraded.finalUri;
+          c.summary = upgraded.finalUri;
+          c.aarPkg = upgraded.aarPkg || c.aarPkg || "";
+          c.ndefBase64 = upgradedB64;
+          if (pending.usedDefaultTheme && c.theme === "alipay" && upgraded.theme && upgraded.theme !== "alipay") {
+            c.theme = upgraded.theme;
+          }
+          mutated = true;
+        }
+        if (mutated) c.updatedAt = Date.now();
+        return draft;
+      }, { silent: true });
+
+      if (newBgFile && (!ok || !bgApplied)) {
+        try { bridge?.deleteCardImage?.(newBgFile); } catch (err) { logError("lab.cleanupUnusedCover", err); }
+      }
+      if (ok && mutated) {
         renderWallet();
         renderWriteSources();
-        showToast("已自动应用专辑/视频封面为卡背", false);
+        showToast(bgApplied ? "已自动应用专辑/视频封面与直达信息" : "已自动更新直达协议与歌名", false);
       } else if (res?.error) {
         showToast(`未获取到封面（${res.error}），已保持纯色卡面`, false);
       }
