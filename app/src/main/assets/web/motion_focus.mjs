@@ -307,13 +307,10 @@ export function createFocusAnimator({ root, enabled, walletLayouts }) {
     }
 
     // -----------------------------------------------------------------------
-    // NON-STACK LAYOUTS (list / grid): exact slot-matching Container Transform
     // -----------------------------------------------------------------------
-    if (!isStack) {
-      const canAlignName = Boolean(targetName && sNameRect && tNameRect && sNameRect.width > 0 && tNameRect.width > 0);
-      const canAlignWave = Boolean(targetWave && sWaveRect && tWaveRect && sWaveRect.width > 0 && tWaveRect.width > 0);
-
-      if (open) {
+    // Decomposed layout runners (preserving exact frame physics & closure state)
+    // -----------------------------------------------------------------------
+    function runContainerTransformOpen(canAlignName, canAlignWave) {
         flightPhase = "opening";
         source.classList.add("is-flight-source");
 
@@ -431,7 +428,9 @@ export function createFocusAnimator({ root, enabled, walletLayouts }) {
         anim.oncancel = () => {
           if (flight === anim) flight = null;
         };
-      } else {
+    }
+
+    function runContainerTransformClose(canAlignName, canAlignWave) {
         flightPhase = "closing";
         if (stage) stage.classList.add("is-closing");
         source.classList.add("is-flight-source");
@@ -565,14 +564,9 @@ export function createFocusAnimator({ root, enabled, walletLayouts }) {
           });
         };
         anim.onfinish = anim.oncancel = done;
-      }
-      return;
     }
 
-    // -----------------------------------------------------------------------
-    // STACK LAYOUT: authentic Google Wallet deck fan-out/in with 0px jump
-    // -----------------------------------------------------------------------
-    if (open) {
+    function runStackDeckOpen() {
       flightPhase = "opening";
       source.classList.add("is-flight-source");
 
@@ -636,7 +630,9 @@ export function createFocusAnimator({ root, enabled, walletLayouts }) {
           target.style.willChange = "";
         }
       };
-    } else {
+    }
+
+    function runStackDeckClose() {
       flightPhase = "closing";
       if (stage) stage.classList.add("is-closing");
       target.style.opacity = "0";
@@ -710,6 +706,17 @@ export function createFocusAnimator({ root, enabled, walletLayouts }) {
       };
       anim.onfinish = anim.oncancel = done;
     }
+
+    if (!isStack) {
+      const canAlignName = Boolean(targetName && sNameRect && tNameRect && sNameRect.width > 0 && tNameRect.width > 0);
+      const canAlignWave = Boolean(targetWave && sWaveRect && tWaveRect && sWaveRect.width > 0 && tWaveRect.width > 0);
+      if (open) runContainerTransformOpen(canAlignName, canAlignWave);
+      else runContainerTransformClose(canAlignName, canAlignWave);
+      return;
+    }
+
+    if (open) runStackDeckOpen();
+    else runStackDeckClose();
   }
 
   return { focus, clearFlight };

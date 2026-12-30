@@ -207,6 +207,7 @@ html:not([data-layout="stack"]) #wallet-stack .wallet-card {
   padding: 14px 18px;
   box-shadow: none;
   justify-content: center;
+  clip-path: inset(0 round var(--inner));
 }
 
 html:not([data-layout="stack"]) .wallet-card-top {
@@ -266,6 +267,7 @@ html[data-layout="list"] .layout-kind[hidden] {
   height: max(112px, 6.5rem, 30cqw);
   padding: 10px 14px 13px;
   border-radius: 18px;
+  clip-path: inset(0 round 18px);
 }
 
 [data-layout="grid"] .wallet-card-top {

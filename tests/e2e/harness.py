@@ -37,3 +37,19 @@ def launch_chromium(playwright, extra_args=None):
     if extra_args:
         args.extend(extra_args)
     return playwright.chromium.launch(executable_path=os.getenv("CHROMIUM") or None, args=args)
+
+
+def build_base_mock_bridge_js(extra_handlers: str = "") -> str:
+    """Returns a minimal reusable window.NFCVault Proxy init script for Playwright E2E suites."""
+    return f"""
+window.NFCVault = new Proxy({{}}, {{
+  get: (_, k) => (...a) => {{
+    if (k === "getCardsJson") return JSON.stringify(window.db || []);
+    if (k === "saveCardsJson") {{ window.db = JSON.parse(a[0]); return true; }}
+    if (k === "getWebDavConfig") return "{{}}";
+    if (k === "systemAppearance") return JSON.stringify({{ dark: false, scale: 1 }});
+    {extra_handlers}
+    return null;
+  }},
+}});
+"""

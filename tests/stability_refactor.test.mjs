@@ -818,7 +818,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 378"), true);
+  assert.equal(gradle.includes("versionCode = 380"), true);
   assert.equal(gradle.includes('versionName = "3.2.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
@@ -1455,4 +1455,39 @@ test("v378 constructor wiring, userInfo cover rejection, WebDAV cancel reject di
   const v361 = readCached("tests/e2e/verify_361_r3.py");
   assert.equal(v361.includes("with serve_web_assets() as srv"), true);
   assert.equal(v361.includes("__enter__"), false);
+});
+
+test("v379 layout-switch stays solid (zero opacity bleed-through), privacy-hidden list/stack titles vertically centered, QrScanActivity @Volatile & decomposed focus runners", () => {
+  // 1. Video Bug 1: layouts.mjs must not drop card opacity during layout switches (prevents stack bleed-through ghosting)
+  const laySrc = readWeb("layouts.mjs");
+  assert.equal(laySrc.includes("opacity: 0.28"), false, "Layout switch must not fade cards to opacity: 0.28 (causes overlapping bleed-through)");
+  assert.equal(laySrc.includes('c.style.willChange = "transform";'), true);
+
+  // 2. Video Bug 2: tools.css collapses row-gap & grid-row when privacy info is hidden so titles center with NFC wave icon
+  const tcss = readWeb("tools.css");
+  assert.equal(tcss.includes("html.is-privacy-hidden #wallet-stack .wallet-card .wallet-card-top"), true);
+  assert.equal(tcss.includes('html.is-privacy-hidden:not([data-layout="grid"]) #wallet-stack .wallet-card .wallet-card-right'), true);
+  assert.equal(tcss.includes('html.is-privacy-hidden:not([data-layout="grid"]) #wallet-stack .wallet-card .layout-kind'), true);
+
+  // 3. P3 & structural polish
+  assert.equal(readKt("QrScanActivity.kt").includes("@Volatile private var sensorOrientationDeg = 90"), true);
+  const mfSrc = readWeb("motion_focus.mjs");
+  assert.equal(mfSrc.includes("function runContainerTransformOpen("), true);
+  assert.equal(mfSrc.includes("function runStackDeckClose("), true);
+  assert.equal(readCached("tests/e2e/harness.py").includes("def build_base_mock_bridge_js("), true);
+});
+
+test("v380 Chromium Android WebView rounded-corner clipping fix on list/grid cards (no contain:paint or backface-visibility conflict)", () => {
+  const scss = readWeb("styles.css");
+  const acss = readWeb("appearance.css");
+  const lcss = readWeb("layouts.css");
+  assert.equal(acss.includes("contain: layout paint style;"), false, ".wallet-card must not use contain: paint which breaks rounded RRect clipping on Android WebView");
+  assert.equal(acss.includes("contain: layout style;"), true);
+  assert.equal(scss.includes("backface-visibility: hidden;"), false, "Card surfaces must not set backface-visibility: hidden which detaches rounded overflow clipping");
+  assert.equal(scss.includes("overflow: clip;"), true);
+  assert.equal(extractBraceBlock(scss, ".card-bg-img {").includes("border-radius: inherit;"), true);
+  assert.equal(extractBraceBlock(scss, ".card-bg-scrim {").includes("border-radius: inherit;"), true);
+  assert.equal(extractBraceBlock(acss, ".card-pattern-glyph {").includes("border-radius: inherit;"), true);
+  assert.equal(lcss.includes("clip-path: inset(0 round var(--inner));"), true);
+  assert.equal(lcss.includes("clip-path: inset(0 round 18px);"), true);
 });

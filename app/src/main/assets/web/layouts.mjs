@@ -71,20 +71,20 @@ export function setupLayouts(tick = () => {}) {
     try { localStorage.setItem(LAYOUT_STORAGE_KEY, mode); } catch (err) { console.warn("[NFCVault:layouts.save]", err); }
     if (!enabled() || !cards.length) return;
 
-    // Uniform-scale, non-distorting staggered settle (zero squished text, zero overlapping collisions!)
+    // Solid pure-transform staggered settle (zero opacity dip -> zero bleed-through ghosting in stack & zero pale flash in list/grid!)
     const vh = window.innerHeight || 900;
-    const enterY = mode === "stack" ? 14 : (prevMode === "stack" ? -10 : 8);
+    const enterY = mode === "stack" ? 12 : (prevMode === "stack" ? -8 : 6);
     cards.forEach((c, i) => {
       const rect = c.getBoundingClientRect();
       if (!rect.height || rect.top > vh + 80 || rect.bottom < -80) return;
-      c.style.willChange = "transform, opacity";
-      const delay = Math.min(i, 6) * 18;
+      c.style.willChange = "transform";
+      const delay = Math.min(i, 5) * 12;
       const anim = c.animate(
         [
-          { transform: `translate3d(0, ${enterY}px, 0) scale(0.972)`, opacity: 0.28 },
-          { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
+          { transform: `translate3d(0, ${enterY}px, 0) scale(0.985)` },
+          { transform: "translate3d(0, 0, 0) scale(1)" },
         ],
-        { duration: 225, delay, easing: ease, fill: "backwards" }
+        { duration: 210, delay, easing: ease, fill: "backwards" }
       );
       running.set(c, anim);
       const cleanup = () => {

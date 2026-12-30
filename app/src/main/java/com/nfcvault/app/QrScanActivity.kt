@@ -71,7 +71,7 @@ class QrScanActivity : AppCompatActivity() {
     @Volatile private var torchOn = false
     @Volatile private var lastPreviewWidth = 0
     @Volatile private var lastPreviewHeight = 0
-    private var sensorOrientationDeg = 90
+    @Volatile private var sensorOrientationDeg = 90
     private var lastDecodeMs = 0L
     private val handledResult = AtomicBoolean(false)
     private val qrReader = QRCodeReader()

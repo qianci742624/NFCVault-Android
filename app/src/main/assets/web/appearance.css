@@ -355,13 +355,14 @@ select {
    Big Character Contour Pattern (.card-pattern-glyph, Pre-Rasterized Bitmap)
    ========================================================================== */
 .wallet-card, .focus-card {
-  contain: layout paint style;
+  contain: layout style;
 }
 .card-pattern-glyph {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  border-radius: inherit;
   object-fit: cover;
   pointer-events: none;
   z-index: 0;

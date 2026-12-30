@@ -814,6 +814,15 @@ html.is-privacy-hidden #wallet-stack .wallet-card .layout-kind {
   margin-top: 0;
   overflow: hidden;
 }
+html.is-privacy-hidden #wallet-stack .wallet-card .wallet-card-top {
+  row-gap: 0;
+}
+html.is-privacy-hidden:not([data-layout="grid"]) #wallet-stack .wallet-card .wallet-card-right {
+  grid-row: 1;
+}
+html.is-privacy-hidden:not([data-layout="grid"]) #wallet-stack .wallet-card .layout-kind {
+  display: none;
+}
 html.is-privacy-hidden #wallet-stack .wallet-card-bottom,
 html.is-privacy-hidden .focus-card .focus-card-bottom {
   visibility: hidden;
