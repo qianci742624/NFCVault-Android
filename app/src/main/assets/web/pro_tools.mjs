@@ -4,7 +4,7 @@
  * pro_batch, pro_automation and re-exports pure helpers from pro_pure.mjs.
  */
 import { bridge, hwState, registerVaultEvents } from "./nfc.mjs";
-import { logError, matchesUnavailableScope } from "./storage.mjs";
+import { logError, matchesUnavailableScope, readJsonPref, setStatusLine, writeJsonPref } from "./storage.mjs";
 import {
   generateCardId,
   getDefaultCardColor,
@@ -132,31 +132,15 @@ export function createProToolsController(ctx) {
   };
 
   function loadJson(key, fallback) {
-    try {
-      const raw = localStorage.getItem(key);
-      if (raw) return JSON.parse(raw);
-    } catch (err) {
-      console.warn("[NFCVault:pro.loadJson]", key, err);
-    }
-    return fallback;
+    return readJsonPref(key, fallback);
   }
 
   function saveJson(key, value) {
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-    } catch (err) {
-      logError("pro.saveJson", err);
-    }
+    writeJsonPref(key, value);
   }
 
   function setStatus(id, text, state = "") {
-    const node = el(id);
-    if (!node) return;
-    node.textContent = text;
-    node.dataset.state = state;
-    node.classList.toggle("is-error", state === "error");
-    node.classList.toggle("is-ok", state === "ok");
-    node.hidden = !text;
+    setStatusLine(el(id), text, state);
   }
 
   function syncProButtons() {

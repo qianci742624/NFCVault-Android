@@ -266,15 +266,11 @@ export function createWriteController(ctx) {
     return true;
   }
 
-  function renderWriteSources() {
-    const list = el("write-source-list");
-    list.replaceChildren();
-
+  function buildWriteSourceItems() {
     const items = appState.writeDraft ? [appState.writeDraft] : [];
-    const writable = appState.cards.filter(c => c.ndefBase64).length;
+    const writableCount = appState.cards.filter(c => c.ndefBase64).length;
     const hasScannedTemp = !appState.scannedWriteDismissed && Boolean(appState.scannedData?.hasNdef && appState.scannedData.ndefBase64);
     const hasTempSource = Boolean(appState.writeDraft || hasScannedTemp);
-    el("source-count").textContent = "卡包 " + appState.cards.length + " 张 · 可写入 " + writable + " 张" + (hasTempSource ? " · 含临时卡片" : "");
     if (hasScannedTemp) {
       const formName = (el("card-name")?.value || "").trim();
       items.push({
@@ -287,7 +283,6 @@ export function createWriteController(ctx) {
         writable: true,
       });
     }
-
     for (const card of appState.cards) {
       items.push({
         id: card.id,
@@ -296,260 +291,251 @@ export function createWriteController(ctx) {
         theme: card.theme || "copper",
         bgImage: card.bgImage || "",
         size: base64ByteLength(card.ndefBase64),
-        writable: Boolean(card.ndefBase64), uidOnly: Boolean(card.uid),
+        writable: Boolean(card.ndefBase64),
+        uidOnly: Boolean(card.uid),
       });
     }
+    return { items, writableCount, hasTempSource };
+  }
 
-    // If previously selected card was deleted, clear selection
+  function wrapTempSwipeDelete(it, btn, setSuppressClickUntil) {
+    const wrap = document.createElement("div");
+    wrap.className = "swipe-row";
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "swipe-delete-btn";
+    delBtn.textContent = "删除";
+    const removeDraft = () => {
+      if (sourcesLocked()) return;
+      if (it.id === "__draft__") appState.writeDraft = null;
+      else if (it.id === "__scanned__") appState.scannedWriteDismissed = true;
+      if (appState.selectedWriteSourceId === it.id) appState.selectedWriteSourceId = "";
+      renderWriteSources();
+      showToast("已移除临时卡片");
+    };
+    delBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      removeDraft();
+    });
+
+    let pid = null, sx = 0, sy = 0, baseOffset = 0, curOffset = 0, swiping = false, wcTimer = null;
+    const setX = (x, animate = false) => {
+      curOffset = x;
+      if (wcTimer) { clearTimeout(wcTimer); wcTimer = null; }
+      btn.style.transition = animate ? "transform 200ms cubic-bezier(0.2, 0, 0, 1)" : "none";
+      btn.style.transform = x ? `translate3d(${x}px, 0, 0)` : "";
+      if (animate) {
+        wcTimer = setTimeout(() => {
+          wcTimer = null;
+          if (!swiping) btn.style.willChange = "";
+        }, 220);
+      }
+    };
+    btn.addEventListener("pointerdown", (e) => {
+      if (sourcesLocked() || (e.button && e.button !== 0)) return;
+      pid = e.pointerId;
+      sx = e.clientX;
+      sy = e.clientY;
+      baseOffset = curOffset;
+      swiping = false;
+    });
+    btn.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== pid) return;
+      const dx = e.clientX - sx;
+      const dy = e.clientY - sy;
+      if (!swiping) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { pid = null; return; }
+        if (Math.abs(dx) < 8) return;
+        swiping = true;
+        btn.style.willChange = "transform";
+        try { btn.setPointerCapture(pid); } catch (err) { logError("app", err); }
+      }
+      setX(Math.min(0, Math.max(-116, baseOffset + dx)), false);
+    });
+    const finishSwipe = (e) => {
+      if (e.pointerId !== pid) return;
+      pid = null;
+      if (!swiping) return;
+      setSuppressClickUntil(Date.now() + 260);
+      swiping = false;
+      if (e.type !== "pointerup" || sourcesLocked()) {
+        setX(sourcesLocked() ? 0 : baseOffset, true);
+        return;
+      }
+      if (curOffset <= -102) {
+        if (wcTimer) { clearTimeout(wcTimer); wcTimer = null; }
+        btn.style.willChange = "";
+        removeDraft();
+      } else if (curOffset <= -36) {
+        setX(-80, true);
+      } else {
+        setX(0, true);
+      }
+    };
+    btn.addEventListener("pointerup", finishSwipe);
+    btn.addEventListener("pointercancel", finishSwipe);
+    wrap.append(delBtn, btn);
+    return wrap;
+  }
+
+  function createWriteSourceRow(it) {
+    const isTempItem = it.id === "__draft__" || it.id === "__scanned__";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "write-source-item"
+      + (appState.selectedWriteSourceId === it.id ? " is-selected" : "")
+      + (isTempItem ? " is-temp-source" : "");
+    btn.disabled = !it.writable;
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", String(appState.selectedWriteSourceId === it.id));
+
+    const swatch = document.createElement("div");
+    swatch.className = "source-swatch";
+    applyCardThemeVisual(swatch, it.theme);
+    if (it.bgImage) {
+      const img = document.createElement("img");
+      img.src = bgUrlFor(it.bgImage);
+      img.alt = "";
+      img.draggable = false;
+      swatch.append(img);
+    }
+
+    const body = document.createElement("div");
+    body.className = "source-body";
+    const titleRow = document.createElement("div");
+    titleRow.className = "source-title-row";
+    const nameWrap = document.createElement("span");
+    nameWrap.className = "source-name-wrap";
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "source-name";
+    nameSpan.textContent = it.name;
+    nameWrap.append(nameSpan);
+    if (isTempItem) {
+      const badge = document.createElement("span");
+      badge.className = "source-temp-badge";
+      badge.textContent = "临时";
+      nameWrap.append(badge);
+    }
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "source-meta";
+    metaSpan.textContent = it.writable ? `${it.size} B` : it.uidOnly ? "仅 UID" : "不可写";
+    titleRow.append(nameWrap, metaSpan);
+
+    const subSpan = document.createElement("span");
+    subSpan.className = "source-sub";
+    subSpan.textContent = (isTempItem && isGlobalInfoHidden()) ? "已隐藏内容" : it.sub;
+
+    body.append(titleRow, subSpan);
+    btn.append(swatch, body);
+
+    let suppressClickUntil = 0;
+    btn.addEventListener("click", () => {
+      if (Date.now() < suppressClickUntil) { suppressClickUntil = 0; return; }
+      if (writeSessionCtrl.isSettling()) return;
+      if (hwState.writeMode || writeSessionCtrl.isLocked()) {
+        const active = writeSessionCtrl.getActive();
+        const msg = active?.label ? `正在写入「${active.label}」，请先停止后再切换卡片` : "正在写入中，请先停止后再切换卡片";
+        const bar = el("write-result-bar");
+        const msgEl = el("write-result-msg");
+        if (bar && msgEl) {
+          bar.hidden = false;
+          msgEl.textContent = msg;
+        }
+        showToast(msg, true);
+        return;
+      }
+      appState.selectedWriteSourceId = it.id;
+      if (appState.pendingStickerSync && appState.pendingStickerSync.cardId !== it.id) appState.pendingStickerSync = null;
+      el("write-result-bar").hidden = true;
+      renderWriteSources();
+      el("write-radar").scrollIntoView({ block: "center" });
+    });
+
+    return isTempItem ? wrapTempSwipeDelete(it, btn, (ts) => { suppressClickUntil = ts; }) : btn;
+  }
+
+  function createCollapsibleSourceBlock(items, expanded, { labelForState, trailingStateText, onToggle }) {
+    const wrap = document.createElement("div");
+    wrap.className = "write-fold-collapse" + (expanded ? "" : " is-collapsed");
+    wrap.setAttribute("aria-hidden", String(!expanded));
+    const inner = document.createElement("div");
+    inner.className = "write-fold-inner";
+    for (const it of items) inner.append(createWriteSourceRow(it));
+    wrap.append(inner);
+
+    const foldBtn = document.createElement("button");
+    foldBtn.type = "button";
+    foldBtn.className = "write-fold-btn" + (expanded ? " is-expanded" : "");
+    foldBtn.setAttribute("aria-expanded", String(expanded));
+    const labelSpan = document.createElement("span");
+    labelSpan.textContent = labelForState(expanded);
+    const arrowSpan = document.createElement("span");
+    arrowSpan.className = "write-fold-arrow";
+    arrowSpan.setAttribute("aria-hidden", "true");
+    arrowSpan.textContent = "▾";
+
+    let stateSpan = null;
+    if (trailingStateText) {
+      const rightSpan = document.createElement("span");
+      rightSpan.className = "write-fold-right";
+      stateSpan = document.createElement("span");
+      stateSpan.textContent = trailingStateText(expanded);
+      rightSpan.append(stateSpan, arrowSpan);
+      foldBtn.append(labelSpan, rightSpan);
+    } else {
+      foldBtn.append(labelSpan, arrowSpan);
+    }
+
+    foldBtn.addEventListener("click", () => {
+      const next = onToggle();
+      wrap.classList.toggle("is-collapsed", !next);
+      wrap.setAttribute("aria-hidden", String(!next));
+      foldBtn.classList.toggle("is-expanded", next);
+      foldBtn.setAttribute("aria-expanded", String(next));
+      labelSpan.textContent = labelForState(next);
+      if (stateSpan && trailingStateText) stateSpan.textContent = trailingStateText(next);
+      emitHaptic?.(false);
+    });
+    return { wrap, foldBtn };
+  }
+
+  function renderWriteSources() {
+    const list = el("write-source-list");
+    list.replaceChildren();
+
+    const { items, writableCount, hasTempSource } = buildWriteSourceItems();
+    el("source-count").textContent = "卡包 " + appState.cards.length + " 张 · 可写入 " + writableCount + " 张" + (hasTempSource ? " · 含临时卡片" : "");
+
     if (appState.selectedWriteSourceId && !resolveWritePayload(appState.selectedWriteSourceId)) {
       appState.selectedWriteSourceId = "";
     }
-
     const writableItems = items.filter((it) => it.writable);
-
-    // Auto-select the first writable card so Write tab & autoWrite are immediately ready
     if (!appState.selectedWriteSourceId && writableItems.length > 0) {
       appState.selectedWriteSourceId = writableItems[0].id;
     }
     const unwritableItems = items.filter((it) => !it.writable);
+    if (writableItems.findIndex((it) => it.id === appState.selectedWriteSourceId) >= 3) {
+      writeWritableExpanded = true;
+    }
 
-    const selectedWritableIdx = writableItems.findIndex((it) => it.id === appState.selectedWriteSourceId);
-    if (selectedWritableIdx >= 3) writeWritableExpanded = true;
-
-    const appendSourceItem = (it, targetContainer = list) => {
-      const isTempItem = it.id === "__draft__" || it.id === "__scanned__";
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "write-source-item"
-        + (appState.selectedWriteSourceId === it.id ? " is-selected" : "")
-        + (isTempItem ? " is-temp-source" : "");
-      btn.disabled = !it.writable;
-      btn.setAttribute("role","radio");
-      btn.setAttribute("aria-checked",String(appState.selectedWriteSourceId === it.id));
-
-      const swatch = document.createElement("div");
-      swatch.className = "source-swatch";
-      applyCardThemeVisual(swatch, it.theme);
-      if (it.bgImage) {
-        const img = document.createElement("img");
-        img.src = bgUrlFor(it.bgImage);
-        img.alt = "";
-        img.draggable = false;
-        swatch.append(img);
-      }
-
-      const body = document.createElement("div");
-      body.className = "source-body";
-
-      const titleRow = document.createElement("div");
-      titleRow.className = "source-title-row";
-      const nameWrap = document.createElement("span");
-      nameWrap.className = "source-name-wrap";
-      const nameSpan = document.createElement("span");
-      nameSpan.className = "source-name";
-      nameSpan.textContent = it.name;
-      nameWrap.append(nameSpan);
-      if (isTempItem) {
-        const badge = document.createElement("span");
-        badge.className = "source-temp-badge";
-        badge.textContent = "临时";
-        nameWrap.append(badge);
-      }
-      const metaSpan = document.createElement("span");
-      metaSpan.className = "source-meta";
-      metaSpan.textContent = it.writable ? `${it.size} B` : it.uidOnly ? "仅 UID" : "不可写";
-      titleRow.append(nameWrap, metaSpan);
-
-      const subSpan = document.createElement("span");
-      subSpan.className = "source-sub";
-      subSpan.textContent = (isTempItem && isGlobalInfoHidden()) ? "已隐藏内容" : it.sub;
-
-      body.append(titleRow, subSpan);
-      btn.append(swatch, body);
-
-      let suppressClickUntil = 0;
-      btn.addEventListener("click", () => {
-        if (Date.now() < suppressClickUntil) { suppressClickUntil = 0; return; }
-        if (writeSessionCtrl.isSettling()) return;
-        if (hwState.writeMode || writeSessionCtrl.isLocked()) {
-          const active = writeSessionCtrl.getActive();
-          const msg = active?.label ? `正在写入「${active.label}」，请先停止后再切换卡片` : "正在写入中，请先停止后再切换卡片";
-          const bar = el("write-result-bar");
-          const msgEl = el("write-result-msg");
-          if (bar && msgEl) {
-            bar.hidden = false;
-            msgEl.textContent = msg;
-          }
-          showToast(msg, true);
-          return;
-        }
-        appState.selectedWriteSourceId = it.id;
-        if (appState.pendingStickerSync && appState.pendingStickerSync.cardId !== it.id) appState.pendingStickerSync = null;
-        el("write-result-bar").hidden = true;
-        renderWriteSources();
-        el("write-radar").scrollIntoView({block:"center"});
-      });
-
-      if (isTempItem) {
-        const wrap = document.createElement("div");
-        wrap.className = "swipe-row";
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "swipe-delete-btn";
-        delBtn.textContent = "删除";
-        const removeDraft = () => {
-          if (sourcesLocked()) return;
-          if (it.id === "__draft__") {
-            appState.writeDraft = null;
-          } else if (it.id === "__scanned__") {
-            appState.scannedWriteDismissed = true;
-          }
-          if (appState.selectedWriteSourceId === it.id) appState.selectedWriteSourceId = "";
-          renderWriteSources();
-          showToast("已移除临时卡片");
-        };
-        delBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          removeDraft();
-        });
-
-        let pid = null, sx = 0, sy = 0, baseOffset = 0, curOffset = 0, swiping = false, wcTimer = null;
-        const setX = (x, animate = false) => {
-          curOffset = x;
-          if (wcTimer) { clearTimeout(wcTimer); wcTimer = null; }
-          btn.style.transition = animate ? "transform 200ms cubic-bezier(0.2, 0, 0, 1)" : "none";
-          btn.style.transform = x ? `translate3d(${x}px, 0, 0)` : "";
-          if (animate) {
-            wcTimer = setTimeout(() => {
-              wcTimer = null;
-              if (!swiping) btn.style.willChange = "";
-            }, 220);
-          }
-        };
-        btn.addEventListener("pointerdown", (e) => {
-          if (sourcesLocked() || (e.button && e.button !== 0)) return;
-          pid = e.pointerId;
-          sx = e.clientX;
-          sy = e.clientY;
-          baseOffset = curOffset;
-          swiping = false;
-        });
-        btn.addEventListener("pointermove", (e) => {
-          if (e.pointerId !== pid) return;
-          const dx = e.clientX - sx;
-          const dy = e.clientY - sy;
-          if (!swiping) {
-            if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { pid = null; return; }
-            if (Math.abs(dx) < 8) return;
-            swiping = true;
-            btn.style.willChange = "transform";
-            try { btn.setPointerCapture(pid); } catch (err) { logError("app", err); }
-          }
-          const next = Math.min(0, Math.max(-116, baseOffset + dx));
-          setX(next, false);
-        });
-        const finishSwipe = (e) => {
-          if (e.pointerId !== pid) return;
-          pid = null;
-          if (!swiping) return;
-          suppressClickUntil = Date.now() + 260;
-          swiping = false;
-          if (e.type !== "pointerup" || sourcesLocked()) {
-            setX(sourcesLocked() ? 0 : baseOffset, true);
-            return;
-          }
-          if (curOffset <= -102) {
-            if (wcTimer) { clearTimeout(wcTimer); wcTimer = null; }
-            btn.style.willChange = "";
-            removeDraft();
-          } else if (curOffset <= -36) {
-            setX(-80, true);
-          } else {
-            setX(0, true);
-          }
-        };
-        btn.addEventListener("pointerup", finishSwipe);
-        btn.addEventListener("pointercancel", finishSwipe);
-
-        wrap.append(delBtn, btn);
-        targetContainer.append(wrap);
-      } else {
-        targetContainer.append(btn);
-      }
-    };
-
-    for (const it of writableItems.slice(0, 3)) appendSourceItem(it, list);
+    for (const it of writableItems.slice(0, 3)) list.append(createWriteSourceRow(it));
 
     if (writableItems.length > 3) {
       const restItems = writableItems.slice(3);
-      const extraWrap = document.createElement("div");
-      extraWrap.className = "write-fold-collapse" + (writeWritableExpanded ? "" : " is-collapsed");
-      extraWrap.setAttribute("aria-hidden", String(!writeWritableExpanded));
-      const extraInner = document.createElement("div");
-      extraInner.className = "write-fold-inner";
-      for (const it of restItems) appendSourceItem(it, extraInner);
-      extraWrap.append(extraInner);
-      list.append(extraWrap);
-
-      const foldBtn = document.createElement("button");
-      foldBtn.type = "button";
-      foldBtn.className = "write-fold-btn" + (writeWritableExpanded ? " is-expanded" : "");
-      foldBtn.setAttribute("aria-expanded", String(writeWritableExpanded));
-      const labelSpan = document.createElement("span");
-      labelSpan.textContent = writeWritableExpanded ? "收起部分可写卡片" : `展开其余 ${restItems.length} 张可写卡片`;
-      const arrowSpan = document.createElement("span");
-      arrowSpan.className = "write-fold-arrow";
-      arrowSpan.setAttribute("aria-hidden", "true");
-      arrowSpan.textContent = "▾";
-      foldBtn.append(labelSpan, arrowSpan);
-      foldBtn.addEventListener("click", () => {
-        writeWritableExpanded = !writeWritableExpanded;
-        extraWrap.classList.toggle("is-collapsed", !writeWritableExpanded);
-        extraWrap.setAttribute("aria-hidden", String(!writeWritableExpanded));
-        foldBtn.classList.toggle("is-expanded", writeWritableExpanded);
-        foldBtn.setAttribute("aria-expanded", String(writeWritableExpanded));
-        labelSpan.textContent = writeWritableExpanded ? "收起部分可写卡片" : `展开其余 ${restItems.length} 张可写卡片`;
-        emitHaptic?.(false);
+      const { wrap, foldBtn } = createCollapsibleSourceBlock(restItems, writeWritableExpanded, {
+        labelForState: (exp) => (exp ? "收起部分可写卡片" : `展开其余 ${restItems.length} 张可写卡片`),
+        onToggle: () => { writeWritableExpanded = !writeWritableExpanded; return writeWritableExpanded; },
       });
-      list.append(foldBtn);
+      list.append(wrap, foldBtn);
     }
 
     if (unwritableItems.length > 0) {
-      const foldBtn = document.createElement("button");
-      foldBtn.type = "button";
-      foldBtn.className = "write-fold-btn" + (writeUnwritableExpanded ? " is-expanded" : "");
-      foldBtn.setAttribute("aria-expanded", String(writeUnwritableExpanded));
-      const labelSpan = document.createElement("span");
-      labelSpan.textContent = `不支持写入的卡片（${unwritableItems.length} 张）`;
-      const rightSpan = document.createElement("span");
-      rightSpan.className = "write-fold-right";
-      const stateSpan = document.createElement("span");
-      stateSpan.textContent = writeUnwritableExpanded ? "收起" : "展开";
-      const arrowSpan = document.createElement("span");
-      arrowSpan.className = "write-fold-arrow";
-      arrowSpan.setAttribute("aria-hidden", "true");
-      arrowSpan.textContent = "▾";
-      rightSpan.append(stateSpan, arrowSpan);
-      foldBtn.append(labelSpan, rightSpan);
-
-      const unwritableWrap = document.createElement("div");
-      unwritableWrap.className = "write-fold-collapse" + (writeUnwritableExpanded ? "" : " is-collapsed");
-      unwritableWrap.setAttribute("aria-hidden", String(!writeUnwritableExpanded));
-      const unwritableInner = document.createElement("div");
-      unwritableInner.className = "write-fold-inner";
-      for (const it of unwritableItems) appendSourceItem(it, unwritableInner);
-      unwritableWrap.append(unwritableInner);
-
-      foldBtn.addEventListener("click", () => {
-        writeUnwritableExpanded = !writeUnwritableExpanded;
-        unwritableWrap.classList.toggle("is-collapsed", !writeUnwritableExpanded);
-        unwritableWrap.setAttribute("aria-hidden", String(!writeUnwritableExpanded));
-        foldBtn.classList.toggle("is-expanded", writeUnwritableExpanded);
-        foldBtn.setAttribute("aria-expanded", String(writeUnwritableExpanded));
-        stateSpan.textContent = writeUnwritableExpanded ? "收起" : "展开";
-        emitHaptic?.(false);
+      const { wrap, foldBtn } = createCollapsibleSourceBlock(unwritableItems, writeUnwritableExpanded, {
+        labelForState: () => `不支持写入的卡片（${unwritableItems.length} 张）`,
+        trailingStateText: (exp) => (exp ? "收起" : "展开"),
+        onToggle: () => { writeUnwritableExpanded = !writeUnwritableExpanded; return writeUnwritableExpanded; },
       });
-      list.append(foldBtn, unwritableWrap);
+      list.append(foldBtn, wrap);
     }
 
     updateWriteUi();

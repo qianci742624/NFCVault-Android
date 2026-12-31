@@ -3,7 +3,7 @@
  * Unidirectional DAG Level 2.
  */
 import { bridge, hwState } from "./nfc.mjs";
-import { logError } from "./storage.mjs";
+import { logError, setBinaryStatus } from "./storage.mjs";
 import { resolveCardUrl } from "./lab.mjs";
 import {
   CARD_THEME_HEX,
@@ -271,9 +271,7 @@ export function createCardEditorController(ctx) {
   })();
 
   function setEditStatus(msg, error = false) {
-    const node = el("edit-status");
-    node.textContent = msg;
-    node.dataset.error = String(error);
+    setBinaryStatus(el("edit-status"), msg, error);
   }
 
   function setEditSwatch(theme) {

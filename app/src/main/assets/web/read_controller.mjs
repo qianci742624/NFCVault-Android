@@ -3,7 +3,7 @@
  * Unidirectional DAG Level 2.
  */
 import { bridge, hwState } from "./nfc.mjs";
-import { isScopedUnavailableInfo, logError, matchesUnavailableScope } from "./storage.mjs";
+import { isScopedUnavailableInfo, logError, matchesUnavailableScope, setBinaryStatus } from "./storage.mjs";
 import { createHistoryStore } from "./history.mjs";
 import { resolveCardUrl } from "./lab.mjs";
 import {
@@ -573,9 +573,7 @@ export function createReadController(ctx) {
   });
 
   function setFormStatus(msg, error = false) {
-    const node = el("form-status");
-    node.textContent = msg;
-    node.dataset.error = String(error);
+    setBinaryStatus(el("form-status"), msg, error);
   }
 
   function buildInlineVcardObject(overrideName = "") {

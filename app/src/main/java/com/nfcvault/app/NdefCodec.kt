@@ -26,11 +26,7 @@ object NdefCodec {
     fun parseHexUid(input: String): ByteArray? {
         val clean = NdefHceService.parseStrictHexBytesString(input) ?: return null
         if (clean.length !in setOf(8, 14, 20)) return null
-        val out = ByteArray(clean.length / 2)
-        for (i in out.indices) {
-            out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
-        }
-        return out
+        return HexUtils.hexToBytes(clean)
     }
 
     internal fun normalizeSafeUri(rawUri: String): String =
@@ -141,7 +137,7 @@ object NdefCodec {
 
     fun buildBluetoothOobRecord(macInput: String, deviceName: String = ""): NdefRecord? {
         val cleanMac = normalizeBluetoothMac(macInput) ?: return null
-        val macBytes = ByteArray(6) { i -> cleanMac.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        val macBytes = HexUtils.hexToBytes(cleanMac)
         // Bluetooth OOB requires MAC in Little-Endian order
         val macLe = macBytes.reversedArray()
         val nameBytes = deviceName.trim().toByteArray(Charsets.UTF_8)
@@ -401,11 +397,22 @@ object NdefCodec {
         put("message", message)
     }
 
-    fun inspectTag(tag: Tag): JSONObject {
-        val uidBytes = tag.id ?: ByteArray(0)
-        val uidHex = bytesToHex(uidBytes, ":")
-        val techs = tag.techList.map { it.substringAfterLast('.') }
+    private data class RfTagMeta(val sakHex: String, val atqaHex: String, val atsHex: String)
 
+    private data class NdefReadSnapshot(
+        val rawNdefBytes: ByteArray?,
+        val ndefKind: String,
+        val summary: String,
+        val payloadText: String,
+        val ndefType: String,
+        val maxSize: Int,
+        val writable: Boolean,
+        val canMakeReadOnly: Boolean,
+        val recordCount: Int,
+        val ndefReadStatus: String,
+    )
+
+    private fun readRfMetadata(tag: Tag): RfTagMeta {
         var sakHex = ""
         var atqaHex = ""
         var atsHex = ""
@@ -427,87 +434,108 @@ object NdefCodec {
         } catch (e: Exception) {
             Log.w(TAG, "Read IsoDep ATS failed", e)
         }
+        return RfTagMeta(sakHex, atqaHex, atsHex)
+    }
 
+    private fun readNdefSnapshot(tag: Tag): NdefReadSnapshot {
         var rawNdefBytes: ByteArray? = null
         var ndefKind = "uid"
         var summary = ""
         var payloadText = ""
+        var ndefType = ""
         var maxSize = 0
         var writable = false
         var canMakeReadOnly = false
-        var ndefType = ""
         var recordCount = 0
-        var ndefReadStatus = "not_ndef"
+        var ndefReadStatus = "none"
 
         try {
             val ndef = Ndef.get(tag)
             if (ndef != null) {
                 maxSize = ndef.maxSize
                 writable = ndef.isWritable
-                canMakeReadOnly = try { ndef.canMakeReadOnly() } catch (_: Exception) { false }
                 ndefType = ndef.type ?: ""
-                var msg = ndef.cachedNdefMessage
-                var ioFailed = false
-                if (msg == null) {
-                    try {
-                        ndef.connect()
-                        msg = ndef.ndefMessage
-                    } catch (_: Exception) {
-                        ioFailed = true
-                    } finally {
-                        try { ndef.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
-                    }
+                canMakeReadOnly = try { ndef.canMakeReadOnly() } catch (_: Exception) { false }
+                var msg: NdefMessage? = null
+                var readFailed = false
+                try {
+                    ndef.connect()
+                    msg = ndef.ndefMessage ?: ndef.cachedNdefMessage
+                } catch (_: Exception) {
+                    readFailed = true
+                    msg = ndef.cachedNdefMessage
+                } finally {
+                    try { ndef.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
                 }
                 if (msg != null && msg.records.isNotEmpty()) {
-                    recordCount = msg.records.size
                     val isEmptyRecord = msg.records.size == 1 && msg.records[0].tnf == NdefRecord.TNF_EMPTY
                     if (!isEmptyRecord) {
                         rawNdefBytes = msg.toByteArray()
+                        recordCount = msg.records.size
                         val parsed = summarizeNdef(msg)
                         ndefKind = parsed.first
                         summary = parsed.second
                         payloadText = parsed.third
-                        ndefReadStatus = "has_ndef"
+                        ndefReadStatus = "ok"
                     } else {
-                        ndefReadStatus = "empty_ndef"
+                        ndefReadStatus = "empty"
                     }
                 } else {
-                    ndefReadStatus = if (ioFailed) "read_error" else "empty_ndef"
+                    ndefReadStatus = if (readFailed) "error" else "empty"
+                }
+            } else {
+                val form = NdefFormatable.get(tag)
+                if (form != null) {
+                    writable = true
+                    ndefReadStatus = "unformatted"
                 }
             }
-        } catch (_: Exception) {
-            ndefReadStatus = "read_error"
+        } catch (e: Exception) {
+            Log.w(TAG, "Inspect NDEF tag failed", e)
+            ndefReadStatus = "error"
         }
+        return NdefReadSnapshot(
+            rawNdefBytes, ndefKind, summary, payloadText, ndefType,
+            maxSize, writable, canMakeReadOnly, recordCount, ndefReadStatus,
+        )
+    }
 
-        val hasNdef = rawNdefBytes != null && rawNdefBytes.isNotEmpty()
+    fun inspectTag(tag: Tag): JSONObject {
+        val uidBytes = tag.id ?: ByteArray(0)
+        val uidHex = bytesToHex(uidBytes, ":")
+        val techs = tag.techList.map { it.substringAfterLast('.') }
+        val rf = readRfMetadata(tag)
+        val snap = readNdefSnapshot(tag)
+
+        val hasNdef = snap.rawNdefBytes != null && snap.rawNdefBytes.isNotEmpty()
         var transitInfo: JSONObject? = null
         if (!hasNdef && "IsoDep" in techs) {
             transitInfo = try {
                 TransitCardReader.tryReadQuick(tag)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Quick transit probe failed", e)
                 null
             }
         }
-
-        val isType2NfcA = sakHex.equals("00", ignoreCase = true) && "NfcA" in techs
-        val preChipModel = if (isType2NfcA) "" else detectChipModel(tag, sakHex, maxSize, techs)
+        val isType2NfcA = rf.sakHex.equals("00", ignoreCase = true) && "NfcA" in techs
+        val preChipModel = if (isType2NfcA) "" else detectChipModel(tag, rf.sakHex, snap.maxSize, techs)
         val health = try {
             TagDiagnosticsEngine.inspectHealth(
                 tag = tag,
-                ndefSize = rawNdefBytes?.size ?: 0,
-                maxSize = maxSize,
-                writable = writable,
-                sakHex = sakHex,
+                ndefSize = snap.rawNdefBytes?.size ?: 0,
+                maxSize = snap.maxSize,
+                writable = snap.writable,
+                sakHex = rf.sakHex,
                 techs = techs,
                 chipModel = preChipModel,
-                ntagCounter = -1
+                ntagCounter = -1,
             )
         } catch (_: Exception) {
             null
         }
         val chipModel = preChipModel.ifBlank {
             health?.optString("chipFamily", "")?.takeIf { it.isNotBlank() }
-                ?: detectChipModel(tag, sakHex, maxSize, techs)
+                ?: detectChipModel(tag, rf.sakHex, snap.maxSize, techs)
         }
         val ntagCounter = health?.optInt("counter", -1) ?: -1
 
@@ -515,32 +543,30 @@ object NdefCodec {
             if (health != null) put("health", health)
             put("uid", uidHex)
             put("chipModel", chipModel)
-            put("ndefType", ndefType)
-            put("canMakeReadOnly", canMakeReadOnly)
-            put("recordCount", recordCount)
+            put("ndefType", snap.ndefType)
+            put("canMakeReadOnly", snap.canMakeReadOnly)
+            put("recordCount", snap.recordCount)
             put("uidLength", uidBytes.size)
-            put("sak", sakHex)
-            put("atqa", atqaHex)
-            put("ats", atsHex)
+            put("sak", rf.sakHex)
+            put("atqa", rf.atqaHex)
+            put("ats", rf.atsHex)
             put("nfcCounter", ntagCounter)
-            put("isM1", "MifareClassic" in techs || sakHex == "08" || sakHex == "18")
-            put("isNtag", sakHex == "00" && "NfcA" in techs)
-            if (transitInfo != null) {
-                put("transitInfo", transitInfo)
-            }
+            put("isM1", "MifareClassic" in techs || rf.sakHex == "08" || rf.sakHex == "18")
+            put("isNtag", rf.sakHex == "00" && "NfcA" in techs)
+            if (transitInfo != null) put("transitInfo", transitInfo)
             put("techs", techs.joinToString(" · "))
             put("hasNdef", hasNdef)
-            put("ndefReadStatus", ndefReadStatus)
-            put("ndefSize", rawNdefBytes?.size ?: 0)
-            put("maxSize", maxSize)
-            put("writable", writable)
-            put("ndefBase64", if (rawNdefBytes != null) Base64.encodeToString(rawNdefBytes, Base64.NO_WRAP) else "")
-            put("kind", ndefKind)
-            put("summary", summary.ifEmpty { if (uidHex.isNotEmpty()) "UID $uidHex" else "未知贴纸" })
-            put("payloadText", payloadText)
-            if (ndefKind == "wifi" && rawNdefBytes != null) {
+            put("ndefReadStatus", snap.ndefReadStatus)
+            put("ndefSize", snap.rawNdefBytes?.size ?: 0)
+            put("maxSize", snap.maxSize)
+            put("writable", snap.writable)
+            put("ndefBase64", if (snap.rawNdefBytes != null) Base64.encodeToString(snap.rawNdefBytes, Base64.NO_WRAP) else "")
+            put("kind", snap.ndefKind)
+            put("summary", snap.summary.ifEmpty { if (uidHex.isNotEmpty()) "UID $uidHex" else "未知贴纸" })
+            put("payloadText", snap.payloadText)
+            if (snap.ndefKind == "wifi" && snap.rawNdefBytes != null) {
                 val wifiPass = try {
-                    extractWifiPassword(NdefMessage(rawNdefBytes))
+                    extractWifiPassword(NdefMessage(snap.rawNdefBytes))
                 } catch (_: Exception) {
                     ""
                 }

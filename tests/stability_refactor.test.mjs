@@ -579,7 +579,7 @@ test("8. Web ES module DAG (0 cycles), zero duplicate top-level declarations, 10
   assert.equal(readWeb("motion_focus.mjs").includes("if (!source || !target || !enabled() || document.hidden)"), true, "Focus animations must skip cleanly when document is backgrounded");
   assert.equal(readWeb("app_state.mjs").includes('cardEl.style.background = "#ffffff";'), true, "Translucent custom card backgrounds must blend into clean white backing");
   assert.equal(readWeb("styles.css").includes(".write-fold-collapse {"), true, "Write sources fold must use unified 0fr<->1fr collapse transition");
-  assert.equal(readWeb("write_controller.mjs").includes('extraWrap.classList.toggle("is-collapsed"'), true, "Write sources expand/collapse must animate in-place without rebuilding DOM");
+  assert.equal(readWeb("write_controller.mjs").includes('wrap.classList.toggle("is-collapsed"'), true, "Write sources expand/collapse must animate in-place without rebuilding DOM");
   assert.equal(readWeb("card_editor_controller.mjs").includes("if (sheetEl) sheetEl.scrollTop = 0;"), true, "Edit card sheet must reset scrollTop on every open");
   assert.equal(readWeb("card_editor_controller.mjs").includes("cleanupOrphanBgImages"), false, "Unused cleanupOrphanBgImages import must be removed");
   assert.equal(html.includes('id="edit-more-fields-fold"'), true, "Edit card must fold optional attributes for clean first screen");
@@ -818,8 +818,8 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 380"), true);
-  assert.equal(gradle.includes('versionName = "3.2.0"'), true);
+  assert.equal(gradle.includes("versionCode = 390"), true);
+  assert.equal(gradle.includes('versionName = "3.3.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);
@@ -859,7 +859,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
     readCached("app/src/test/java/com/nfcvault/app/NfcHardwareEngineTest.kt"),
   ].join("\n");
   assert.equal(jvmTestsAll.includes("com.sun.net.httpserver"), false);
-  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 71, "JVM unit test suite must have at least 71 @Test cases across split test classes");
+  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 73, "JVM unit test suite must have at least 73 @Test cases across split test classes");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
@@ -1490,4 +1490,74 @@ test("v380 Chromium Android WebView rounded-corner clipping fix on list/grid car
   assert.equal(extractBraceBlock(acss, ".card-pattern-glyph {").includes("border-radius: inherit;"), true);
   assert.equal(lcss.includes("clip-path: inset(0 round var(--inner));"), true);
   assert.equal(lcss.includes("clip-path: inset(0 round 18px);"), true);
+});
+
+test("v381 HCE Type 4 Tag v1.0 CC mapping (0x10) compatibility & Raw APDU SW error reporting", () => {
+  const hceKt = readKt("NdefHceService.kt");
+  assert.equal(hceKt.includes("private var selectedT4tVersion: Int = T4T_VERSION_2_0"), true);
+  assert.equal(hceKt.includes("resolveCcFileForVersion(selectedT4tVersion)"), true);
+  assert.equal(hceKt.includes("private val CC_FILE_V1 = byteArrayOf("), true);
+
+  const raeKt = readKt("RawApduEngine.kt");
+  assert.equal(raeKt.includes("internal fun isSuccessStatusWord(sw: String): Boolean"), true);
+  assert.equal(raeKt.includes('if (includeSw) put("swOk", isSuccessStatusWord(sw))'), true);
+
+  assert.equal(readWeb("pro_hardware.mjs").includes('ndef_v1:'), true);
+  assert.equal(readWeb("pro_hardware.mjs").includes('r.swOk === false ? " (错误)" : ""'), true);
+  assert.equal(readWeb("index.html").includes('data-apdu-preset="ndef_v1"'), true);
+});
+
+test("v3.3.0 (build 390) CryptoPrimitives consolidation, unified storage prefs/status helpers, decomposed NdefCodec/write_controller & shared E2E setup", async () => {
+  const {
+    readLocalPref,
+    writeLocalPref,
+    readJsonPref,
+    writeJsonPref,
+    setStatusLine,
+    setBinaryStatus,
+  } = await import("../app/src/main/assets/web/storage.mjs");
+
+  const kv = new Map();
+  const mockStore = {
+    getItem: (k) => (kv.has(k) ? kv.get(k) : null),
+    setItem: (k, v) => { kv.set(k, String(v)); },
+  };
+  assert.equal(readLocalPref("missing", "def", mockStore), "def");
+  assert.equal(writeLocalPref("theme", "light", mockStore), true);
+  assert.equal(readLocalPref("theme", "auto", mockStore), "light");
+  assert.equal(writeJsonPref("cfg", { a: 1, b: true }, mockStore), true);
+  assert.deepEqual(readJsonPref("cfg", null, mockStore), { a: 1, b: true });
+  kv.set("broken", "{not-json");
+  assert.deepEqual(readJsonPref("broken", { fallback: 1 }, mockStore), { fallback: 1 });
+  const throwingStore = { getItem() { throw new Error("quota"); }, setItem() { throw new Error("quota"); } };
+  assert.equal(readLocalPref("k", "safe", throwingStore), "safe");
+  assert.equal(writeLocalPref("k", "v", throwingStore), false);
+
+  const classes = new Set();
+  const mockNode = {
+    textContent: "",
+    hidden: false,
+    dataset: {},
+    classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) },
+  };
+  setStatusLine(mockNode, "已成功", "ok");
+  assert.equal(mockNode.hidden, false);
+  assert.equal(mockNode.textContent, "已成功");
+  assert.equal(classes.has("is-ok"), true);
+  assert.equal(classes.has("is-error"), false);
+  setStatusLine(mockNode, "", "");
+  assert.equal(mockNode.hidden, true);
+  setBinaryStatus(mockNode, "校验失败", true);
+  assert.equal(mockNode.dataset.error, "true");
+  assert.equal(mockNode.textContent, "校验失败");
+
+  assert.equal(readKt("CryptoPrimitives.kt").includes("internal object CryptoPrimitives"), true);
+  assert.equal(readKt("VaultArchive.kt").includes("CryptoPrimitives.derivePbkdf2Sha256("), true);
+  assert.equal(readKt("WebDavSyncManager.kt").includes("CryptoPrimitives.aesGcmEncryptWithRawKey("), true);
+  assert.equal(readKt("VaultStore.kt").includes("CryptoPrimitives.aesGcmDecrypt("), true);
+  assert.equal(readKt("NdefCodec.kt").includes("private fun readRfMetadata("), true);
+  assert.equal(readKt("NdefCodec.kt").includes("private fun readNdefSnapshot("), true);
+  assert.equal(readWeb("write_controller.mjs").includes("function createCollapsibleSourceBlock("), true);
+  assert.equal(readCached("tests/e2e/harness.py").includes("STANDARD_E2E_SETUP ="), true);
+  assert.equal(readCached("README.md").includes("当前版本：**v3.3.0**"), true);
 });

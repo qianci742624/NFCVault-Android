@@ -281,7 +281,8 @@ export function createProHardwareController(ctx) {
 
   const APDU_PRESETS = {
     tunion: { protocol: "isodep", commands: "# 选中交通联合 T-Union 并查余额\n00 A4 04 00 08 A0 00 00 06 32 01 01 05 00\n80 5C 00 02 04" },
-    ndef: { protocol: "isodep", commands: "# Type 4 NDEF 握手读取 CC 文件\n00 A4 04 00 07 D2 76 00 00 85 01 01 00\n00 A4 00 0C 02 E1 03\n00 B0 00 00 0F" },
+    ndef: { protocol: "isodep", commands: "# Type 4 NDEF v2.0 握手读取 CC 文件\n00 A4 04 00 07 D2 76 00 00 85 01 01 00\n00 A4 00 0C 02 E1 03\n00 B0 00 00 0F" },
+    ndef_v1: { protocol: "isodep", commands: "# Type 4 NDEF v1.0 兼容握手读取 CC 文件\n00 A4 04 00 07 D2 76 00 00 85 01 00\n00 A4 00 00 02 E1 03\n00 B0 00 00 0F" },
     pse: { protocol: "isodep", commands: "# 选择非接支付环境 PPSE (2PAY.SYS.DDF01)\n00 A4 04 00 0E 32 50 41 59 2E 53 59 53 2E 44 44 46 30 31 00" },
     ntag_ver: { protocol: "nfca", commands: "# NTAG GET_VERSION & READ_CNT & READ Page 0-3\n60\n39 02\n30 00" },
   };
@@ -314,7 +315,7 @@ export function createProHardwareController(ctx) {
     const lines = [`[${res.protocol}] UID: ${res.uid || "—"}`];
     for (const r of res.results || []) {
       lines.push(`>> ${r.tx}`);
-      if (r.ok) lines.push(`<< ${r.rx || "(empty)"}  ${r.sw ? `SW=${r.sw} ` : ""}(${r.ms} ms)`);
+      if (r.ok) lines.push(`<< ${r.rx || "(empty)"}  ${r.sw ? `SW=${r.sw}${r.swOk === false ? " (错误)" : ""} ` : ""}(${r.ms} ms)`);
       else lines.push(`!! ERROR: ${r.error} (${r.ms} ms)`);
     }
     out.textContent = lines.join("\n");

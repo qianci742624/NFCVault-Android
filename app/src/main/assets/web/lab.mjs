@@ -4,7 +4,7 @@
  */
 
 import { bridge, hwState, registerVaultEvents } from "./nfc.mjs";
-import { logError, matchesUnavailableScope } from "./storage.mjs";
+import { logError, matchesUnavailableScope, setStatusLine } from "./storage.mjs";
 import {
   generateCardId,
   getDefaultCardColor,
@@ -329,12 +329,7 @@ export function createLabController(ctx) {
   const pendingMusicMetaByCardId = new Map();
 
   function setLabStatus(id, text, state = "") {
-    const node = el(id);
-    if (!node) return;
-    node.hidden = !text;
-    node.textContent = text || "";
-    node.classList.toggle("is-error", state === "error");
-    node.classList.toggle("is-ok", state === "ok");
+    setStatusLine(el(id), text, state);
   }
 
 

@@ -4,7 +4,7 @@
  */
 import { setupAppearance } from "./appearance.mjs";
 import { bridge, hwState } from "./nfc.mjs";
-import { logError, validateCardEncoding } from "./storage.mjs";
+import { logError, validateCardEncoding, readJsonPref, readLocalPref, setBinaryStatus, writeJsonPref, writeLocalPref } from "./storage.mjs";
 import {
   SETTINGS_KEY,
   THEME_KEY,
@@ -210,12 +210,11 @@ export function createSettingsController(ctx) {
       btn.setAttribute("aria-pressed", String(btn.dataset.themeValue === valid));
     }
     if (persist) {
-      try { localStorage.setItem(THEME_KEY, valid); } catch (err) { logError("app", err); }
+      writeLocalPref(THEME_KEY, valid);
     }
   }
 
-  let initTheme = "auto";
-  try { initTheme = localStorage.getItem(THEME_KEY) || "auto"; } catch (err) { logError("app", err); }
+  const initTheme = readLocalPref(THEME_KEY, "auto") || "auto";
   applyTheme(initTheme, false);
 
   for (const btn of themeButtons) {
@@ -226,24 +225,19 @@ export function createSettingsController(ctx) {
   });
 
   function loadSettings() {
-    try {
-      const raw = localStorage.getItem(SETTINGS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          appState.userSettings = { ...appState.userSettings, ...parsed };
-        }
-      }
-      if (!appState.userSettings.privacyDefaultV2) {
-        appState.userSettings.globalHideInfo = true;
-        appState.userSettings.privacyDefaultV2 = true;
-        saveSettings();
-      }
-    } catch (err) { logError("settings.loadSettings", err); }
+    const parsed = readJsonPref(SETTINGS_KEY, null);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      appState.userSettings = { ...appState.userSettings, ...parsed };
+    }
+    if (!appState.userSettings.privacyDefaultV2) {
+      appState.userSettings.globalHideInfo = true;
+      appState.userSettings.privacyDefaultV2 = true;
+      saveSettings();
+    }
   }
 
   function saveSettings() {
-    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(appState.userSettings)); } catch (err) { logError("app", err); }
+    writeJsonPref(SETTINGS_KEY, appState.userSettings);
   }
 
   const densityButtons = [...document.querySelectorAll(".density-btn")];
@@ -395,9 +389,7 @@ export function createSettingsController(ctx) {
   el("settings-close").addEventListener("click", () => setSettingsSheetOpen(false));
 
   function setRootStatus(msg, error = false) {
-    const node = el("root-status");
-    node.textContent = msg;
-    node.dataset.error = String(error);
+    setBinaryStatus(el("root-status"), msg, error);
   }
 
   el("root-refresh").addEventListener("click", () => {
@@ -750,7 +742,7 @@ export function createSettingsController(ctx) {
   function checkFirstLaunchDisclaimer() {
     let accepted = "";
     try {
-      accepted = bridge?.getAcceptedDisclaimerVersion?.() || localStorage.getItem(DISCLAIMER_KEY) || "";
+      accepted = bridge?.getAcceptedDisclaimerVersion?.() || readLocalPref(DISCLAIMER_KEY, "") || "";
     } catch (err) {
       console.warn("[NFCVault:disclaimer.check]", err);
     }
@@ -784,7 +776,7 @@ export function createSettingsController(ctx) {
 
     el("disclaimer-accept")?.addEventListener("click", () => {
       try { bridge?.acceptDisclaimer?.(DISCLAIMER_VERSION); } catch (err) { console.warn("[NFCVault:disclaimer.bridge]", err); }
-      try { localStorage.setItem(DISCLAIMER_KEY, DISCLAIMER_VERSION); } catch (err) { console.warn("[NFCVault:disclaimer.storage]", err); }
+      writeLocalPref(DISCLAIMER_KEY, DISCLAIMER_VERSION);
       appState.disclaimerMandatory = false;
       closeDisclaimerModal();
       emitHaptic(false);

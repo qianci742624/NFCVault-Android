@@ -1,4 +1,5 @@
 import { CARD_THEME_LABELS, CARD_THEME_META, isHexColor, isLightHex, normalizeCardColor } from "./app_state.mjs";
+import { readJsonPref, writeJsonPref } from "./storage.mjs";
 
 const byId = id => document.getElementById(id);
 const root = document.documentElement;
@@ -58,7 +59,8 @@ function buildCardColorGridHtml() {
 }
 export function setupAppearance({ onEffectiveChange, onHaptic, openColorPicker, onDefaultCardAppearanceChange } = {}) {
   let state = {...defaults}, system = {};
-  try { Object.assign(state,JSON.parse(localStorage.getItem(storageKey))); } catch (err) { console.warn("[NFCVault:appearance.load]", err); }
+  const savedLook = readJsonPref(storageKey, null);
+  if (savedLook && typeof savedLook === "object") Object.assign(state, savedLook);
   if (!Object.prototype.hasOwnProperty.call(fonts,state.font)) state.font="default";
   if (!Object.prototype.hasOwnProperty.call(styles,state.style)) state.style="vivid";
   state.cardColor = normalizeCardColor(state.cardColor);
@@ -95,7 +97,7 @@ export function setupAppearance({ onEffectiveChange, onHaptic, openColorPicker, 
     byId("palette").append(b);
   }
   byId("palette").insertAdjacentHTML("beforeend",'<button type="button" id="custom-color" aria-label="自定义颜色">＋</button>');
-  const save=()=>{try {localStorage.setItem(storageKey,JSON.stringify(state));} catch (err) { console.warn("[NFCVault:appearance.save]", err); }};
+  const save=()=>writeJsonPref(storageKey, state);
   function update(key,value) {
     state[key]=value;
     save();refresh();

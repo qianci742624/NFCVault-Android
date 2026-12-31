@@ -3,6 +3,7 @@
  * Unidirectional DAG Level 2 (extracted from pro_tools.mjs in v3.1.0 build 349).
  */
 import { bridge } from "./nfc.mjs";
+import { readLocalPref, writeLocalPref } from "./storage.mjs";
 import { generateCardId, normalizeBluetoothMac, validateBluetoothDeviceName } from "./app_state.mjs";
 import {
   PAYMENT_PROVIDER_CONFIG,
@@ -57,14 +58,11 @@ export function createProScenesController(ctx) {
     grid.classList.toggle("is-collapsed", !expanded);
     btn.setAttribute("aria-expanded", String(expanded));
     btn.textContent = expanded ? "隐藏 ▴" : "展开 ▾";
-    if (persist) {
-      try { localStorage.setItem(SCENE_EXPANDED_KEY, expanded ? "1" : "0"); } catch (err) { console.warn("[NFCVault:pro.saveScene]", err); }
-    }
+    if (persist) writeLocalPref(SCENE_EXPANDED_KEY, expanded ? "1" : "0");
   }
 
   (() => {
-    let savedExpanded = false;
-    try { savedExpanded = localStorage.getItem(SCENE_EXPANDED_KEY) === "1"; } catch (err) { console.warn("[NFCVault:pro.loadScene]", err); }
+    const savedExpanded = readLocalPref(SCENE_EXPANDED_KEY, "0") === "1";
     applySceneGridExpanded(savedExpanded, false);
     el("scene-tpl-toggle")?.addEventListener("click", () => {
       const grid = el("scene-tpl-grid");

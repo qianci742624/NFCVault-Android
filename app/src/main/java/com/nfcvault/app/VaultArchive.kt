@@ -8,43 +8,38 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.security.SecureRandom
 import java.util.UUID
-import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
-import javax.crypto.spec.SecretKeySpec
 
 internal object Envelope {
     private val magic = "NFCV1".toByteArray()
-    private fun cipher(mode: Int, password: CharArray, header: ByteArray): Cipher {
-        require(header.copyOfRange(0, 5).contentEquals(magic))
-        val spec = PBEKeySpec(password, header.copyOfRange(5, 21), 600000, 256)
-        val key = try {
-            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-        } finally {
-            spec.clearPassword()
-        }
-        try {
-            return Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, header.copyOfRange(21, 33)))
-                updateAAD(header)
-            }
-        } finally {
-            key.fill(0)
-        }
-    }
+    private const val KDF_ITERATIONS = 600_000
 
     fun seal(password: CharArray, data: ByteArray): ByteArray {
         require(password.isNotEmpty()) { "备份密码不能为空" }
-        val header = magic + ByteArray(28).also { SecureRandom().nextBytes(it) }
-        return header + cipher(Cipher.ENCRYPT_MODE, password, header).doFinal(data)
+        val salt = CryptoPrimitives.randomBytes(16)
+        val iv = CryptoPrimitives.randomBytes(12)
+        val header = magic + salt + iv
+        val key = CryptoPrimitives.derivePbkdf2Sha256(password, salt, KDF_ITERATIONS)
+        val ct = try {
+            CryptoPrimitives.aesGcmEncryptWithRawKey(data, key, iv, aad = header)
+        } finally {
+            key.fill(0)
+        }
+        return header + ct
     }
 
     fun open(password: CharArray, data: ByteArray): ByteArray {
         require(data.size >= 49)
-        return cipher(Cipher.DECRYPT_MODE, password, data.copyOf(33)).doFinal(data, 33, data.size - 33)
+        val header = data.copyOf(33)
+        require(header.copyOfRange(0, 5).contentEquals(magic))
+        val salt = header.copyOfRange(5, 21)
+        val iv = header.copyOfRange(21, 33)
+        val key = CryptoPrimitives.derivePbkdf2Sha256(password, salt, KDF_ITERATIONS)
+        return try {
+            CryptoPrimitives.aesGcmDecryptWithRawKey(data, 33, data.size - 33, key, iv, aad = header)
+        } finally {
+            key.fill(0)
+        }
     }
 }
 

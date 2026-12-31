@@ -13,14 +13,8 @@ import java.net.URL
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
 import java.security.KeyStore
-import java.security.SecureRandom
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
-import javax.crypto.spec.SecretKeySpec
 
 /**
  * WebDAV 加密云同步（支持坚果云等标准 WebDAV）：
@@ -87,10 +81,7 @@ class WebDavSyncManager(context: Context) {
 
     private fun protectSecretOnce(plain: String): String {
         val key = getOrCreateKeystoreKey()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val iv = cipher.iv
-        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val (iv, ct) = CryptoPrimitives.aesGcmEncrypt(plain.toByteArray(Charsets.UTF_8), key)
         val combined = ByteArray(1 + iv.size + ct.size)
         combined[0] = iv.size.toByte()
         System.arraycopy(iv, 0, combined, 1, iv.size)
@@ -110,9 +101,7 @@ class WebDavSyncManager(context: Context) {
 
     private fun unprotectSecretOnce(iv: ByteArray, ct: ByteArray): String {
         val key = getOrCreateKeystoreKey()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-        return String(cipher.doFinal(ct), Charsets.UTF_8)
+        return String(CryptoPrimitives.aesGcmDecrypt(ct, 0, ct.size, key, iv), Charsets.UTF_8)
     }
 
     private fun unprotectSecret(encoded: String?): String {
@@ -536,15 +525,8 @@ class WebDavSyncManager(context: Context) {
             throw IllegalStateException("WebDAV 重定向次数超过上限")
         }
 
-        private fun deriveKeyBytes(passphrase: String, salt: ByteArray, iterations: Int): ByteArray {
-            val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256)
-            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            return try {
-                factory.generateSecret(spec).encoded
-            } finally {
-                spec.clearPassword()
-            }
-        }
+        private fun deriveKeyBytes(passphrase: String, salt: ByteArray, iterations: Int): ByteArray =
+            CryptoPrimitives.derivePbkdf2Sha256(passphrase.toCharArray(), salt, iterations, 256)
 
         internal fun normalizeBackupUrlPath(base: String): String {
             val clean = base.trim()
@@ -573,9 +555,8 @@ class WebDavSyncManager(context: Context) {
             iterations: Int = DEFAULT_KDF_ITERATIONS,
         ): ByteArray {
             require(iterations in MIN_KDF_ITERATIONS..MAX_KDF_ITERATIONS) { "WebDAV 备份 KDF 迭代次数无效" }
-            val rng = SecureRandom()
-            val salt = ByteArray(16).also { rng.nextBytes(it) }
-            val iv = ByteArray(12).also { rng.nextBytes(it) }
+            val salt = CryptoPrimitives.randomBytes(16)
+            val iv = CryptoPrimitives.randomBytes(12)
             val iterBytes = ByteBuffer.allocate(4).putInt(iterations).array()
             val header = ByteArrayOutputStream(V2_HEADER_LEN).apply {
                 write(MAGIC_V2)
@@ -587,10 +568,7 @@ class WebDavSyncManager(context: Context) {
 
             val keyBytes = deriveKeyBytes(passphrase, salt, iterations)
             val ct = try {
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
-                cipher.updateAAD(header)
-                cipher.doFinal(plain)
+                CryptoPrimitives.aesGcmEncryptWithRawKey(plain, keyBytes, iv, aad = header)
             } finally {
                 keyBytes.fill(0)
             }
@@ -601,14 +579,11 @@ class WebDavSyncManager(context: Context) {
         }
 
         internal fun encryptLegacyV1BlobForTest(plain: ByteArray, passphrase: String): ByteArray {
-            val rng = SecureRandom()
-            val salt = ByteArray(16).also { rng.nextBytes(it) }
-            val iv = ByteArray(12).also { rng.nextBytes(it) }
+            val salt = CryptoPrimitives.randomBytes(16)
+            val iv = CryptoPrimitives.randomBytes(12)
             val keyBytes = deriveKeyBytes(passphrase, salt, LEGACY_KDF_ITERATIONS)
             val ct = try {
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
-                cipher.doFinal(plain)
+                CryptoPrimitives.aesGcmEncryptWithRawKey(plain, keyBytes, iv)
             } finally {
                 keyBytes.fill(0)
             }
@@ -651,10 +626,7 @@ class WebDavSyncManager(context: Context) {
                 val iv = blob.copyOfRange(25, 37)
                 val keyBytes = deriveKeyBytes(passphrase, salt, iterations)
                 return try {
-                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
-                    cipher.updateAAD(header)
-                    cipher.doFinal(blob, V2_HEADER_LEN, blob.size - V2_HEADER_LEN)
+                    CryptoPrimitives.aesGcmDecryptWithRawKey(blob, V2_HEADER_LEN, blob.size - V2_HEADER_LEN, keyBytes, iv, aad = header)
                 } finally {
                     keyBytes.fill(0)
                 }
@@ -665,9 +637,7 @@ class WebDavSyncManager(context: Context) {
                 val iv = blob.copyOfRange(20, 32)
                 val keyBytes = deriveKeyBytes(passphrase, salt, LEGACY_KDF_ITERATIONS)
                 return try {
-                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
-                    cipher.doFinal(blob, 32, blob.size - 32)
+                    CryptoPrimitives.aesGcmDecryptWithRawKey(blob, 32, blob.size - 32, keyBytes, iv)
                 } finally {
                     keyBytes.fill(0)
                 }

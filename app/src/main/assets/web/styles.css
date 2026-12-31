@@ -305,6 +305,15 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
 }
 .wallet-card, .focus-card {
   position: relative;
+  width: 100%;
+  aspect-ratio: 1.586 / 1;
+  min-height: 198px;
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
   overflow: hidden;
   overflow: clip;
   isolation: isolate;
@@ -336,16 +345,6 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
 .wallet-stack:empty { display: none; }
 
 .wallet-card {
-  width: 100%;
-  aspect-ratio: 1.586 / 1;
-  min-height: 198px;
-  border-radius: 16px;
-  padding: 18px 20px 16px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
-  cursor: pointer;
   touch-action: pan-y;
 }
 
@@ -554,16 +553,6 @@ h2, h3 { font-size: 1.0rem; font-weight: 650; letter-spacing: -0.02em; }
 
 /* Pure Uncluttered Centered Physical Card */
 .focus-card {
-  width: 100%;
-  aspect-ratio: 1.586 / 1;
-  min-height: 198px;
-  border-radius: 16px;
-  padding: 18px 20px 16px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
-  cursor: pointer;
   touch-action: none;
 }
 
@@ -1914,11 +1903,7 @@ section.tab-panel.is-active {
   overflow: visible;
 }
 .focus-stage .focus-card {
-  position: relative;
   z-index: 2;
-  border: 0;
-  outline: 0;
-  box-shadow: none;
 }
 .focus-stage .focus-card-neighbor {
   position: absolute;

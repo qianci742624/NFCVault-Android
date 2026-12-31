@@ -53,3 +53,33 @@ window.NFCVault = new Proxy({{}}, {{
   }},
 }});
 """
+
+STANDARD_E2E_SETUP = """
+window.q = s => document.querySelector(s);
+window.tap = s => q(s).click();
+window.b64 = v => btoa(String.fromCharCode(209,1,v.length+3,84,2,101,110)+v);
+window.db = ["A","B"].map((name,i)=>({id:"c"+i,name,theme:"sage",kind:"text",
+  summary:name,payloadText:name,ndefBase64:b64(name),createdAt:1700000000000}));
+window.tag = {uid:"66:55:44:33",hasNdef:true,kind:"text",summary:"SAMPLE",
+  payloadText:"SAMPLE",ndefBase64:b64("SAMPLE"),maxSize:144,writable:true};
+window.ev = () => window.__vaultEvents;
+window.hw = on => ev().onHardwareStatus({nfcEnabled:true,nfcSupported:true,
+  writeMode:on,writeLabel:on?jobs.at(-1).op:"",writeSessionId:on?window.sid:""});
+window.jobs=[];
+window.NFCVault=new Proxy({}, {get:(_,k)=>(...a)=>{
+  if(k==="getCardsJson") return JSON.stringify(db);
+  if(k==="saveCardsJson"){window.db=JSON.parse(a[0]);return true;}
+  if(k==="getWebDavConfig")return "{}";
+  if(k==="encodeNdef") return b64(a[1]);
+  if(k==="startWriteModeWithGuard" || k==="startWriteMode"){
+    jobs.push({bytes:a[0],op:a[1],target:a[3]?JSON.parse(a[3]).uid:null});
+    window.sid=a[2]; return true;
+  }
+}});
+window.done = (id,n,ok=true,label='write')=>ev().onTagWritten({ok,sessionId:id,opId:n,label,
+  written:ok,verified:ok,uid:tag.uid,message:ok?'ok':'rejected',aborted:!ok});
+window.visible = s => !!q(s)?.getClientRects().length && getComputedStyle(q(s)).visibility!=='hidden';
+window.wait = ms=>new Promise(done=>setTimeout(done,ms));
+window.write = () => {tap('[data-tab=write]');tap('#write-radar');hw(true)};
+window.scanned = () => {tap('[data-tab=read]');ev().onTagScanned(tag)};
+"""

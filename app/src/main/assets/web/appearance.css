@@ -228,7 +228,6 @@ select {
 .wallet-card {
   transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
   transform-origin: center center;
-  box-shadow: none;
 }
 .wallet-card.is-pressing {
   transform: scale(0.982);
@@ -244,10 +243,6 @@ select {
 }
 :root[data-effective="dark"][data-layout="stack"] .wallet-card + .wallet-card {
   box-shadow: 0 -3px 10px rgba(0, 0, 0, 0.32);
-}
-.focus-card,
-:root[data-effective="dark"] .focus-card {
-  box-shadow: none;
 }
 
 /* ==========================================================================

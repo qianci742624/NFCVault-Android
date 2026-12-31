@@ -1,5 +1,7 @@
 // NFCVault X — Wallet layout switcher (stack / list / grid) with silky non-distorting transitions
 
+import { readLocalPref, writeLocalPref } from "./storage.mjs";
+
 export const VALID_LAYOUTS = Object.freeze(["stack", "list", "grid"]);
 export const LAYOUT_STORAGE_KEY = "wallet-view";
 
@@ -68,7 +70,7 @@ export function setupLayouts(tick = () => {}) {
 
     if (!animate) return;
     try { tick(); } catch (err) { console.warn("[NFCVault:layouts.tick]", err); }
-    try { localStorage.setItem(LAYOUT_STORAGE_KEY, mode); } catch (err) { console.warn("[NFCVault:layouts.save]", err); }
+    writeLocalPref(LAYOUT_STORAGE_KEY, mode);
     if (!enabled() || !cards.length) return;
 
     // Solid pure-transform staggered settle (zero opacity dip -> zero bleed-through ghosting in stack & zero pale flash in list/grid!)
@@ -96,8 +98,7 @@ export function setupLayouts(tick = () => {}) {
     });
   }
 
-  let pref = null;
-  try { pref = localStorage.getItem(LAYOUT_STORAGE_KEY); } catch (err) { console.warn("[NFCVault:layouts.load]", err); }
+  const pref = readLocalPref(LAYOUT_STORAGE_KEY, "");
   update(pref, false);
 
   bar.addEventListener("click", (e) => {

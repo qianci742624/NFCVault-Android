@@ -432,3 +432,70 @@ export function matchesUnavailableScope(
   return true;
 }
 
+/**
+ * 统一 localStorage 安全读写封装（避免各模块重复 try/catch 样板代码）。
+ */
+export function readLocalPref(key, fallback = "", storage = globalThis.localStorage) {
+  try {
+    if (!storage || typeof storage.getItem !== "function") return fallback;
+    const val = storage.getItem(key);
+    return val === null || val === undefined ? fallback : val;
+  } catch (err) {
+    logError(`pref.read.${key}`, err);
+    return fallback;
+  }
+}
+
+export function writeLocalPref(key, value, storage = globalThis.localStorage) {
+  try {
+    if (!storage || typeof storage.setItem !== "function") return false;
+    storage.setItem(key, String(value));
+    return true;
+  } catch (err) {
+    logError(`pref.write.${key}`, err);
+    return false;
+  }
+}
+
+export function readJsonPref(key, fallback = null, storage = globalThis.localStorage) {
+  const raw = readLocalPref(key, "", storage);
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed === null || parsed === undefined ? fallback : parsed;
+  } catch (err) {
+    logError(`pref.parse.${key}`, err);
+    return fallback;
+  }
+}
+
+export function writeJsonPref(key, value, storage = globalThis.localStorage) {
+  try {
+    return writeLocalPref(key, JSON.stringify(value), storage);
+  } catch (err) {
+    logError(`pref.stringify.${key}`, err);
+    return false;
+  }
+}
+
+/**
+ * 统一三态状态栏文案更新（"" | "ok" | "error"）。
+ */
+export function setStatusLine(node, text, state = "") {
+  if (!node) return;
+  const msg = String(text || "");
+  node.textContent = msg;
+  node.dataset.state = state;
+  node.classList.toggle("is-error", state === "error");
+  node.classList.toggle("is-ok", state === "ok");
+  node.hidden = !msg;
+}
+
+/**
+ * 统一二态表单状态文案更新（普通 / 错误）。
+ */
+export function setBinaryStatus(node, msg, isError = false) {
+  if (!node) return;
+  node.textContent = String(msg || "");
+  node.dataset.error = String(Boolean(isError));
+}

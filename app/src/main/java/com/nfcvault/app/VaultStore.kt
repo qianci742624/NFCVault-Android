@@ -16,7 +16,6 @@ import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 internal interface VaultCipher {
     fun encrypt(plain: ByteArray): ByteArray
@@ -29,24 +28,30 @@ internal interface VaultCipher {
  */
 internal object VaultStorageCodec {
     private val MAGIC = byteArrayOf('N'.code.toByte(), 'V'.code.toByte(), 'C'.code.toByte(), '1'.code.toByte())
-    private const val GCM_TAG_BITS = 128
-    private const val GCM_TAG_BYTES = 16
 
-    fun sealWithKey(plain: ByteArray, key: SecretKey, explicitIv: ByteArray? = null): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        if (explicitIv != null) {
-            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, explicitIv))
-        } else {
-            cipher.init(Cipher.ENCRYPT_MODE, key)
-        }
-        val iv = cipher.iv
-        require(iv != null && iv.size in 12..32) { "Invalid GCM IV length" }
+    private fun buildHeader(iv: ByteArray): ByteArray {
         val header = ByteArray(MAGIC.size + 1 + iv.size)
         System.arraycopy(MAGIC, 0, header, 0, MAGIC.size)
         header[MAGIC.size] = iv.size.toByte()
         System.arraycopy(iv, 0, header, MAGIC.size + 1, iv.size)
-        cipher.updateAAD(header)
-        val ct = cipher.doFinal(plain)
+        return header
+    }
+
+    fun sealWithKey(plain: ByteArray, key: SecretKey, explicitIv: ByteArray? = null): ByteArray {
+        val header: ByteArray
+        val ct: ByteArray
+        if (explicitIv != null) {
+            header = buildHeader(explicitIv)
+            ct = CryptoPrimitives.aesGcmEncrypt(plain, key, explicitIv = explicitIv, aad = header).second
+        } else {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            require(iv != null && iv.size in 12..32) { "Invalid GCM IV length" }
+            header = buildHeader(iv)
+            cipher.updateAAD(header)
+            ct = cipher.doFinal(plain)
+        }
         return ByteArrayOutputStream(header.size + ct.size).apply {
             write(header)
             write(ct)
@@ -54,20 +59,17 @@ internal object VaultStorageCodec {
     }
 
     fun openWithKey(blob: ByteArray, key: SecretKey): ByteArray {
-        require(blob.size > MAGIC.size + 1 + 12 + GCM_TAG_BYTES) { "加密卡库格式无效" }
+        require(blob.size > MAGIC.size + 1 + 12 + CryptoPrimitives.GCM_TAG_BYTES) { "加密卡库格式无效" }
         for (i in MAGIC.indices) {
             require(blob[i] == MAGIC[i]) { "加密卡库文件头无效" }
         }
         val ivLen = blob[MAGIC.size].toInt() and 0xFF
         require(ivLen in 12..32) { "加密卡库 IV 长度无效" }
         val headerLen = MAGIC.size + 1 + ivLen
-        require(blob.size >= headerLen + GCM_TAG_BYTES) { "加密卡库密文不完整" }
+        require(blob.size >= headerLen + CryptoPrimitives.GCM_TAG_BYTES) { "加密卡库密文不完整" }
         val header = blob.copyOfRange(0, headerLen)
         val iv = blob.copyOfRange(MAGIC.size + 1, headerLen)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-        cipher.updateAAD(header)
-        return cipher.doFinal(blob, headerLen, blob.size - headerLen)
+        return CryptoPrimitives.aesGcmDecrypt(blob, headerLen, blob.size - headerLen, key, iv, aad = header)
     }
 }
 

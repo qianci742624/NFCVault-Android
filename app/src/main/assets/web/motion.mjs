@@ -3,6 +3,7 @@
  * Unidirectional DAG Level 2 (delegates pure math to motion_math.mjs and focus flights to motion_focus.mjs).
  */
 import { createFocusAnimator } from "./motion_focus.mjs";
+import { readLocalPref, writeLocalPref } from "./storage.mjs";
 export {
   buildSynchronizedMorphKeyframes,
   computeChildCounterTransform,
@@ -22,13 +23,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
   const offsets = new Map();
   let travel, drag, cleanup, suppressClickUntil = 0;
   const buttons = mode ? [...mode.querySelectorAll("button")] : [];
-  let modeVal = "slide";
-  try {
-    modeVal = localStorage.getItem("vault-motion") || "slide";
-  } catch (err) {
-    console.warn("[motion] Failed to read vault-motion preference:", err);
-    modeVal = "slide";
-  }
+  let modeVal = readLocalPref("vault-motion", "slide") || "slide";
   if (buttons.length > 0) {
     if (!buttons.some(b => b.dataset.motionValue === modeVal)) modeVal = "slide";
   } else if (!["slide", "fade", "off"].includes(modeVal)) {
@@ -50,11 +45,7 @@ export function createMotion(dock, names, current, select, walletLayouts = null)
     button.onclick = () => {
       modeVal = button.dataset.motionValue;
       if (mode) mode.value = modeVal;
-      try {
-        localStorage.setItem("vault-motion", modeVal);
-      } catch (err) {
-        console.warn("[motion] Failed to save vault-motion preference:", err);
-      }
+      writeLocalPref("vault-motion", modeVal);
       apply();
     };
   }

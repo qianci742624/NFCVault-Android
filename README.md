@@ -2,7 +2,7 @@
 
 一款 Android NFC 卡片管理工具：把 NFC 贴纸读进手机卡包，随时用 HCE 模拟刷出、写入其他实体贴纸，或在本机直接触发卡片内容。
 
-当前版本：**v3.2.0**（全栈 NFC 专业工具正式版）（`NFCVault X`）
+当前版本：**v3.3.0**（全栈 NFC 专业工具正式版）（`NFCVault X`）
 
 下载：[Releases](https://github.com/qianci742624/NFCVault-Android/releases)
 
@@ -69,8 +69,8 @@ GitHub Actions 已内置构建流程（`.github/workflows/build-apk.yml`）：pu
 
 ```
 app/src/main/
-├── assets/web/          # WebView 前端（30 个 ES 模块 + HTML/CSS）
-└── java/com/nfcvault/app/     # 32 个 Kotlin 原生模块（核心代表如下）
+├── assets/web/          # WebView 前端（33 个 JS/MJS 模块 + 4 份 CSS + HTML）
+└── java/com/nfcvault/app/     # 37 个 Kotlin 原生模块（核心代表如下）
     ├── MainActivity.kt / VaultWebBridge.kt / WebDavBridgeDelegate.kt # 主界面、安全宿主与 JS 桥接
     ├── NfcSessionController.kt / NdefCodec.kt / HexUtils.kt # NFC 会话调度、NDEF 编解码与公共十六进制工具
     ├── NdefHceService.kt / HceKeepAliveService.kt # Type 4 HCE 与后台保活服务
@@ -78,7 +78,7 @@ app/src/main/
     ├── NtagHardwareEngine.kt / MifareClassicEngine.kt / TransitCardReader.kt / RawApduEngine.kt
     ├── RootUidEngine.kt / TagDiagnosticsEngine.kt # 可选 Root 射频与贴纸体检
     ├── CardImageStore.kt / PinnedHttpsClient.kt / MediaLinkResolver.kt # 卡背图片、SSRF 安全网络与影音解析
-    └── VaultStore.kt / VaultArchive.kt / WebDavSyncManager.kt / AppLockManager.kt
+    └── VaultStore.kt / VaultArchive.kt / WebDavSyncManager.kt / CryptoPrimitives.kt / AppLockManager.kt
 ```
 
 ## 说明

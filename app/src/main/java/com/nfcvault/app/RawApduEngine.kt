@@ -21,16 +21,30 @@ object RawApduEngine {
             .map { it.substringBefore("#").substringBefore("//").trim() }
             .filter { it.isNotEmpty() }
 
+    internal fun isSuccessStatusWord(sw: String): Boolean {
+        val clean = sw.trim().uppercase()
+        if (clean.length != 4) return false
+        return clean == "9000" || clean.startsWith("61") || clean.startsWith("62") || clean.startsWith("63")
+    }
+
     internal fun summarizeCommandResults(protocolLabel: String, results: JSONArray): Pair<Boolean, String> {
         val total = results.length()
-        var succeeded = 0
+        var transportOk = 0
+        var fullyOk = 0
         for (i in 0 until total) {
-            if (results.optJSONObject(i)?.optBoolean("ok") == true) succeeded += 1
+            val item = results.optJSONObject(i) ?: continue
+            if (item.optBoolean("ok")) {
+                transportOk += 1
+                if (!item.has("swOk") || item.optBoolean("swOk", true)) {
+                    fullyOk += 1
+                }
+            }
         }
-        val ok = succeeded > 0
+        val ok = fullyOk > 0
         val msg = when {
-            succeeded == total && total > 0 -> "$protocolLabel 执行完成（共 $total 条，全部成功）"
-            succeeded > 0 -> "$protocolLabel 部分完成（成功 $succeeded/$total 条）"
+            fullyOk == total && total > 0 -> "$protocolLabel 执行完成（共 $total 条，全部成功）"
+            fullyOk > 0 -> "$protocolLabel 部分成功（成功 $fullyOk/$total 条）"
+            transportOk > 0 -> "$protocolLabel 通信完成，但状态字返回错误（0/$total 条成功）"
             else -> "$protocolLabel 执行失败（0/$total 条成功）"
         }
         return ok to msg
@@ -62,6 +76,7 @@ object RawApduEngine {
                     put("tx", NdefCodec.bytesToHex(bytes, " "))
                     put("rx", NdefCodec.bytesToHex(rx, " "))
                     put("sw", sw)
+                    if (includeSw) put("swOk", isSuccessStatusWord(sw))
                     put("ms", dt)
                     put("ok", true)
                 })

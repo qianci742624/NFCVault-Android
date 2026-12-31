@@ -920,4 +920,42 @@ class NfcHardwareEngineTest {
         assertEquals(HexUtils.parseStrictHex("0A 1B"), NdefHceService.parseStrictHexBytesString("0A 1B"))
         assertNull(NdefHceService.parseStrictHexBytesString("0A::1B"))
     }
+
+    @Test
+    fun v381HceType4Version1CcFileAndRawApduStatusWordEvaluation() {
+        // 1. Type 4 Tag v1.0 (AID D2760000850100) must return Mapping Version 0x10; v2.0 returns 0x20
+        val ccV1 = NdefHceService.resolveCcFileForVersion(NdefHceService.T4T_VERSION_1_0)
+        val ccV2 = NdefHceService.resolveCcFileForVersion(NdefHceService.T4T_VERSION_2_0)
+        assertEquals(15, ccV1.size)
+        assertEquals(15, ccV2.size)
+        assertEquals(0x10.toByte(), ccV1[2])
+        assertEquals(0x20.toByte(), ccV2[2])
+        // File ID E1 04 & Read-Only write access FF remain intact in both versions
+        assertEquals(0xE1.toByte(), ccV1[9])
+        assertEquals(0x04.toByte(), ccV1[10])
+        assertEquals(0xFF.toByte(), ccV1[14])
+
+        // 2. RawApduEngine SW evaluation: 9000 & 61xx/62xx/63xx succeed; 6A82 / 6F00 fail summary
+        assertTrue(RawApduEngine.isSuccessStatusWord("9000"))
+        assertTrue(RawApduEngine.isSuccessStatusWord("6110"))
+        assertTrue(RawApduEngine.isSuccessStatusWord("6283"))
+        assertTrue(RawApduEngine.isSuccessStatusWord("63C2"))
+        assertFalse(RawApduEngine.isSuccessStatusWord("6A82"))
+        assertFalse(RawApduEngine.isSuccessStatusWord("6F00"))
+        assertFalse(RawApduEngine.isSuccessStatusWord(""))
+
+        val swErrorsOnly = JSONArray()
+            .put(JSONObject().put("ok", true).put("sw", "6A82").put("swOk", false))
+            .put(JSONObject().put("ok", true).put("sw", "6F00").put("swOk", false))
+        val (errOk, errMsg) = RawApduEngine.summarizeCommandResults("ISO-DEP APDU", swErrorsOnly)
+        assertFalse("ISO-DEP batch with only 6A82/6F00 must report ok=false", errOk)
+        assertTrue(errMsg.contains("0/2"))
+
+        val mixedSw = JSONArray()
+            .put(JSONObject().put("ok", true).put("sw", "9000").put("swOk", true))
+            .put(JSONObject().put("ok", true).put("sw", "6A82").put("swOk", false))
+        val (mixOk, mixMsg) = RawApduEngine.summarizeCommandResults("ISO-DEP APDU", mixedSw)
+        assertTrue(mixOk)
+        assertTrue(mixMsg.contains("1/2"))
+    }
 }

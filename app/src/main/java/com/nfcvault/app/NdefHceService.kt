@@ -29,6 +29,8 @@ class NdefHceService : HostApduService() {
     @Volatile
     private var selectedFile: Int = FILE_NONE
     @Volatile
+    private var selectedT4tVersion: Int = T4T_VERSION_2_0
+    @Volatile
     private var ndefReadStarted: Boolean = false
     private val store by lazy { VaultStore(applicationContext) }
     @Volatile
@@ -103,10 +105,15 @@ class NdefHceService : HostApduService() {
             val data = commandApdu.copyOfRange(5, 5 + lc)
 
             if (p1 == 0x04 && (data.contentEquals(NDEF_APP_AID) || data.contentEquals(NDEF_APP_AID_V1))) {
+                val isV1 = data.contentEquals(NDEF_APP_AID_V1)
+                selectedT4tVersion = if (isV1) T4T_VERSION_1_0 else T4T_VERSION_2_0
                 selectedFile = FILE_NONE
                 ndefReadStarted = false
-                onApduStatus?.invoke("已握手 · 读卡器选中 NDEF 应用")
-                return logAndReturn(commandApdu, SW_OK, t0, "SELECT NDEF")
+                onApduStatus?.invoke(
+                    if (isV1) "已握手 · 读卡器选中 NDEF 应用 (v1.0)"
+                    else "已握手 · 读卡器选中 NDEF 应用 (v2.0)"
+                )
+                return logAndReturn(commandApdu, SW_OK, t0, if (isV1) "SELECT NDEF v1" else "SELECT NDEF v2")
             }
 
             if (p1 == 0x00 && lc == 2) {
@@ -138,7 +145,7 @@ class NdefHceService : HostApduService() {
             val le = parseLe(commandApdu)
 
             val fileBytes = when (selectedFile) {
-                FILE_CC -> CC_FILE
+                FILE_CC -> resolveCcFileForVersion(selectedT4tVersion)
                 FILE_NDEF -> ndefPayload.fileBytes ?: return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
                 else -> return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
             }
@@ -153,7 +160,9 @@ class NdefHceService : HostApduService() {
             response[toRead] = 0x90.toByte()
             response[toRead + 1] = 0x00.toByte()
 
-            val tagName = if (selectedFile == FILE_CC) "READ CC" else "READ NDEF @${offset}"
+            val tagName = if (selectedFile == FILE_CC) {
+                if (selectedT4tVersion == T4T_VERSION_1_0) "READ CC v1" else "READ CC v2"
+            } else "READ NDEF @${offset}"
             if (selectedFile == FILE_NDEF) {
                 val (nextStarted, completed) = evaluateNdefReadCompletion(ndefReadStarted, offset, toRead, fileBytes.size)
                 ndefReadStarted = nextStarted
@@ -184,7 +193,7 @@ class NdefHceService : HostApduService() {
                 if (!obj.optBoolean("enabled", true)) continue
                 val prefix = parseStrictHexBytesString(obj.optString("matchPrefix", "")) ?: continue
                 val respHex = parseStrictHexBytesString(obj.optString("responseHex", "")) ?: continue
-                val resp = ByteArray(respHex.length / 2) { k -> respHex.substring(k * 2, k * 2 + 2).toInt(16).toByte() }
+                val resp = HexUtils.hexToBytes(respHex)
                 val label = obj.optString("label", "自定义规则").ifBlank { "自定义规则" }
                 parsed.add(CompiledApduRule(prefix, resp, label))
             }
@@ -238,6 +247,7 @@ class NdefHceService : HostApduService() {
 
     override fun onDeactivated(reason: Int) {
         selectedFile = FILE_NONE
+        selectedT4tVersion = T4T_VERSION_2_0
         ndefReadStarted = false
     }
 
@@ -308,7 +318,23 @@ class NdefHceService : HostApduService() {
             0xD2.toByte(), 0x76, 0x00, 0x00, 0x85.toByte(), 0x01, 0x00
         )
 
-        // Capability Container (15 bytes): Mapping v2.0, MLe=59B (0x003B) for max Android/iOS compatibility
+        internal const val T4T_VERSION_1_0 = 0x10
+        internal const val T4T_VERSION_2_0 = 0x20
+
+        // Capability Container (15 bytes): Mapping v1.0 (0x10) for Android/OPPO fallback AID D2760000850100
+        private val CC_FILE_V1 = byteArrayOf(
+            0x00, 0x0F,
+            0x10,
+            0x00, 0x3B,
+            0x00, 0x3B,
+            0x04, 0x06,
+            0xE1.toByte(), 0x04,
+            0x7F, 0xFF.toByte(),
+            0x00,
+            0xFF.toByte()
+        )
+
+        // Capability Container (15 bytes): Mapping v2.0 (0x20), MLe=59B (0x003B) for max Android/iOS compatibility
         private val CC_FILE = byteArrayOf(
             0x00, 0x0F,
             0x20,
@@ -320,6 +346,9 @@ class NdefHceService : HostApduService() {
             0x00,
             0xFF.toByte()
         )
+
+        internal fun resolveCcFileForVersion(t4tVersion: Int): ByteArray =
+            if (t4tVersion == T4T_VERSION_1_0) CC_FILE_V1 else CC_FILE
 
         private val SW_OK = byteArrayOf(0x90.toByte(), 0x00)
         private val SW_FILE_NOT_FOUND = byteArrayOf(0x6A, 0x82.toByte())

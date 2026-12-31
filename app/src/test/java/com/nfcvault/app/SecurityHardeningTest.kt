@@ -1269,4 +1269,34 @@ class SecurityHardeningTest {
         assertEquals("webdav", eventPayload.getString("source"))
         assertEquals(2, eventPayload.getInt("add"))
     }
+
+    @Test
+    fun v390CryptoPrimitivesUnifiesPbkdf2AndAesGcmAcrossVaultStoreArchiveAndWebDav() {
+        val salt = "0123456789abcdef".toByteArray(Charsets.UTF_8)
+        val iv = "123456789012".toByteArray(Charsets.UTF_8)
+        val aad = "HEADER-AAD".toByteArray(Charsets.UTF_8)
+        val plain = "NFCVault v3.3.0 encrypted payload".toByteArray(Charsets.UTF_8)
+
+        val key1 = CryptoPrimitives.derivePbkdf2Sha256("strong-pass".toCharArray(), salt, 10_000, 256)
+        val key2 = CryptoPrimitives.derivePbkdf2Sha256("strong-pass".toCharArray(), salt, 10_000, 256)
+        assertEquals(32, key1.size)
+        assertArrayEquals(key1, key2)
+
+        val ct = CryptoPrimitives.aesGcmEncryptWithRawKey(plain, key1, iv, aad = aad)
+        val opened = CryptoPrimitives.aesGcmDecryptWithRawKey(ct, 0, ct.size, key2, iv, aad = aad)
+        assertArrayEquals(plain, opened)
+
+        var tamperedRejected = false
+        try {
+            CryptoPrimitives.aesGcmDecryptWithRawKey(ct, 0, ct.size, key2, iv, aad = "WRONG-AAD".toByteArray(Charsets.UTF_8))
+        } catch (_: Exception) {
+            tamperedRejected = true
+        }
+        assertTrue("Tampered AAD must fail GCM verification", tamperedRejected)
+
+        val envBlob = Envelope.seal("archive-pass".toCharArray(), plain)
+        assertArrayEquals(plain, Envelope.open("archive-pass".toCharArray(), envBlob))
+        val wdBlob = WebDavSyncManager.encryptBlob(plain, "webdav-pass", iterations = 100_000)
+        assertArrayEquals(plain, WebDavSyncManager.decryptBlob(wdBlob, "webdav-pass"))
+    }
 }
