@@ -1,5 +1,6 @@
 package com.nfcvault.app
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -43,7 +44,7 @@ class NdefDirectTriggerActivity : AppCompatActivity() {
             finishCleanly()
             return
         }
-        val ok = launchDirectComm(applicationContext, spec)
+        val ok = launchDirectComm(this, spec)
         if (!ok) {
             val label = if (spec.action == ACTION_DIAL_SPEC) "系统拨号" else "系统短信"
             Toast.makeText(applicationContext, "未找到可用的${label}应用", Toast.LENGTH_SHORT).show()
@@ -61,7 +62,10 @@ class NdefDirectTriggerActivity : AppCompatActivity() {
         }
         val firstMsg = rawMsgs?.firstOrNull() as? NdefMessage ?: return null
         for (rec in firstMsg.records) {
-            if (rec.tnf == NdefRecord.TNF_WELL_KNOWN && rec.type.contentEquals(NdefRecord.RTD_URI)) {
+            val isUriRecord =
+                (rec.tnf == NdefRecord.TNF_WELL_KNOWN && rec.type.contentEquals(NdefRecord.RTD_URI)) ||
+                rec.tnf == NdefRecord.TNF_ABSOLUTE_URI
+            if (isUriRecord) {
                 val u = rec.toUri()?.toString()?.trim()
                 if (!u.isNullOrEmpty()) return u
             }
@@ -117,17 +121,26 @@ class NdefDirectTriggerActivity : AppCompatActivity() {
             if (scheme == "sms" || scheme == "smsto") {
                 val noFrag = ssp.substringBefore('#')
                 val qIdx = noFrag.indexOf('?')
-                val targetPart = if (qIdx >= 0) noFrag.substring(0, qIdx) else noFrag
-                val queryPart = if (qIdx >= 0) noFrag.substring(qIdx + 1) else ""
+                val semiBodyIdx = if (qIdx < 0) noFrag.indexOf(";body=", ignoreCase = true) else -1
+                val targetPart = when {
+                    qIdx >= 0 -> noFrag.substring(0, qIdx)
+                    semiBodyIdx >= 0 -> noFrag.substring(0, semiBodyIdx)
+                    else -> noFrag
+                }
+                val queryPart = when {
+                    qIdx >= 0 -> noFrag.substring(qIdx + 1)
+                    semiBodyIdx >= 0 -> noFrag.substring(semiBodyIdx + 1)
+                    else -> ""
+                }
 
                 var rawNum = targetPart
                 var rawBody = ""
-                if (qIdx < 0 && scheme == "smsto" && targetPart.contains(':')) {
+                if (qIdx < 0 && semiBodyIdx < 0 && scheme == "smsto" && targetPart.contains(':')) {
                     val bodyColon = targetPart.indexOf(':')
                     rawNum = targetPart.substring(0, bodyColon)
                     rawBody = targetPart.substring(bodyColon + 1)
                 } else if (queryPart.isNotEmpty()) {
-                    for (pair in queryPart.split('&')) {
+                    for (pair in queryPart.split('&', ';')) {
                         val eq = pair.indexOf('=')
                         if (eq <= 0) continue
                         val k = pair.substring(0, eq).lowercase()
@@ -157,23 +170,24 @@ class NdefDirectTriggerActivity : AppCompatActivity() {
         }
 
         internal fun launchDirectComm(context: Context, spec: DirectCommSpec): Boolean {
+            val needsNewTask = context !is Activity
             if (spec.action == ACTION_DIAL_SPEC) {
                 val dialIntent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", spec.number, null)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 return tryStart(context, dialIntent)
             }
             if (spec.action == ACTION_SMS_SPEC) {
-                val encodedNum = Uri.encode(spec.number, "+")
+                val encodedNum = Uri.encode(spec.number, "+,;")
                 val sendTo = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$encodedNum")).apply {
                     if (spec.smsBody.isNotEmpty()) putExtra("sms_body", spec.smsBody)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 if (tryStart(context, sendTo)) return true
 
                 val fallback = Intent(Intent.ACTION_VIEW, Uri.parse("sms:$encodedNum")).apply {
                     if (spec.smsBody.isNotEmpty()) putExtra("sms_body", spec.smsBody)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 return tryStart(context, fallback)
             }

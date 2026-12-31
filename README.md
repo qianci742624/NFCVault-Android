@@ -93,4 +93,4 @@ app/src/main/
 
 ## 第三方开源组件
 
-- **ZXing Core 3.5.3**（`app/libs/zxing-core-3.5.3.jar`，SHA-256：`8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82`）：用于完全离线的二维码生成与识别，采用 Apache 2.0 协议，许可文件见 `app/libs/LICENSE-ZXING`。
+- **ZXing Core 3.5.3**（Maven Central：`com.google.zxing:core:3.5.3`，官方 JAR SHA-256：`8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82`）：用于完全离线的二维码生成与识别，采用 Apache 2.0 协议，许可文件见 `app/libs/LICENSE-ZXING`。

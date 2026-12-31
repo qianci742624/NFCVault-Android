@@ -7,3 +7,4 @@
 -keep class com.nfcvault.app.WalletWidgetProvider { *; }
 -keep class com.nfcvault.app.WidgetTriggerActivity { *; }
 -keep class com.nfcvault.app.ShortcutTriggerActivity { *; }
+-keep class com.nfcvault.app.NdefDirectTriggerActivity { *; }

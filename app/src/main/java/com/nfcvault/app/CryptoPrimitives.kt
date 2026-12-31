@@ -40,6 +40,7 @@ internal object CryptoPrimitives {
         key: SecretKey,
         explicitIv: ByteArray? = null,
         aad: ByteArray? = null,
+        aadBuilder: ((ByteArray) -> ByteArray?)? = null,
     ): Pair<ByteArray, ByteArray> {
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         if (explicitIv != null) {
@@ -49,8 +50,9 @@ internal object CryptoPrimitives {
         }
         val iv = cipher.iv
         require(iv != null && iv.size in 12..32) { "Invalid GCM IV length" }
-        if (aad != null && aad.isNotEmpty()) {
-            cipher.updateAAD(aad)
+        val resolvedAad = aadBuilder?.invoke(iv) ?: aad
+        if (resolvedAad != null && resolvedAad.isNotEmpty()) {
+            cipher.updateAAD(resolvedAad)
         }
         return iv to cipher.doFinal(plain)
     }

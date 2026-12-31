@@ -1129,7 +1129,10 @@ export function createReadController(ctx) {
     applyReadHistoryExpanded,
     renderInlineHistory,
     getActiveReadScanSessionId: () => activeReadScanSessionId,
-    clearActiveReadScanSessionId: () => { activeReadScanSessionId = ""; },
+    clearActiveReadScanSessionId: () => {
+      activeReadScanSessionId = "";
+      activeReadScanPurpose = "";
+    },
     handleReaderUnavailable(info) {
       const hasScoped = isScopedUnavailableInfo(info);
       if (hasScoped) {
@@ -1143,6 +1146,7 @@ export function createReadController(ctx) {
         if (!info.scanSessionId && !hwState.scanMode) return false;
       }
       activeReadScanSessionId = "";
+      activeReadScanPurpose = "";
       hwState.scanMode = false;
       updateScanUi();
       return true;

@@ -185,9 +185,15 @@ object NdefCodec {
                 "url" -> if (v1.isNotEmpty()) {
                     records.add(NdefRecord.createUri(normalizeSafeUri(v1)))
                 }
-                "tel" -> if (v1.isNotEmpty()) records.add(NdefRecord.createUri(if (v1.startsWith("tel:")) v1 else "tel:$v1"))
+                "tel" -> if (v1.isNotEmpty()) {
+                    val rawNum = if (v1.startsWith("tel:", ignoreCase = true)) v1.substring(4) else v1
+                    val safeTel = rawNum.replace("#", "%23")
+                    records.add(NdefRecord.createUri("tel:$safeTel"))
+                }
                 "sms" -> if (v1.isNotEmpty()) {
-                    val smsUri = if (v2.isNotEmpty()) "sms:$v1?body=${android.net.Uri.encode(v2)}" else "sms:$v1"
+                    val rawNum = if (v1.startsWith("sms:", ignoreCase = true)) v1.substring(4) else v1
+                    val safeSms = rawNum.replace("#", "%23")
+                    val smsUri = if (v2.isNotEmpty()) "sms:$safeSms?body=${android.net.Uri.encode(v2)}" else "sms:$safeSms"
                     records.add(NdefRecord.createUri(smsUri))
                 }
                 "mailto" -> if (v1.isNotEmpty()) {

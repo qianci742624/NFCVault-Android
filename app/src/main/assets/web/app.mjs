@@ -1041,6 +1041,7 @@ window.__vaultEvents = {
     const isOwnedReadSession =
       scanSid.startsWith("read_scan_") ||
       scanSid.startsWith("auto_scan_") ||
+      scanSid.startsWith("kind_scan_") ||
       scanSid.startsWith("nat_scan_");
     // Sessioned reads (manual, auto, native) enforce strict single-shot ownership; empty scanSessionId (onIncomingTag) and active legacy setScanMode(true) fallback still pass through.
     if (scanSid && !isLegacyFallbackScan && (activeSid || isOwnedReadSession) && scanSid !== activeSid) {

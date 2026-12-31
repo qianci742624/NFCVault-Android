@@ -13,7 +13,6 @@ import java.io.File
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.SecureRandom
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
@@ -38,20 +37,13 @@ internal object VaultStorageCodec {
     }
 
     fun sealWithKey(plain: ByteArray, key: SecretKey, explicitIv: ByteArray? = null): ByteArray {
-        val header: ByteArray
-        val ct: ByteArray
-        if (explicitIv != null) {
-            header = buildHeader(explicitIv)
-            ct = CryptoPrimitives.aesGcmEncrypt(plain, key, explicitIv = explicitIv, aad = header).second
-        } else {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key)
-            val iv = cipher.iv
-            require(iv != null && iv.size in 12..32) { "Invalid GCM IV length" }
-            header = buildHeader(iv)
-            cipher.updateAAD(header)
-            ct = cipher.doFinal(plain)
-        }
+        var header = ByteArray(0)
+        val (_, ct) = CryptoPrimitives.aesGcmEncrypt(
+            plain = plain,
+            key = key,
+            explicitIv = explicitIv,
+            aadBuilder = { iv -> buildHeader(iv).also { header = it } },
+        )
         return ByteArrayOutputStream(header.size + ct.size).apply {
             write(header)
             write(ct)

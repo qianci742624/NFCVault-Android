@@ -1000,4 +1000,26 @@ class NfcHardwareEngineTest {
         assertNull(NdefDirectTriggerActivity.parseDirectCommUri("sms:"))
         assertTrue(UriSafetyPolicy.ALLOWED_SCHEMES.contains("smsto"))
     }
+
+    @Test
+    fun v393SemicolonSmsMultiRecipientAndAadBuilderCryptoConsolidation() {
+        // 1. RFC 5724 semicolon SMS format (`sms:13888888888;body=...`)
+        val semiSms = NdefDirectTriggerActivity.parseDirectCommUri("sms:13888888888;body=%E4%BD%A0%E5%A5%BD")
+        assertNotNull(semiSms)
+        assertEquals(NdefDirectTriggerActivity.ACTION_SMS_SPEC, semiSms?.action)
+        assertEquals("13888888888", semiSms?.number)
+        assertEquals("你好", semiSms?.smsBody)
+
+        // 2. Multi-recipient comma-separated SMS
+        val multiSms = NdefDirectTriggerActivity.parseDirectCommUri("sms:10086,10010?body=test")
+        assertNotNull(multiSms)
+        assertEquals("10086,10010", multiSms?.number)
+        assertEquals("test", multiSms?.smsBody)
+
+        // 3. CryptoPrimitives.aesGcmEncrypt with dynamic aadBuilder + VaultCardStorage roundtrip
+        val key = javax.crypto.spec.SecretKeySpec(ByteArray(32) { (it + 7).toByte() }, "AES")
+        val plain = "[{\"id\":\"c1\"}]".toByteArray(Charsets.UTF_8)
+        val blob = VaultCardStorage.sealWithKey(plain, key)
+        assertArrayEquals(plain, VaultCardStorage.openWithKey(blob, key))
+    }
 }

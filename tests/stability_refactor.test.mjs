@@ -777,7 +777,8 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
   const vsKt = readKt("VaultStore.kt");
   assert.equal(vsKt.includes("cards_v1.enc"), true);
   assert.equal(vsKt.includes("internal val vaultFileLock = Any()"), true);
-  assert.equal(vsKt.includes("cipher.updateAAD(header)"), true);
+  assert.equal(vsKt.includes("aadBuilder = { iv -> buildHeader(iv).also { header = it } }"), true);
+  assert.equal(readKt("CryptoPrimitives.kt").includes("cipher.updateAAD(resolvedAad)"), true);
   assert.equal(readKt("VaultArchive.kt").includes("synchronized(VaultCardStorage.vaultFileLock)"), true);
   assert.equal(readKt("VaultArchive.kt").includes("private fun embedCardImages("), true, "VaultArchive export & WebDAV snapshot must share unified image embedding");
 
@@ -818,10 +819,11 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 391"), true);
+  assert.equal(gradle.includes("versionCode = 393"), true);
   assert.equal(gradle.includes('versionName = "3.3.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
-  assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
+  assert.equal(gradle.includes('implementation("com.google.zxing:core:3.5.3")'), true);
+  assert.equal(gradle.includes("libs/zxing-core-3.5.3.jar"), false);
   assert.equal(fs.existsSync(path.resolve("app/libs/LICENSE-ZXING")), true);
   assert.equal(fs.existsSync(path.resolve("app/src/main/assets/LICENSE-ZXING.txt")), false);
 
@@ -859,7 +861,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
     readCached("app/src/test/java/com/nfcvault/app/NfcHardwareEngineTest.kt"),
   ].join("\n");
   assert.equal(jvmTestsAll.includes("com.sun.net.httpserver"), false);
-  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 74, "JVM unit test suite must have at least 74 @Test cases across split test classes");
+  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 75, "JVM unit test suite must have at least 75 @Test cases across split test classes");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
@@ -1599,4 +1601,32 @@ test("v3.3.0 (build 391) selective FLAG_READER_SKIP_NDEF_CHECK for pure-UID/low-
   assert.equal(block.includes('android:scheme="smsto"'), true);
   assert.equal(block.includes('android:scheme="https"'), false, "Direct launcher must not hijack web HTTPS links");
   assert.equal(block.includes("TECH_DISCOVERED"), false, "Direct launcher must not register TECH_DISCOVERED");
+});
+
+test("v3.3.0 (build 393) audit closure: kind_scan_ ownership, semicolon SMS & Activity-context launch, composite # escaping, ProGuard keep & zero Cipher outside CryptoPrimitives", () => {
+  // P1-1: kind_scan_ registered as owned read session & activeReadScanPurpose cleared on every exit
+  assert.equal(readWeb("app.mjs").includes('scanSid.startsWith("kind_scan_")'), true);
+  const rcJs = readWeb("read_controller.mjs");
+  const clearFn = rcJs.slice(rcJs.indexOf("clearActiveReadScanSessionId:"), rcJs.indexOf("handleReaderUnavailable("));
+  assert.equal(clearFn.includes('activeReadScanPurpose = "";'), true);
+
+  // P2-1: semicolon SMS, comma-preserved recipients, TNF_ABSOLUTE_URI & Activity-context launch
+  const ndKt = readKt("NdefDirectTriggerActivity.kt");
+  assert.equal(ndKt.includes('noFrag.indexOf(";body=", ignoreCase = true)'), true);
+  assert.equal(ndKt.includes('Uri.encode(spec.number, "+,;")'), true);
+  assert.equal(ndKt.includes("rec.tnf == NdefRecord.TNF_ABSOLUTE_URI"), true);
+  assert.equal(ndKt.includes("launchDirectComm(this, spec)"), true);
+
+  // P2-2: composite tel/sms escapes # -> %23
+  const ndefKt = readKt("NdefCodec.kt");
+  assert.equal(ndefKt.includes('val safeTel = rawNum.replace("#", "%23")'), true);
+  assert.equal(ndefKt.includes('val safeSms = rawNum.replace("#", "%23")'), true);
+
+  // P2-3: ProGuard keeps NdefDirectTriggerActivity
+  assert.equal(readCached("app/proguard-rules.pro").includes("-keep class com.nfcvault.app.NdefDirectTriggerActivity { *; }"), true);
+
+  // Zero direct Cipher.getInstance outside CryptoPrimitives.kt
+  assert.equal(readKt("VaultStore.kt").includes("Cipher.getInstance"), false);
+  assert.equal(readKt("VaultArchive.kt").includes("Cipher.getInstance"), false);
+  assert.equal(readKt("WebDavSyncManager.kt").includes("Cipher.getInstance"), false);
 });
