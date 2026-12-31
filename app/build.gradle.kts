@@ -44,8 +44,8 @@ android {
         applicationId = "com.nfcvaultx.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 393
-        versionName = "3.3.0"
+        versionCode = 401
+        versionName = "3.4.0"
     }
 
     signingConfigs {

@@ -2,7 +2,7 @@
 
 一款 Android NFC 卡片管理工具：把 NFC 贴纸读进手机卡包，随时用 HCE 模拟刷出、写入其他实体贴纸，或在本机直接触发卡片内容。
 
-当前版本：**v3.3.0**（全栈 NFC 专业工具正式版）（`NFCVault X`）
+当前版本：**v3.4.0**（全栈 NFC 专业工具正式版）（`NFCVault X`）
 
 下载：[Releases](https://github.com/qianci742624/NFCVault-Android/releases)
 
@@ -69,7 +69,7 @@ GitHub Actions 已内置构建流程（`.github/workflows/build-apk.yml`）：pu
 
 ```
 app/src/main/
-├── assets/web/          # WebView 前端（33 个 JS/MJS 模块 + 4 份 CSS + HTML）
+├── assets/web/          # WebView 前端（35 个 JS/MJS 模块 + 4 份 CSS + HTML）
 └── java/com/nfcvault/app/     # 38 个 Kotlin 原生模块（核心代表如下）
     ├── MainActivity.kt / VaultWebBridge.kt / WebDavBridgeDelegate.kt # 主界面、安全宿主与 JS 桥接
     ├── NfcSessionController.kt / NdefCodec.kt / HexUtils.kt # NFC 会话调度、NDEF 编解码与公共十六进制工具

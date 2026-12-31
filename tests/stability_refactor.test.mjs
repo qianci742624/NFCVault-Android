@@ -819,8 +819,8 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 393"), true);
-  assert.equal(gradle.includes('versionName = "3.3.0"'), true);
+  assert.equal(gradle.includes("versionCode = 401"), true);
+  assert.equal(gradle.includes('versionName = "3.4.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(gradle.includes('implementation("com.google.zxing:core:3.5.3")'), true);
   assert.equal(gradle.includes("libs/zxing-core-3.5.3.jar"), false);
@@ -861,7 +861,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
     readCached("app/src/test/java/com/nfcvault/app/NfcHardwareEngineTest.kt"),
   ].join("\n");
   assert.equal(jvmTestsAll.includes("com.sun.net.httpserver"), false);
-  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 75, "JVM unit test suite must have at least 75 @Test cases across split test classes");
+  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 76, "JVM unit test suite must have at least 76 @Test cases across split test classes");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
@@ -1244,7 +1244,8 @@ test("v369 Stage-1 guardrails: unified stopWriteModeSafely, upload-cancelled rou
   assert.equal(readKt("LocalTriggerEngine.kt").includes('lower.startsWith("com.nfcvaultx.")'), true);
   assert.equal(readKt("RootUidEngine.kt").includes('.trimIndent().replace("__NFCVAULT_WRITE_OUT_CMD__", writeOutCmd)'), true);
   assert.equal(readKt("VaultWebBridge.kt").includes("parsed.host.isNullOrBlank()"), true);
-  assert.equal(readWeb("pro_scenes.mjs").includes('cleanPhone.replace(/#/g, "%23")'), true);
+  assert.equal(readWeb("pro_pure.mjs").includes('cleanPhone.replace(/#/g, "%23")'), true);
+  assert.equal(readWeb("pro_scenes.mjs").includes("buildCommCardUri({ mode: moveModeKey"), true);
   assert.equal(isUnsafeWebOrActionUrl("javascript:alert(1)"), true);
   assert.equal(isUnsafeWebOrActionUrl("intent://foo"), true);
   assert.equal(isUnsafeWebOrActionUrl("//evil.example/x"), true);
@@ -1561,7 +1562,7 @@ test("v3.3.0 (build 390) CryptoPrimitives consolidation, unified storage prefs/s
   assert.equal(readKt("NdefCodec.kt").includes("private fun readNdefSnapshot("), true);
   assert.equal(readWeb("write_controller.mjs").includes("function createCollapsibleSourceBlock("), true);
   assert.equal(readCached("tests/e2e/harness.py").includes("STANDARD_E2E_SETUP ="), true);
-  assert.equal(readCached("README.md").includes("当前版本：**v3.3.0**"), true);
+  assert.equal(readCached("README.md").includes("当前版本：**v3.4.0**"), true);
 });
 
 test("v3.3.0 (build 391) selective FLAG_READER_SKIP_NDEF_CHECK for pure-UID/low-level tools & Level-1 tel/sms/smsto NDEF direct launcher", () => {
@@ -1629,4 +1630,75 @@ test("v3.3.0 (build 393) audit closure: kind_scan_ ownership, semicolon SMS & Ac
   assert.equal(readKt("VaultStore.kt").includes("Cipher.getInstance"), false);
   assert.equal(readKt("VaultArchive.kt").includes("Cipher.getInstance"), false);
   assert.equal(readKt("WebDavSyncManager.kt").includes("Cipher.getInstance"), false);
+});
+
+test("v3.4.0 (build 400) edit-sheet scene unification, live appearance preview, bordered auto-task/more-actions, delete dissolve+FLIP & Kotlin decomposition", async () => {
+  const {
+    APP_LAUNCH_PRESETS,
+    AUTO_PRESETS,
+    AUTO_STEP_TYPES,
+    buildCommCardUri,
+    parseCommCardUri,
+    summarizeAutoSteps,
+  } = await import("../app/src/main/assets/web/pro_pure.mjs");
+  const { resolveEditableCardModel } = await import("../app/src/main/assets/web/app_state.mjs");
+
+  // 1. Behavioral test: buildCommCardUri & parseCommCardUri roundtrip (tel, sms, semicolon sms, # escaping)
+  const telBuilt = buildCommCardUri({ mode: "tel", phone: "*#06#", body: "" });
+  assert.equal(telBuilt.ok, true);
+  assert.equal(telBuilt.uri, "tel:*%2306%23");
+  assert.deepEqual(parseCommCardUri(telBuilt.uri), { mode: "tel", phone: "*#06#", body: "" });
+
+  const smsBuilt = buildCommCardUri({ mode: "sms", phone: "+86 138-0013-8000", body: "你好，请挪车" });
+  assert.equal(smsBuilt.ok, true);
+  assert.equal(smsBuilt.uri.startsWith("sms:+8613800138000?body="), true);
+  assert.deepEqual(parseCommCardUri(smsBuilt.uri), { mode: "sms", phone: "+8613800138000", body: "你好，请挪车" });
+  assert.deepEqual(parseCommCardUri("sms:13888888888;body=%E6%B5%8B%E8%AF%95"), { mode: "sms", phone: "13888888888", body: "测试" });
+  assert.equal(buildCommCardUri({ mode: "tel", phone: "abc" }).ok, false);
+
+  // 2. Behavioral test: shared presets & resolveEditableCardModel auto-task support
+  assert.ok(APP_LAUNCH_PRESETS.alipay_scan && AUTO_PRESETS.bedtime && AUTO_STEP_TYPES.length >= 8);
+  assert.equal(summarizeAutoSteps(AUTO_PRESETS.bedtime.steps).startsWith("3 步自动化 · "), true);
+  const autoModel = resolveEditableCardModel({
+    kind: "auto",
+    autoSteps: [{ type: "volume_media", value1: "40", value2: "" }],
+    ndefBase64: "",
+  });
+  assert.equal(autoModel.mode, "auto");
+  assert.equal(autoModel.autoSteps.length, 1);
+
+  // 3. UI/CSS/Editor/Animation & Kotlin decomposition guardrails
+  const toolsCss = readWeb("tools.css");
+  assert.equal(toolsCss.includes('.multi-rec-item :is(input:not([type="checkbox"]), select, textarea)'), true);
+  assert.equal(toolsCss.includes("background: var(--card-color, var(--accent));"), true);
+  assert.equal(toolsCss.includes("#edit-sheet .edit-app-fold .adv-fold-body .btn-ghost"), true);
+  assert.equal(readWeb("styles.css").includes(".wallet-card.is-deleting"), true);
+
+  const html = readWeb("index.html");
+  assert.equal(html.includes('id="edit-live-card-preview"'), true);
+  assert.equal(html.includes('id="edit-url-scene-bar"'), true);
+  assert.equal(html.includes('id="edit-group-auto"'), true);
+  assert.equal(html.includes('class="edit-more-grid"'), true);
+
+  const ceJs = readWeb("card_editor_controller.mjs");
+  const ceScenesJs = readWeb("card_editor_scenes.mjs");
+  assert.equal(ceJs.includes("function animateWalletNeighborsFlip("), true);
+  assert.equal(ceScenesJs.includes("function setEditUrlScene("), true);
+  assert.equal(ceScenesJs.includes("function renderEditAutoSteps("), true);
+
+  assert.equal(readKt("TransitCardReader.kt").includes("internal fun parsePbocLogRecord("), true);
+  assert.equal(readKt("LocalTriggerEngine.kt").includes("private fun tryLaunchDirectMedia("), true);
+});
+
+test("v3.4.0 (build 401) appearance.css :where() specificity fix & modular card_editor split", () => {
+  const acss = readWeb("appearance.css");
+  assert.equal(acss.includes("#edit-sheet :where(input:not([type=checkbox]):not(#edit-pattern-text), textarea)"), true);
+  assert.equal(acss.includes("#edit-sheet input:not([type=checkbox]):not(#edit-pattern-text),#edit-sheet textarea"), false);
+  assert.equal(acss.includes('#edit-sheet .multi-rec-item :is(input:not([type="checkbox"]), select, textarea)'), true);
+
+  const webFiles = assertWebModuleDag(WEB_DIR);
+  assert.equal(webFiles.includes("card_editor_appearance.mjs"), true);
+  assert.equal(webFiles.includes("card_editor_scenes.mjs"), true);
+  assert.ok(readWeb("card_editor_controller.mjs").split("\n").length < 950, "card_editor_controller.mjs coordinator must remain lean (<950L)");
+  assert.equal(readCached("README.md").includes("35 个 JS/MJS 模块"), true);
 });

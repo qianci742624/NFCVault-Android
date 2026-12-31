@@ -6,23 +6,20 @@ import { bridge } from "./nfc.mjs";
 import { readLocalPref, writeLocalPref } from "./storage.mjs";
 import { generateCardId, normalizeBluetoothMac, validateBluetoothDeviceName } from "./app_state.mjs";
 import {
+  APP_LAUNCH_PRESETS,
+  AUTO_PRESETS,
+  AUTO_STEP_TYPES,
   PAYMENT_PROVIDER_CONFIG,
+  buildCommCardUri,
   buildFilamentTagPayload,
   buildIceRecords,
   buildPaymentLinkUri,
   buildQuickLinkUri,
   isUnsafeWebOrActionUrl,
+  summarizeAutoSteps,
 } from "./pro_pure.mjs";
 
 const SCENE_EXPANDED_KEY = "nfcvault-scene-expanded";
-
-const APP_LAUNCH_PRESETS = {
-  alipay_scan: { name: "支付宝扫一扫", uri: "alipays://platformapi/startapp?saId=10000007", pkg: "com.eg.android.AlipayGphone", theme: "alipay" },
-  alipay_pay:  { name: "支付宝付款码", uri: "alipays://platformapi/startapp?saId=20000056", pkg: "com.eg.android.AlipayGphone", theme: "alipay" },
-  alipay_bus:  { name: "支付宝乘车码", uri: "alipays://platformapi/startapp?saId=200011235", pkg: "com.eg.android.AlipayGphone", theme: "alipay" },
-  alipay_recv: { name: "支付宝收款码", uri: "alipays://platformapi/startapp?saId=20000123", pkg: "com.eg.android.AlipayGphone", theme: "alipay" },
-  wechat_scan: { name: "微信扫一扫",   uri: "weixin://scanqrcode", pkg: "com.tencent.mm", theme: "wechat" },
-};
 
 export function createProScenesController(ctx) {
   const {
@@ -224,18 +221,12 @@ export function createProScenesController(ctx) {
 
   function buildMoveCarCard(overrideName = "") {
     const phone = (el("tpl-move-phone")?.value || "").trim();
-    if (!phone) {
-      return reportSceneError("请输入联系电话");
-    }
-    if (!/^\+?[0-9*# -]{3,24}$/.test(phone)) {
-      return reportSceneError("联系电话格式无效（仅支持数字、+、*、#、空格与短横线）");
-    }
-    const cleanPhone = phone.replace(/[ -]/g, "");
     const body = (el("tpl-move-body")?.value || "").trim();
-    const encodedSmsPhone = cleanPhone.replace(/#/g, "%23");
-    const uri = moveModeKey === "sms"
-      ? `sms:${encodedSmsPhone}${body ? `?body=${encodeURIComponent(body)}` : ""}`
-      : `tel:${cleanPhone}`;
+    const built = buildCommCardUri({ mode: moveModeKey, phone, body });
+    if (!built.ok) {
+      return reportSceneError(built.error);
+    }
+    const uri = built.uri;
     const b64 = bridge?.encodeNdef?.("url", uri, "") || "";
     if (!b64) {
       return reportSceneError("联系卡片编码失败");
@@ -300,44 +291,7 @@ export function createProScenesController(ctx) {
     });
   }
 
-  // v3.1.0 D. Multi-Step Local Automation Card Builder
-  // =========================================================================
-  const AUTO_STEP_TYPES = [
-    { value: "volume_media", label: "媒体音量 (%)", ph: "0 - 100，如 30" },
-    { value: "ringer_mode", label: "铃声模式", ph: "normal / vibrate / silent" },
-    { value: "open_app", label: "启动应用 (包名)", ph: "如 com.netease.cloudmusic" },
-    { value: "open_url", label: "打开链接 / 深链", ph: "https:// 或应用 Scheme" },
-    { value: "copy_text", label: "复制文本", ph: "要复制到剪贴板的文本" },
-    { value: "toast", label: "弹出提示", ph: "提示文案，如：已开启睡前模式" },
-    { value: "delay", label: "延时等待 (秒)", ph: "0.2 - 10，如 1.5" },
-    { value: "broadcast", label: "发送广播 Action", ph: "Tasker/MacroDroid 广播 Action" },
-  ];
-  const AUTO_PRESETS = {
-    bedtime: {
-      name: "睡前模式",
-      steps: [
-        { type: "volume_media", value1: "15", value2: "" },
-        { type: "ringer_mode", value1: "vibrate", value2: "" },
-        { type: "toast", value1: "已切换睡前震动与低音量", value2: "" },
-      ],
-    },
-    car: {
-      name: "车载模式",
-      steps: [
-        { type: "volume_media", value1: "80", value2: "" },
-        { type: "ringer_mode", value1: "normal", value2: "" },
-        { type: "open_app", value1: "com.autonavi.minimap", value2: "" },
-      ],
-    },
-    work: {
-      name: "静音办公",
-      steps: [
-        { type: "ringer_mode", value1: "vibrate", value2: "" },
-        { type: "volume_media", value1: "0", value2: "" },
-        { type: "toast", value1: "已开启办公静音", value2: "" },
-      ],
-    },
-  };
+  // v3.1.0 D. Multi-Step Local Automation Card Builder (uses shared AUTO_STEP_TYPES & AUTO_PRESETS)
   let autoSteps = [{ type: "volume_media", value1: "50", value2: "" }];
 
   function renderAutoSteps() {
@@ -453,14 +407,10 @@ export function createProScenesController(ctx) {
     if (!b64) {
       return reportSceneError("组合任务 NDEF 编码失败");
     }
-    const stepLabels = valid.map((s) => {
-      const m = AUTO_STEP_TYPES.find((t) => t.value === s.type);
-      return m ? m.label.split(" ")[0] : s.type;
-    });
     const shell = makeCardShell({
       name,
       kind: "auto",
-      summary: `${valid.length} 步自动化 · ${stepLabels.slice(0, 3).join(" → ")}`,
+      summary: summarizeAutoSteps(valid),
       payloadText: triggerUri,
       ndefBase64: b64,
       theme: "obsidian",

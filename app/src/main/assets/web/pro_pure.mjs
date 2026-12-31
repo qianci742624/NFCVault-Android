@@ -686,3 +686,122 @@ export function serializeCsvBatchLines(items) {
 }
 
 export { simpleHash, normalizeUid, fmtShortTime };
+
+export const APP_LAUNCH_PRESETS = Object.freeze({
+  alipay_scan: Object.freeze({ name: "支付宝扫一扫", uri: "alipays://platformapi/startapp?saId=10000007", pkg: "com.eg.android.AlipayGphone", theme: "alipay" }),
+  alipay_pay:  Object.freeze({ name: "支付宝付款码", uri: "alipays://platformapi/startapp?saId=20000056", pkg: "com.eg.android.AlipayGphone", theme: "alipay" }),
+  alipay_bus:  Object.freeze({ name: "支付宝乘车码", uri: "alipays://platformapi/startapp?saId=200011235", pkg: "com.eg.android.AlipayGphone", theme: "alipay" }),
+  alipay_recv: Object.freeze({ name: "支付宝收款码", uri: "alipays://platformapi/startapp?saId=20000123", pkg: "com.eg.android.AlipayGphone", theme: "alipay" }),
+  wechat_scan: Object.freeze({ name: "微信扫一扫",   uri: "weixin://scanqrcode", pkg: "com.tencent.mm", theme: "wechat" }),
+});
+
+export const AUTO_STEP_TYPES = Object.freeze([
+  Object.freeze({ value: "volume_media", label: "媒体音量 (%)", ph: "0 - 100，如 30" }),
+  Object.freeze({ value: "ringer_mode", label: "铃声模式", ph: "normal / vibrate / silent" }),
+  Object.freeze({ value: "open_app", label: "启动应用 (包名)", ph: "如 com.netease.cloudmusic" }),
+  Object.freeze({ value: "open_url", label: "打开链接 / 深链", ph: "https:// 或应用 Scheme" }),
+  Object.freeze({ value: "copy_text", label: "复制文本", ph: "要复制到剪贴板的文本" }),
+  Object.freeze({ value: "toast", label: "弹出提示", ph: "提示文案，如：已开启睡前模式" }),
+  Object.freeze({ value: "delay", label: "延时等待 (秒)", ph: "0.2 - 10，如 1.5" }),
+  Object.freeze({ value: "broadcast", label: "发送广播 Action", ph: "Tasker/MacroDroid 广播 Action" }),
+]);
+
+export const AUTO_PRESETS = Object.freeze({
+  bedtime: Object.freeze({
+    name: "睡前模式",
+    steps: [
+      { type: "volume_media", value1: "15", value2: "" },
+      { type: "ringer_mode", value1: "vibrate", value2: "" },
+      { type: "toast", value1: "已切换睡前震动与低音量", value2: "" },
+    ],
+  }),
+  car: Object.freeze({
+    name: "车载模式",
+    steps: [
+      { type: "volume_media", value1: "80", value2: "" },
+      { type: "ringer_mode", value1: "normal", value2: "" },
+      { type: "open_app", value1: "com.autonavi.minimap", value2: "" },
+    ],
+  }),
+  work: Object.freeze({
+    name: "静音办公",
+    steps: [
+      { type: "ringer_mode", value1: "vibrate", value2: "" },
+      { type: "volume_media", value1: "0", value2: "" },
+      { type: "toast", value1: "已开启办公静音", value2: "" },
+    ],
+  }),
+});
+
+export function summarizeAutoSteps(steps = []) {
+  const valid = Array.isArray(steps) ? steps : [];
+  const stepLabels = valid.map((s) => {
+    const m = AUTO_STEP_TYPES.find((t) => t.value === s?.type);
+    return m ? m.label.split(" ")[0] : String(s?.type || "动作");
+  });
+  return `${valid.length} 步自动化 · ${stepLabels.slice(0, 3).join(" → ")}`;
+}
+
+export function buildCommCardUri({ mode = "tel", phone = "", body = "" } = {}) {
+  const rawPhone = String(phone || "").trim();
+  if (!rawPhone) {
+    return { ok: false, uri: "", cleanPhone: "", error: "请输入联系电话" };
+  }
+  if (!/^\+?[0-9*# ,;\-]{3,28}$/.test(rawPhone)) {
+    return { ok: false, uri: "", cleanPhone: "", error: "联系电话格式无效（仅支持数字、+、*、#、逗号与短横线）" };
+  }
+  const cleanPhone = rawPhone.replace(/[ -]/g, "");
+  const cleanBody = String(body || "").trim();
+  const encodedPhone = cleanPhone.replace(/#/g, "%23");
+  const uri = mode === "sms"
+    ? `sms:${encodedPhone}${cleanBody ? `?body=${encodeURIComponent(cleanBody)}` : ""}`
+    : `tel:${encodedPhone}`;
+  return { ok: true, uri, cleanPhone, error: "" };
+}
+
+export function parseCommCardUri(rawUri) {
+  const trimmed = String(rawUri || "").trim();
+  if (!trimmed) return null;
+  const colon = trimmed.indexOf(":");
+  if (colon <= 0) return null;
+  const scheme = trimmed.slice(0, colon).toLowerCase();
+  const ssp = trimmed.slice(colon + 1);
+  const safeDecode = (s) => {
+    try { return decodeURIComponent(String(s || "")); } catch { return String(s || ""); }
+  };
+  if (scheme === "tel") {
+    const num = safeDecode(ssp.split(/[?#]/)[0]).trim();
+    if (!num) return null;
+    return { mode: "tel", phone: num, body: "" };
+  }
+  if (scheme === "sms" || scheme === "smsto") {
+    const noFrag = ssp.split("#")[0];
+    const qIdx = noFrag.indexOf("?");
+    const semiIdx = qIdx < 0 ? noFrag.toLowerCase().indexOf(";body=") : -1;
+    let rawNum = noFrag;
+    let rawBody = "";
+    if (qIdx >= 0) {
+      rawNum = noFrag.slice(0, qIdx);
+      const query = noFrag.slice(qIdx + 1);
+      for (const pair of query.split(/[&;]/)) {
+        const eq = pair.indexOf("=");
+        if (eq > 0 && pair.slice(0, eq).toLowerCase() === "body") {
+          rawBody = pair.slice(eq + 1);
+          break;
+        }
+      }
+    } else if (semiIdx >= 0) {
+      rawNum = noFrag.slice(0, semiIdx);
+      rawBody = noFrag.slice(semiIdx + 6);
+    } else if (scheme === "smsto" && noFrag.includes(":")) {
+      const bc = noFrag.indexOf(":");
+      rawNum = noFrag.slice(0, bc);
+      rawBody = noFrag.slice(bc + 1);
+    }
+    const phone = safeDecode(rawNum).trim();
+    const body = safeDecode(rawBody);
+    if (!phone && !body) return null;
+    return { mode: "sms", phone, body };
+  }
+  return null;
+}

@@ -117,8 +117,8 @@ button { -webkit-tap-highlight-color:transparent; }
 #edit-sheet .sheet-head h3 { order:-1; margin:0; font-size:1.0625rem; }
 #edit-sheet .sheet-head { align-items:center; }
 #edit-sheet .sheet-handle { width:36px; height:4px; background:var(--hairline-strong); }
-#edit-sheet input:not([type=checkbox]):not(#edit-pattern-text),#edit-sheet textarea { border-color:transparent; box-shadow:none; border-radius:16px; }
-#edit-sheet input:not(#edit-pattern-text):focus-visible,#edit-sheet textarea:focus-visible { outline:2px solid var(--accent); }
+#edit-sheet :where(input:not([type=checkbox]):not(#edit-pattern-text), textarea) { border-color:transparent; box-shadow:none; border-radius:16px; }
+#edit-sheet :where(input:not(#edit-pattern-text), textarea):focus-visible { outline:2px solid var(--accent); }
 #edit-sheet :is(.btn-soft,.btn-primary,.btn-ghost,.btn-danger) { border-radius:24px; box-shadow:none; }
 #edit-backdrop { background:rgba(15,18,26,.24); }
 .wallet-card.same-tone:not(.has-custom-bg) { background: color-mix(in srgb, var(--card-color, #32618c) 91%, #000000); }
@@ -555,6 +555,18 @@ html, body {
 #edit-sheet .edit-app-fold input:not([type="checkbox"]):focus-visible {
   outline: none;
   background: var(--well-focus);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+#edit-sheet .multi-rec-item :is(input:not([type="checkbox"]), select, textarea) {
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+#edit-sheet .multi-rec-item :is(input:not([type="checkbox"]), select, textarea):focus,
+#edit-sheet .multi-rec-item :is(input:not([type="checkbox"]), select, textarea):focus-visible {
+  outline: none;
+  background: var(--surface);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }

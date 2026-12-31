@@ -599,6 +599,17 @@ export function resolveEditableCardModel(card) {
     return { mode: "multi" };
   }
 
+  if (card.kind === "auto" || (Array.isArray(card.autoSteps) && card.autoSteps.length > 0)) {
+    const steps = Array.isArray(card.autoSteps)
+      ? card.autoSteps.map((s) => ({
+          type: String(s?.type || "toast"),
+          value1: String(s?.value1 || ""),
+          value2: String(s?.value2 || ""),
+        }))
+      : [];
+    return { mode: "auto", autoSteps: steps };
+  }
+
   if (card.kind === "bluetooth" || (card.kind === "raw" && sum.startsWith("蓝牙配对"))) {
     let mac = card.btMac || "";
     let devName = card.btName || "";

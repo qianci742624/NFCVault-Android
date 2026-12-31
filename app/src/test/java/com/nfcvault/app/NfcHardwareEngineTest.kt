@@ -1022,4 +1022,37 @@ class NfcHardwareEngineTest {
         val blob = VaultCardStorage.sealWithKey(plain, key)
         assertArrayEquals(plain, VaultCardStorage.openWithKey(blob, key))
     }
+
+    @Test
+    fun v400TransitCardReaderBankHelpersParsePbocLogsAndBalanceNote() {
+        // Standard 45-byte PBOC offline transaction log: 26-12-31 14:30:00, amount 12.50 (000000001250), txType=0x00 (consume)
+        val rawHex = "261231143000" + "000000001250" + "000000000000" + "0156" + "0156" + "00".repeat(20) + "00"
+        val rec = HexUtils.hexToBytes(rawHex)
+        val parsed = TransitCardReader.parsePbocLogRecord(rec, "¥")
+        assertNotNull(parsed)
+        assertEquals("闪付/消费", parsed?.optString("type"))
+        assertEquals(false, parsed?.optBoolean("isTopUp"))
+        assertEquals("-¥12.50", parsed?.optString("amount"))
+        assertEquals("2026-12-31 14:30", parsed?.optString("time"))
+
+        // Top-up txType=0x60
+        val topUpRec = rec.copyOf()
+        topUpRec[42] = 0x60.toByte()
+        val topUp = TransitCardReader.parsePbocLogRecord(topUpRec, "¥")
+        assertNotNull(topUp)
+        assertEquals("圈存/充值", topUp?.optString("type"))
+        assertEquals(true, topUp?.optBoolean("isTopUp"))
+        assertEquals("+¥12.50", topUp?.optString("amount"))
+
+        // Invalid month rejected
+        val badRec = HexUtils.hexToBytes("261331143000" + "000000001250" + "00".repeat(31))
+        assertNull(TransitCardReader.parsePbocLogRecord(badRec, "¥"))
+
+        // Balance note formatting
+        val activeNote = TransitCardReader.buildBankBalanceNote(1250L, 100000L, 50000L, "¥")
+        assertTrue(activeNote.contains("芯片电子现金余额"))
+        assertTrue(activeNote.contains("上限 ¥1000.00"))
+        val emptyNote = TransitCardReader.buildBankBalanceNote(null, null, null, "¥")
+        assertTrue(emptyNote.contains("未开通脱机电子现金"))
+    }
 }

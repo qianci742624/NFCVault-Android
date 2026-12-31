@@ -779,8 +779,40 @@
       <div id="edit-uid-primary-slot"></div>
 
       <div id="edit-group-url" class="field-group" hidden>
-        <label for="edit-url">链接 / 深链</label>
-        <input id="edit-url" placeholder="https:// 或应用深链（纯启动 App 可留空）" spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none">
+        <div class="seg-control seg-3 edit-scene-seg" id="edit-url-scene-bar" role="tablist" aria-label="编辑模式">
+          <button type="button" class="seg-choice is-active" data-edit-scene="url" aria-pressed="true">链接 / 深链</button>
+          <button type="button" class="seg-choice" data-edit-scene="app" aria-pressed="false">App 启动</button>
+          <button type="button" class="seg-choice" data-edit-scene="comm" aria-pressed="false">电话 / 短信</button>
+        </div>
+
+        <div id="edit-app-presets-wrap" class="edit-scene-sub" hidden>
+          <div class="uri-presets" id="edit-app-presets">
+            <button type="button" class="uri-chip" data-app-preset="alipay_scan">支付宝扫一扫</button>
+            <button type="button" class="uri-chip" data-app-preset="alipay_pay">支付宝付款码</button>
+            <button type="button" class="uri-chip" data-app-preset="alipay_bus">支付宝乘车码</button>
+            <button type="button" class="uri-chip" data-app-preset="alipay_recv">支付宝收款码</button>
+            <button type="button" class="uri-chip" data-app-preset="wechat_scan">微信扫一扫</button>
+          </div>
+          <div id="edit-url-aar-primary-slot"></div>
+        </div>
+
+        <div id="edit-comm-panel" class="edit-scene-sub" hidden>
+          <div class="seg-control seg-2" id="edit-comm-seg" role="tablist" aria-label="联系动作">
+            <button type="button" class="seg-choice is-active" data-edit-comm="tel" aria-pressed="true">快捷拨号</button>
+            <button type="button" class="seg-choice" data-edit-comm="sms" aria-pressed="false">预设短信</button>
+          </div>
+          <label for="edit-comm-phone" class="sub-label">联系电话</label>
+          <input id="edit-comm-phone" type="tel" placeholder="如：13800138000" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+          <div id="edit-comm-sms-wrap" hidden>
+            <label for="edit-comm-body" class="sub-label">预设短信内容</label>
+            <input id="edit-comm-body" type="text" placeholder="如：您好，请联系我一下" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+          </div>
+        </div>
+
+        <div id="edit-url-raw-wrap" class="edit-url-raw-wrap">
+          <label id="edit-url-label" for="edit-url">链接 / 深链</label>
+          <input id="edit-url" placeholder="https:// 或应用深链（纯启动 App 可留空）" spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none">
+        </div>
       </div>
 
       <div id="edit-group-text" class="field-group" hidden>
@@ -813,6 +845,20 @@
         <input id="edit-vc-url" type="url" placeholder="https://" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
       </div>
 
+      <div id="edit-group-auto" class="field-group" hidden>
+        <label>组合任务动作步骤</label>
+        <div class="uri-presets" id="edit-auto-presets">
+          <button type="button" class="uri-chip" data-auto-preset="bedtime">睡前模式</button>
+          <button type="button" class="uri-chip" data-auto-preset="car">车载模式</button>
+          <button type="button" class="uri-chip" data-auto-preset="work">静音办公</button>
+        </div>
+        <div id="edit-auto-steps-list" class="multi-rec-list"></div>
+        <div class="lab-btn-row">
+          <button type="button" class="btn-ghost compact-action" id="edit-auto-add-step">＋ 添加动作</button>
+          <button type="button" class="btn-soft compact-action" id="edit-auto-test-btn">试运行</button>
+        </div>
+      </div>
+
       <div id="edit-group-multi" class="field-group" hidden>
         <label>多记录复合 NDEF</label>
         <p id="edit-multi-summary" class="micro-note"></p>
@@ -836,6 +882,27 @@
           </div>
         </summary>
         <div class="adv-fold-body">
+          <div class="edit-live-preview-wrap">
+            <div id="edit-live-card-preview" class="focus-card edit-live-preview-card" data-card-theme="copper" data-card-pattern="none">
+              <img id="edit-live-glyph" class="card-pattern-glyph" alt="" draggable="false" aria-hidden="true" hidden>
+              <img id="edit-live-bg-img" class="card-bg-img" alt="" draggable="false" hidden>
+              <div id="edit-live-bg-scrim" class="card-bg-scrim" aria-hidden="true" hidden></div>
+              <div class="focus-card-top">
+                <span id="edit-live-card-name" class="focus-card-name">卡片名称</span>
+                <span class="card-wave-badge" aria-hidden="true">
+                  <svg class="nfc-wave-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+                    <path d="M7.5 9.5a5.5 5.5 0 0 1 0 5"></path>
+                    <path d="M11.5 7a9.5 9.5 0 0 1 0 10"></path>
+                    <path d="M15.5 4.5a13.5 13.5 0 0 1 0 15"></path>
+                  </svg>
+                </span>
+              </div>
+              <div class="edit-live-card-foot">
+                <span id="edit-live-card-meta" class="edit-live-card-meta">实时卡面预览</span>
+              </div>
+            </div>
+          </div>
+
           <div class="field-group">
             <label>卡片颜色</label>
             <div class="swatch-row swatch-scroll" id="edit-swatches">
@@ -929,9 +996,9 @@
           <div class="adv-fold-body">
             <div class="sheet-cta-stack">
               <button id="edit-write-tag" type="button" class="btn-soft" hidden>写入到实体 NFC 贴纸</button>
-              <button id="edit-sim-uid" type="button" class="btn-ghost" hidden>Root 模拟此卡号</button>
-              <button id="edit-set-tile" type="button" class="btn-ghost compact-action" hidden>设为磁贴卡</button>
-              <div class="sheet-row-2">
+              <div class="edit-more-grid">
+                <button id="edit-sim-uid" type="button" class="btn-ghost" hidden>Root 模拟此卡号</button>
+                <button id="edit-set-tile" type="button" class="btn-ghost" hidden>设为磁贴卡</button>
                 <button id="edit-duplicate" type="button" class="btn-ghost">创建副本</button>
                 <button id="edit-copy" type="button" class="btn-ghost">复制信息</button>
               </div>

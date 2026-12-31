@@ -1,24 +1,18 @@
 /**
- * card_editor_controller.mjs — Card Edit Sheet, Custom Background Visual Editor & Card Context Menu.
- * Unidirectional DAG Level 2.
+ * card_editor_controller.mjs — Card Edit Sheet Coordinator, Card Actions, Delete Motion & Context Menu.
+ * Unidirectional DAG Level 2 (appearance & scene sub-controllers split in v3.4.0 build 401).
  */
 import { bridge, hwState } from "./nfc.mjs";
 import { logError, setBinaryStatus } from "./storage.mjs";
 import { resolveCardUrl } from "./lab.mjs";
+import { summarizeAutoSteps } from "./pro_pure.mjs";
+import { createCardEditorAppearance } from "./card_editor_appearance.mjs";
+import { createCardEditorScenes } from "./card_editor_scenes.mjs";
 import {
-  CARD_THEME_HEX,
-  DEFAULT_BG_STYLE,
-  applyCardBgStyle,
-  applyCardThemeVisual,
-  bgUrlFor,
-  ndefChangeWarning,
   generateCardId,
-  isHexColor,
-  isLightHex,
   isValidAndroidPackage,
   kindLabel,
-  normalizeBgStyle,
-  normalizeCardPattern,
+  ndefChangeWarning,
   normalizeBluetoothMac,
   normalizeTagUid,
   repairCardPayloadFromNdef,
@@ -61,297 +55,38 @@ export function createCardEditorController(ctx) {
   let editInitialVcard = null;
   let editInitialWifi = null;
   let editInitialPayload = "";
-  let editSwatch = "copper";
-  let editPattern = "none";
-  let editBgFile = "";
-  let editBgStyle = { ...DEFAULT_BG_STYLE };
-  let editTempBgFiles = [];
-  let bgEditorTarget = null;
-  let bgEditorDraft = { ...DEFAULT_BG_STYLE };
   let cardMenuCardId = "";
   let cardMenuOpenedAt = 0;
-
-  function previewThumbStyle(imgEl, rawStyle) {
-    if (!imgEl) return;
-    const st = normalizeBgStyle(rawStyle);
-    imgEl.style.opacity = (st.opacity / 100).toFixed(2);
-    imgEl.style.objectPosition = `${st.posX.toFixed(1)}% ${st.posY.toFixed(1)}%`;
-    imgEl.style.transform = st.scale !== 100 ? `scale(${(st.scale / 100).toFixed(2)})` : "";
-    imgEl.style.filter = st.blur > 0 ? `blur(${Math.min(4, st.blur * 0.4)}px)` : "";
-  }
-
-  function renderCreateBgPreview() { updateClearButtonState(); }
-
-  function renderEditBgPreview() {
-    const img = el("edit-bg-preview");
-    const placeholder = el("edit-bg-placeholder");
-    const pickBtn = el("edit-bg-pick");
-    const adjustBtn = el("edit-bg-adjust");
-    const clearBtn = el("edit-bg-clear");
-    const thumb = el("edit-bg-thumb");
-    if (!img || !pickBtn) return;
-    const hasBg = Boolean(editBgFile);
-    if (hasBg) {
-      img.src = bgUrlFor(editBgFile);
-      img.hidden = false;
-      previewThumbStyle(img, editBgStyle);
-    } else {
-      img.removeAttribute("src");
-      img.hidden = true;
-      img.style.opacity = "";
-      img.style.objectPosition = "";
-      img.style.transform = "";
-      img.style.filter = "";
-    }
-    if (placeholder) placeholder.hidden = hasBg;
-    if (thumb) thumb.dataset.hasBg = String(hasBg);
-    pickBtn.textContent = hasBg ? "更换图片" : "选择图片";
-    if (adjustBtn) adjustBtn.hidden = !hasBg;
-    if (clearBtn) clearBtn.hidden = !hasBg;
-    updateEditAppearanceDot();
-  }
-
-  el("edit-bg-pick")?.addEventListener("click", () => {
-    bridge?.pickCardImage("edit");
-  });
-
-  el("edit-bg-adjust")?.addEventListener("click", () => {
-    if (editBgFile) openBgEditor("edit");
-  });
-
-  el("edit-bg-thumb")?.addEventListener("click", () => {
-    if (editBgFile) openBgEditor("edit");
-    else bridge?.pickCardImage("edit");
-  });
-
-  el("edit-bg-clear")?.addEventListener("click", () => {
-    editBgFile = "";
-    editBgStyle = { ...DEFAULT_BG_STYLE };
-    renderEditBgPreview();
-  });
-
-  function setSliderProgress(inputEl, value) {
-    if (!inputEl) return;
-    const min = Number(inputEl.min || 0);
-    const max = Number(inputEl.max || 100);
-    const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
-    inputEl.style.setProperty("--pct", `${Math.min(100, Math.max(0, pct)).toFixed(2)}%`);
-  }
-
-  function syncBgEditorUi() {
-    const st = normalizeBgStyle(bgEditorDraft);
-    const opEl = el("bg-slider-opacity");
-    const scEl = el("bg-slider-scale");
-    const srEl = el("bg-slider-scrim");
-    const blEl = el("bg-slider-blur");
-    opEl.value = String(st.opacity);
-    setSliderProgress(opEl, st.opacity);
-    el("bg-val-opacity").textContent = `${Math.round(st.opacity)}%`;
-    scEl.value = String(st.scale);
-    setSliderProgress(scEl, st.scale);
-    el("bg-val-scale").textContent = `${Math.round(st.scale)}%`;
-    srEl.value = String(st.scrim);
-    setSliderProgress(srEl, st.scrim);
-    el("bg-val-scrim").textContent = `${Math.round(st.scrim)}%`;
-    blEl.value = String(st.blur);
-    setSliderProgress(blEl, st.blur);
-    el("bg-val-blur").textContent = `${st.blur}px`;
-    el("bg-pure-toggle").checked = st.hideName;
-    for (const btn of document.querySelectorAll("#bg-ink-seg .bg-ink-btn")) {
-      btn.setAttribute("aria-pressed", String(btn.dataset.ink === st.ink));
-    }
-    applyCardBgStyle(el("bg-editor-card"), el("bg-editor-img"), el("bg-editor-scrim"), st, true);
-  }
-
-  function openBgEditor(target) {
-    const file = target === "edit" ? editBgFile : appState.createBgFile;
-    if (!file) return;
-    bgEditorDraft = normalizeBgStyle(target === "edit" ? editBgStyle : appState.createBgStyle);
-    const theme = target === "edit" ? editSwatch : appState.selectedSwatch;
-    const name = (target === "edit" ? el("edit-name").value : el("card-name").value).trim() || "卡片名称";
-    bgEditorTarget = target;
-    applyCardThemeVisual(el("bg-editor-card"), theme || "copper");
-    el("bg-editor-name").textContent = name;
-    el("bg-editor-img").src = bgUrlFor(file);
-    syncBgEditorUi();
-    appState.bgEditorOpen = true;
-    el("bg-editor-backdrop").classList.add("is-open");
-    el("bg-editor-backdrop").setAttribute("aria-hidden", "false");
-    el("bg-editor-sheet").scrollTop = 0;
-    el("bg-editor-sheet").classList.add("is-open");
-    el("bg-editor-sheet").setAttribute("aria-hidden", "false");
-    syncBackInterceptor();
-  }
-
-  function closeBgEditor(commit = true) {
-    if (!appState.bgEditorOpen) return;
-    if (commit) {
-      const clean = normalizeBgStyle(bgEditorDraft);
-      if (bgEditorTarget === "edit") {
-        editBgStyle = clean;
-        renderEditBgPreview();
-      } else if (bgEditorTarget === "create") {
-        appState.createBgStyle = clean;
-        renderCreateBgPreview();
-      }
-    }
-    appState.bgEditorOpen = false;
-    bgEditorTarget = null;
-    el("bg-editor-backdrop").classList.remove("is-open");
-    el("bg-editor-backdrop").setAttribute("aria-hidden", "true");
-    el("bg-editor-sheet").classList.remove("is-open");
-    el("bg-editor-sheet").setAttribute("aria-hidden", "true");
-    syncBackInterceptor();
-  }
-  el("bg-editor-backdrop").addEventListener("click", () => closeBgEditor(true));
-  el("bg-editor-close").addEventListener("click", () => closeBgEditor(true));
-  el("bg-editor-done").addEventListener("click", () => closeBgEditor(true));
-  el("bg-editor-reset").addEventListener("click", () => {
-    bgEditorDraft = { ...DEFAULT_BG_STYLE };
-    syncBgEditorUi();
-  });
-
-  el("bg-slider-opacity").addEventListener("input", (e) => { bgEditorDraft.opacity = Number(e.target.value); syncBgEditorUi(); });
-  el("bg-slider-scale").addEventListener("input", (e) => { bgEditorDraft.scale = Number(e.target.value); syncBgEditorUi(); });
-  el("bg-slider-scrim").addEventListener("input", (e) => { bgEditorDraft.scrim = Number(e.target.value); syncBgEditorUi(); });
-  el("bg-slider-blur").addEventListener("input", (e) => { bgEditorDraft.blur = Number(e.target.value); syncBgEditorUi(); });
-  el("bg-pure-toggle").addEventListener("change", (e) => { bgEditorDraft.hideName = e.target.checked; syncBgEditorUi(); });
-  for (const btn of document.querySelectorAll("#bg-ink-seg .bg-ink-btn")) {
-    btn.addEventListener("click", () => {
-      bgEditorDraft.ink = btn.dataset.ink;
-      syncBgEditorUi();
-    });
-  }
-
-  // Drag directly on #bg-editor-card to reposition image focal point (posX / posY)
-  (() => {
-    const card = el("bg-editor-card");
-    let active = false, sx = 0, sy = 0, baseX = 50, baseY = 50;
-    const startDrag = (clientX, clientY) => {
-      active = true;
-      sx = clientX;
-      sy = clientY;
-      baseX = bgEditorDraft.posX;
-      baseY = bgEditorDraft.posY;
-    };
-    const moveDrag = (clientX, clientY) => {
-      if (!active) return;
-      const rect = card.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const dxPct = ((clientX - sx) / rect.width) * 125;
-      const dyPct = ((clientY - sy) / rect.height) * 125;
-      bgEditorDraft.posX = Math.min(100, Math.max(0, baseX - dxPct));
-      bgEditorDraft.posY = Math.min(100, Math.max(0, baseY - dyPct));
-      syncBgEditorUi();
-    };
-    const endDrag = () => { active = false; };
-
-    card.addEventListener("touchstart", (e) => {
-      if (e.touches.length !== 1) return;
-      e.preventDefault();
-      startDrag(e.touches[0].clientX, e.touches[0].clientY);
-    }, { passive: false });
-    card.addEventListener("touchmove", (e) => {
-      if (!active || e.touches.length !== 1) return;
-      e.preventDefault();
-      moveDrag(e.touches[0].clientX, e.touches[0].clientY);
-    }, { passive: false });
-    card.addEventListener("touchend", endDrag, { passive: true });
-    card.addEventListener("touchcancel", endDrag, { passive: true });
-
-    card.addEventListener("mousedown", (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      startDrag(e.clientX, e.clientY);
-    });
-    window.addEventListener("mousemove", (e) => {
-      if (active) moveDrag(e.clientX, e.clientY);
-    });
-    window.addEventListener("mouseup", endDrag);
-  })();
+  const deletingCardIds = new Set();
 
   function setEditStatus(msg, error = false) {
     setBinaryStatus(el("edit-status"), msg, error);
   }
 
-  function setEditSwatch(theme) {
-    editSwatch = theme || "copper";
-    const isCustom = isHexColor(editSwatch);
-    for (const s of document.querySelectorAll("#edit-swatches button.swatch")) {
-      const selected = !isCustom && s.dataset.themeCard === editSwatch;
-      s.classList.toggle("is-selected", selected);
-      s.setAttribute("aria-pressed", String(selected));
-    }
-    const picker = el("edit-custom-color-swatch");
-    if (picker) {
-      picker.classList.toggle("is-custom-active", isCustom);
-      picker.classList.toggle("is-selected", isCustom);
-      picker.setAttribute("aria-pressed", String(isCustom));
-      if (isCustom) {
-        picker.style.setProperty("--custom-swatch", editSwatch.toLowerCase());
-        picker.style.color = isLightHex(editSwatch) ? "#1f2024" : "#ffffff";
-      } else {
-        picker.style.removeProperty("--custom-swatch");
-        picker.style.color = "#ffffff";
-      }
-    }
-    updateEditAppearanceDot();
-  }
-
-  function updateEditAppearanceDot() {
-    const dot = el("edit-app-preview-dot");
-    if (!dot) return;
-    if (editBgFile) {
-      dot.style.background = "";
-      dot.style.backgroundImage = `url("${bgUrlFor(editBgFile)}")`;
-      dot.removeAttribute("data-theme-card");
-    } else if (isHexColor(editSwatch)) {
-      dot.style.backgroundImage = "";
-      dot.style.background = editSwatch;
-      dot.removeAttribute("data-theme-card");
-    } else {
-      dot.style.backgroundImage = "";
-      dot.style.background = "";
-      dot.dataset.themeCard = editSwatch || "copper";
-    }
-  }
-
-  for (const sw of document.querySelectorAll("#edit-swatches button.swatch[data-theme-card]")) {
-    sw.addEventListener("click", () => setEditSwatch(sw.dataset.themeCard));
-  }
-  el("edit-custom-color-swatch")?.addEventListener("click", () => {
-    const initial = isHexColor(editSwatch)
-      ? editSwatch
-      : (CARD_THEME_HEX[editSwatch] || "#1677ff");
-    openColorPicker?.({
-      title: "自定义卡片颜色",
-      initialHex: initial,
-      previewText: (el("edit-name")?.value || "").trim() || "NFC 卡片",
-      onConfirm: (picked) => setEditSwatch(picked),
-    });
+  const appearanceCtrl = createCardEditorAppearance({
+    el,
+    appState,
+    syncBackInterceptor,
+    updateClearButtonState,
+    setFormStatus,
+    setEditStatus,
+    openColorPicker,
   });
 
-  function setEditPattern(pat) {
-    editPattern = normalizeCardPattern(pat);
-    for (const btn of document.querySelectorAll("#edit-pattern-seg .edit-pattern-btn")) {
-      btn.setAttribute("aria-pressed", String(btn.dataset.pattern === editPattern));
-    }
-    const wrap = el("edit-pattern-text-wrap");
-    if (wrap) wrap.hidden = editPattern !== "glyph";
-  }
-  for (const btn of document.querySelectorAll("#edit-pattern-seg .edit-pattern-btn")) {
-    btn.addEventListener("click", () => setEditPattern(btn.dataset.pattern));
-  }
-
+  const scenesCtrl = createCardEditorScenes({
+    el,
+    emitHaptic,
+    getEditModeType: () => editModeType,
+    setEditStatus,
+    setEditSwatch: appearanceCtrl.setEditSwatch,
+    updateEditAppearanceDot: appearanceCtrl.updateEditAppearanceDot,
+  });
 
   function openEditSheet(cardId) {
     const card = appState.cards.find((c) => c.id === cardId);
     if (!card) return;
     appState.editingCardId = cardId;
     appState.editSheetOpen = true;
-    editTempBgFiles = [];
-    editBgFile = card.bgImage || "";
-    editBgStyle = normalizeBgStyle(card.bgStyle);
     setEditStatus("", false);
 
     repairCardPayloadFromNdef(card);
@@ -375,20 +110,19 @@ export function createCardEditorController(ctx) {
         b.addEventListener("click", () => {
           if (el("edit-group")) el("edit-group").value = g;
           for (const x of grpChips.querySelectorAll("button")) x.classList.toggle("is-active", x === b);
+          scenesCtrl.syncEditMoreSummary();
         });
         grpChips.append(b);
       }
     }
-    setEditSwatch(card.theme || "copper");
-    setEditPattern(card.pattern || "none");
-    el("edit-pattern-text").value = card.patternText || "";
-    renderEditBgPreview();
+    appearanceCtrl.loadForCard(card);
 
     el("edit-group-url").hidden = model.mode !== "url";
     el("edit-group-text").hidden = model.mode !== "text";
     el("edit-group-wifi").hidden = model.mode !== "wifi";
     el("edit-group-bt").hidden = model.mode !== "bluetooth";
     el("edit-group-vcard").hidden = model.mode !== "vcard";
+    if (el("edit-group-auto")) el("edit-group-auto").hidden = model.mode !== "auto";
     el("edit-group-multi").hidden = model.mode !== "multi";
     el("edit-group-raw").hidden = model.mode !== "raw";
 
@@ -403,12 +137,16 @@ export function createCardEditorController(ctx) {
       editInitialAar = model.aarPkg || "";
       el("edit-url").value = editInitialPayload;
       if (el("edit-aar")) el("edit-aar").value = editInitialAar;
+      scenesCtrl.loadForUrlModel(editInitialPayload, editInitialAar);
+    } else if (model.mode === "auto") {
+      scenesCtrl.loadForAutoModel(model.autoSteps);
     } else if (model.mode === "text") {
       const val = (card.payloadText && card.payloadText !== card.uid)
         ? card.payloadText
         : ((card.summary && card.summary !== card.uid) ? card.summary : "");
       editInitialPayload = val;
       el("edit-text").value = val;
+      scenesCtrl.resetNonUrlMode();
     } else if (model.mode === "wifi") {
       const initialSsid = card.payloadText || (card.summary || "").replace(/^Wi-Fi\s*·\s*/, "");
       let initialPass = card.wifiPass || "";
@@ -418,25 +156,31 @@ export function createCardEditorController(ctx) {
       editInitialWifi = { ssid: initialSsid, pass: initialPass };
       el("edit-ssid").value = initialSsid;
       el("edit-pass").value = initialPass;
+      scenesCtrl.resetNonUrlMode();
     } else if (model.mode === "bluetooth") {
       editInitialBt = { mac: model.btMac || "", name: model.btName || "" };
       if (el("edit-bt-mac")) el("edit-bt-mac").value = editInitialBt.mac;
       if (el("edit-bt-name")) el("edit-bt-name").value = editInitialBt.name;
+      scenesCtrl.resetNonUrlMode();
     } else if (model.mode === "vcard") {
       editInitialVcard = { name: model.vcName || "", phone: model.vcPhone || "", email: model.vcEmail || "", url: model.vcUrl || "" };
       if (el("edit-vc-name")) el("edit-vc-name").value = editInitialVcard.name;
       if (el("edit-vc-phone")) el("edit-vc-phone").value = editInitialVcard.phone;
       if (el("edit-vc-email")) el("edit-vc-email").value = editInitialVcard.email;
       if (el("edit-vc-url")) el("edit-vc-url").value = editInitialVcard.url;
+      scenesCtrl.resetNonUrlMode();
     } else if (model.mode === "multi") {
       const cnt = Array.isArray(card.multiRecords) ? card.multiRecords.length : 0;
       if (el("edit-multi-summary")) {
         el("edit-multi-summary").textContent = `${cnt > 0 ? `包含 ${cnt} 条记录` : "复合记录"}${card.aarPkg ? ` · AAR:${card.aarPkg}` : ""}${card.summary ? ` — ${card.summary}` : ""}`;
       }
+      scenesCtrl.resetNonUrlMode();
     } else if (model.mode === "raw") {
       el("edit-raw-summary").textContent = card.summary || "已保存的原始 NDEF 字节数据";
+      scenesCtrl.resetNonUrlMode();
+    } else {
+      scenesCtrl.resetNonUrlMode();
     }
-
 
     el("edit-write-tag").hidden = !card.ndefBase64;
 
@@ -450,16 +194,7 @@ export function createCardEditorController(ctx) {
         moreFieldsBody.prepend(uidGroup);
       }
     }
-    if (el("edit-aar-wrap")) el("edit-aar-wrap").hidden = model.mode !== "url";
-    const moreSummaryParts = [];
-    if (model.mode !== "uid" && card.uid) moreSummaryParts.push("UID");
-    if (card.group) moreSummaryParts.push(`#${card.group}`);
-    if (model.mode === "url" && model.aarPkg) moreSummaryParts.push("AAR");
-    if (el("edit-more-fields-summary")) {
-      el("edit-more-fields-summary").textContent = moreSummaryParts.length
-        ? `已填：${moreSummaryParts.join(" · ")}`
-        : (model.mode === "uid" ? "分组标签等可选属性" : "卡号 UID、分组标签与可选包名");
-    }
+    scenesCtrl.syncEditMoreSummary();
 
     const tileBtn = el("edit-set-tile");
     if (tileBtn) {
@@ -481,7 +216,7 @@ export function createCardEditorController(ctx) {
     if (el("edit-appearance-fold")) el("edit-appearance-fold").open = false;
     if (el("edit-more-fields-fold")) el("edit-more-fields-fold").open = false;
     if (el("edit-more-actions-fold")) el("edit-more-actions-fold").open = false;
-    updateEditAppearanceDot();
+    appearanceCtrl.updateEditAppearanceDot();
     const sheetEl = el("edit-sheet");
     if (sheetEl) sheetEl.scrollTop = 0;
     el("edit-backdrop").classList.add("is-open");
@@ -493,11 +228,7 @@ export function createCardEditorController(ctx) {
   }
 
   function closeEditSheet(committed = false) {
-    if (!committed) {
-      for (const tmp of editTempBgFiles) bridge?.deleteCardImage(tmp);
-    }
-    editTempBgFiles = [];
-    editBgFile = "";
+    appearanceCtrl.resetOnClose(committed);
     appState.editSheetOpen = false;
     appState.editingCardId = null;
     el("edit-backdrop").classList.remove("is-open");
@@ -530,8 +261,10 @@ export function createCardEditorController(ctx) {
     let newBtMac = card.btMac || "";
     let newBtName = card.btName || "";
     let newVc = { name: card.vcName || "", phone: card.vcPhone || "", email: card.vcEmail || "", url: card.vcUrl || "" };
+    let newAutoSteps = Array.isArray(card.autoSteps) ? card.autoSteps : undefined;
 
     if (editModeType === "url") {
+      if (!scenesCtrl.syncCommInputBeforeSubmit()) return;
       const rawUrl = el("edit-url").value.trim();
       const parsedUrl = rawUrl === editInitialPayload ? editInitialPayload : resolveCardUrl(rawUrl);
       const aar = (el("edit-aar")?.value || "").trim();
@@ -608,6 +341,19 @@ export function createCardEditorController(ctx) {
         newPayload = [vcName, vcPhone, vcEmail, vcUrl].filter(Boolean).join(" / ");
         newSummary = newPayload;
       }
+    } else if (editModeType === "auto") {
+      const validSteps = scenesCtrl.collectValidEditAutoSteps();
+      if (!validSteps.length) { setEditStatus("请至少填写一步有效动作", true); return; }
+      const triggerUri = card.payloadText || `nfcvault://auto/${card.id}`;
+      if (!newNdef) {
+        const encoded = bridge?.encodeNdef?.("url", triggerUri, "") || "";
+        if (!encoded) { setEditStatus("组合任务 NDEF 编码失败", true); return; }
+        newNdef = encoded;
+      }
+      newKind = "auto";
+      newAutoSteps = validSteps;
+      newPayload = triggerUri;
+      newSummary = summarizeAutoSteps(validSteps);
     } else if (editModeType === "uid") {
       if (!uidRes.uid) { setEditStatus("纯 UID 卡需要保留卡号", true); return; }
       newSummary = `静态卡号 · ${uidRes.uid}`;
@@ -630,14 +376,13 @@ export function createCardEditorController(ctx) {
         return;
       }
       const prevBg = card.bgImage || "";
-      const finalBg = editBgFile || "";
+      const draftAppearance = appearanceCtrl.getDraftState();
+      const finalBg = draftAppearance.bgImage;
       const candidateCleanup = [
-        ...editTempBgFiles.filter((tmp) => tmp !== finalBg),
+        ...draftAppearance.tempBgFiles.filter((tmp) => tmp !== finalBg),
         ...(prevBg && prevBg !== finalBg ? [prevBg] : []),
       ];
       const editedId = card.id;
-      const patternTextVal = editPattern === "glyph" ? [...el("edit-pattern-text").value.trim()].slice(0, 2).join("") : "";
-      const normalizedBgStyle = finalBg ? normalizeBgStyle(editBgStyle) : null;
 
       const ok = commitCards(
         (draft) => {
@@ -648,11 +393,11 @@ export function createCardEditorController(ctx) {
           target.name = newName;
           target.uid = uidRes.uid;
           target.group = (el("edit-group")?.value || "").trim().slice(0, 12);
-          target.theme = editSwatch;
-          target.pattern = editPattern;
-          target.patternText = patternTextVal;
+          target.theme = draftAppearance.swatch;
+          target.pattern = draftAppearance.pattern;
+          target.patternText = draftAppearance.patternText;
           target.bgImage = finalBg;
-          target.bgStyle = normalizedBgStyle;
+          target.bgStyle = draftAppearance.bgStyle;
           target.ndefBase64 = newNdef;
           target.summary = newSummary;
           target.payloadText = newPayload;
@@ -664,6 +409,7 @@ export function createCardEditorController(ctx) {
           target.vcPhone = newVc.phone;
           target.vcEmail = newVc.email;
           target.vcUrl = newVc.url;
+          if (newAutoSteps !== undefined) target.autoSteps = newAutoSteps;
           return draft;
         },
         { candidateImagesToClean: candidateCleanup, errorMsg: "保存卡片修改失败，已回滚" }
@@ -730,38 +476,112 @@ export function createCardEditorController(ctx) {
     });
   }
 
+  function animateWalletNeighborsFlip(firstRects) {
+    if (!firstRects || firstRects.size === 0) return;
+    const stack = el("wallet-stack");
+    if (!stack) return;
+    for (const node of stack.querySelectorAll(".wallet-card[data-card-id]")) {
+      const prev = firstRects.get(node.dataset.cardId);
+      if (!prev) continue;
+      const next = node.getBoundingClientRect();
+      const dx = prev.left - next.left;
+      const dy = prev.top - next.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+      if (typeof node.animate === "function") {
+        node.animate(
+          [
+            { transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)` },
+            { transform: "translate3d(0, 0, 0)" },
+          ],
+          { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+        );
+      }
+    }
+  }
+
   function deleteCardById(delId) {
-    if (!delId) return;
+    if (!delId || deletingCardIds.has(delId)) return;
     const target = appState.cards.find((c) => c.id === delId);
     const oldBg = target?.bgImage || "";
+    const wasFocused = delId === appState.focusCardId;
+    const reducedMotion = document.documentElement?.dataset?.motion === "off";
+
+    // Snapshot DOM state BEFORE transactional commit so we can animate smoothly once commit succeeds.
+    const stack = el("wallet-stack");
+    const walletCardEl = (!wasFocused && stack)
+      ? Array.from(stack.children).find((n) => n?.dataset?.cardId === delId) || null
+      : null;
+    const focusCardEl = wasFocused ? el("focus-card") : null;
+    const firstRects = new Map();
+    if (!reducedMotion && walletCardEl && stack) {
+      for (const node of stack.querySelectorAll(".wallet-card[data-card-id]")) {
+        if (node.dataset.cardId && node.dataset.cardId !== delId) {
+          firstRects.set(node.dataset.cardId, node.getBoundingClientRect());
+        }
+      }
+    }
+
     const ok = commitCards(
       (draft) => draft.filter((c) => c.id !== delId),
       { candidateImagesToClean: oldBg ? [oldBg] : [], errorMsg: "删除卡片失败，已回滚" }
     );
     if (!ok) return;
-    if (delId === appState.focusCardId) {
-      stopAllEmulationAndCloseFocus();
-    } else if (delId === hwState.activeRootCardId || appState.desiredEmulation.cardId === delId || appState.transition?.targetCardId === delId) {
-      appState.inlineCardId = "";
-      setDesiredEmulation("off");
-      reconcileEmulation(delId);
-    } else if (delId === hwState.activeHceId) {
-      hwState.lastApduStatus = "";
-      setDesiredEmulation("off");
-      reconcileEmulation();
-    }
-    if (delId === appState.selectedWriteSourceId) {
-      appState.selectedWriteSourceId = "";
-      if (typeof stopWriteModeSafely === "function") {
-        stopWriteModeSafely({ clearPendingSync: true });
-      } else {
-        hwState.writeMode = false;
-        hwState.writeLabel = "";
-        bridge?.stopWriteMode?.();
+
+    const finalizeStateAndRender = () => {
+      deletingCardIds.delete(delId);
+      if (wasFocused) {
+        stopAllEmulationAndCloseFocus();
+      } else if (delId === hwState.activeRootCardId || appState.desiredEmulation.cardId === delId || appState.transition?.targetCardId === delId) {
+        appState.inlineCardId = "";
+        setDesiredEmulation("off");
+        reconcileEmulation(delId);
+      } else if (delId === hwState.activeHceId) {
+        hwState.lastApduStatus = "";
+        setDesiredEmulation("off");
+        reconcileEmulation();
       }
+      if (delId === appState.selectedWriteSourceId) {
+        appState.selectedWriteSourceId = "";
+        if (typeof stopWriteModeSafely === "function") {
+          stopWriteModeSafely({ clearPendingSync: true });
+        } else {
+          hwState.writeMode = false;
+          hwState.writeLabel = "";
+          bridge?.stopWriteMode?.();
+        }
+      }
+      renderWallet();
+      renderWriteSources();
+      if (!reducedMotion && !wasFocused && firstRects.size > 0) {
+        animateWalletNeighborsFlip(firstRects);
+      }
+    };
+
+    const animTarget = wasFocused ? focusCardEl : walletCardEl;
+    if (!reducedMotion && animTarget && typeof animTarget.animate === "function") {
+      deletingCardIds.add(delId);
+      animTarget.classList.add("is-deleting");
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        animTarget.classList.remove("is-deleting");
+        finalizeStateAndRender();
+      };
+      const anim = animTarget.animate(
+        [
+          { opacity: 1, transform: "scale(1) translate3d(0, 0, 0)", filter: "blur(0px)" },
+          { opacity: 0, transform: "scale(0.92) translate3d(0, -10px, 0)", filter: "blur(4px)" },
+        ],
+        { duration: 210, easing: "cubic-bezier(0.32, 0, 0.2, 1)", fill: "forwards" }
+      );
+      anim.onfinish = done;
+      anim.oncancel = done;
+      setTimeout(done, 260);
+      return;
     }
-    renderWallet();
-    renderWriteSources();
+
+    finalizeStateAndRender();
   }
 
   function openCardMenu(cardId, clientX, clientY) {
@@ -1006,44 +826,19 @@ export function createCardEditorController(ctx) {
     showToast(`已创建副本「${copy.name}」`, false);
   });
 
-  function handleCardImagePicked(info) {
-      if (!info || info.cancelled) return;
-      if (!info.ok || !info.fileName) {
-        if (info.target === "edit") setEditStatus("图片读取失败，请重试", true);
-        else setFormStatus("图片读取失败，请重试", true);
-        return;
-      }
-
-      if (info.target === "edit") {
-        editTempBgFiles.push(info.fileName);
-        editBgFile = info.fileName;
-        renderEditBgPreview();
-        if (appState.bgEditorOpen && bgEditorTarget === "edit") {
-          el("bg-editor-img").src = bgUrlFor(editBgFile);
-          syncBgEditorUi();
-        } else if (appState.editSheetOpen) {
-          openBgEditor("edit");
-        }
-      } else {
-        if (appState.createBgFile) bridge?.deleteCardImage(appState.createBgFile);
-        appState.createBgFile = info.fileName;
-        renderCreateBgPreview();
-      }
-  }
-
   return {
-    previewThumbStyle,
-    renderCreateBgPreview,
-    renderEditBgPreview,
-    setSliderProgress,
-    syncBgEditorUi,
-    openBgEditor,
-    closeBgEditor,
-    handleCardImagePicked,
+    previewThumbStyle: appearanceCtrl.previewThumbStyle,
+    renderCreateBgPreview: appearanceCtrl.renderCreateBgPreview,
+    renderEditBgPreview: appearanceCtrl.renderEditBgPreview,
+    setSliderProgress: appearanceCtrl.setSliderProgress,
+    syncBgEditorUi: appearanceCtrl.syncBgEditorUi,
+    openBgEditor: appearanceCtrl.openBgEditor,
+    closeBgEditor: appearanceCtrl.closeBgEditor,
+    handleCardImagePicked: appearanceCtrl.handleCardImagePicked,
     setEditStatus,
-    setEditSwatch,
-    updateEditAppearanceDot,
-    setEditPattern,
+    setEditSwatch: appearanceCtrl.setEditSwatch,
+    updateEditAppearanceDot: appearanceCtrl.updateEditAppearanceDot,
+    setEditPattern: appearanceCtrl.setEditPattern,
     openEditSheet,
     closeEditSheet,
     triggerCardLocal,

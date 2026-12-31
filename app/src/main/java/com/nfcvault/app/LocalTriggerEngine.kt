@@ -177,6 +177,62 @@ object LocalTriggerEngine {
         }
     }
 
+    private fun tryLaunchDirectMedia(context: Context, uri: Uri): JSONObject? {
+        val (directUri, targetPkg) = resolveDirectMediaIntent(uri) ?: return null
+        val candidates = buildList {
+            add(directUri)
+            val directStr = directUri.toString()
+            if (directUri.scheme.equals("orpheus", ignoreCase = true) &&
+                directStr.contains("/?autoplay=1", ignoreCase = true)
+            ) {
+                add(Uri.parse(directStr.replace("/?autoplay=1", "", ignoreCase = true)))
+            }
+        }
+        for (cand in candidates) {
+            val targetedView = Intent(Intent.ACTION_VIEW, cand).apply {
+                if (targetPkg.isNotEmpty()) setPackage(targetPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartActivity(context, targetedView)) return result(true, "已直达应用打开")
+            val openView = Intent(Intent.ACTION_VIEW, cand).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartActivity(context, openView)) return result(true, "已直达应用打开")
+        }
+        return null
+    }
+
+    private fun tryLaunchWithAar(
+        context: Context,
+        uri: Uri,
+        rawStr: String,
+        scheme: String,
+        aarPkg: String,
+        nfcExtras: (Intent) -> Unit,
+    ): JSONObject? {
+        val isHttp = scheme == "http" || scheme == "https"
+        if (!isHttp) {
+            val directView = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage(aarPkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStartActivity(context, directView)) return result(true, "已直达关联应用触发")
+            if (scheme == "orpheus" && rawStr.contains("/?autoplay=1", ignoreCase = true)) {
+                val plainOrpheus = Uri.parse(rawStr.replace("/?autoplay=1", "", ignoreCase = true))
+                val altView = Intent(Intent.ACTION_VIEW, plainOrpheus).apply {
+                    setPackage(aarPkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (tryStartActivity(context, altView)) return result(true, "已直达关联应用触发")
+            }
+        }
+        val targeted = Intent(NfcAdapter.ACTION_NDEF_DISCOVERED, uri).apply {
+            setPackage(aarPkg)
+            nfcExtras(this)
+        }
+        return if (tryStartActivity(context, targeted)) result(true, "已触发原生 NFC 协议") else null
+    }
+
     private fun launchUriSticker(
         context: Context,
         uri: Uri,
@@ -186,53 +242,23 @@ object LocalTriggerEngine {
     ): JSONObject {
         val rawStr = uri.toString()
 
-        // 0. Dedicated WeChat Shortcut Routing
         if (rawStr.startsWith("weixin://", ignoreCase = true)) {
-            val handled = handleWeChatShortcut(context, rawStr)
-            if (handled != null) return handled
+            handleWeChatShortcut(context, rawStr)?.let { return it }
         }
 
-        // 0.2 Direct Dial / SMS Compose (bypasses ACTION_NDEF_DISCOVERED self-loop & pre-fills sms_body)
         val directComm = NdefDirectTriggerActivity.parseDirectCommUri(rawStr)
         if (directComm != null) {
-            if (NdefDirectTriggerActivity.launchDirectComm(context, directComm)) {
-                return result(
+            return if (NdefDirectTriggerActivity.launchDirectComm(context, directComm)) {
+                result(
                     true,
                     if (directComm.action == NdefDirectTriggerActivity.ACTION_DIAL_SPEC) "已拉起系统拨号盘" else "已拉起系统短信编辑"
                 )
+            } else {
+                result(false, "未找到可用的系统电话或短信应用")
             }
-            return result(false, "未找到可用的系统电话或短信应用")
         }
 
-        // 0.5 Smart Music / Video / Navigation App Direct Launch (works even on legacy HTTPS cards!)
-        val directMusic = resolveDirectMediaIntent(uri)
-        if (directMusic != null) {
-            val (directUri, targetPkg) = directMusic
-            val candidates = buildList {
-                add(directUri)
-                val directStr = directUri.toString()
-                if (directUri.scheme.equals("orpheus", ignoreCase = true) &&
-                    directStr.contains("/?autoplay=1", ignoreCase = true)
-                ) {
-                    add(Uri.parse(directStr.replace("/?autoplay=1", "", ignoreCase = true)))
-                }
-            }
-            for (cand in candidates) {
-                val targetedView = Intent(Intent.ACTION_VIEW, cand).apply {
-                    if (targetPkg.isNotEmpty()) setPackage(targetPkg)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (tryStartActivity(context, targetedView)) {
-                    return result(true, "已直达应用打开")
-                }
-                val openView = Intent(Intent.ACTION_VIEW, cand).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (tryStartActivity(context, openView)) {
-                    return result(true, "已直达应用打开")
-                }
-            }
-        }
+        tryLaunchDirectMedia(context, uri)?.let { return it }
 
         val nfcExtras: (Intent) -> Unit = { intent ->
             if (ndefMessage != null) {
@@ -245,35 +271,8 @@ object LocalTriggerEngine {
         }
 
         val scheme = uri.scheme?.lowercase().orEmpty()
-        val isHttp = scheme == "http" || scheme == "https"
-        if (aarPkg != null && !isHttp) {
-            val directView = Intent(Intent.ACTION_VIEW, uri).apply {
-                setPackage(aarPkg)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (tryStartActivity(context, directView)) {
-                return result(true, "已直达关联应用触发")
-            }
-            if (scheme == "orpheus" && rawStr.contains("/?autoplay=1", ignoreCase = true)) {
-                val plainOrpheus = Uri.parse(rawStr.replace("/?autoplay=1", "", ignoreCase = true))
-                val altView = Intent(Intent.ACTION_VIEW, plainOrpheus).apply {
-                    setPackage(aarPkg)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (tryStartActivity(context, altView)) {
-                    return result(true, "已直达关联应用触发")
-                }
-            }
-        }
-
         if (aarPkg != null) {
-            val targeted = Intent(NfcAdapter.ACTION_NDEF_DISCOVERED, uri).apply {
-                setPackage(aarPkg)
-                nfcExtras(this)
-            }
-            if (tryStartActivity(context, targeted)) {
-                return result(true, "已触发原生 NFC 协议")
-            }
+            tryLaunchWithAar(context, uri, rawStr, scheme, aarPkg, nfcExtras)?.let { return it }
         }
 
         val embeddedScheme = extractEmbeddedScheme(uri)
@@ -281,31 +280,23 @@ object LocalTriggerEngine {
             val schemeIntent = Intent(Intent.ACTION_VIEW, embeddedScheme).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (tryStartActivity(context, schemeIntent)) {
-                return result(true, "已直达目标应用触发")
-            }
+            if (tryStartActivity(context, schemeIntent)) return result(true, "已直达目标应用触发")
         }
 
         val ndefIntent = Intent(NfcAdapter.ACTION_NDEF_DISCOVERED, uri).apply(nfcExtras)
-        if (tryStartActivity(context, ndefIntent)) {
-            return result(true, "已触发原生 NFC 协议")
-        }
+        if (tryStartActivity(context, ndefIntent)) return result(true, "已触发原生 NFC 协议")
 
         val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
             if (aarPkg != null) setPackage(aarPkg)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (tryStartActivity(context, viewIntent)) {
-            return result(true, "已在本机打开对应链接")
-        }
+        if (tryStartActivity(context, viewIntent)) return result(true, "已在本机打开对应链接")
 
         if (aarPkg != null) {
             val fallbackView = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (tryStartActivity(context, fallbackView)) {
-                return result(true, "已在本机打开对应链接")
-            }
+            if (tryStartActivity(context, fallbackView)) return result(true, "已在本机打开对应链接")
         }
 
         return result(false, "未找到可处理「${scheme.ifEmpty { "此协议" }}」的应用")

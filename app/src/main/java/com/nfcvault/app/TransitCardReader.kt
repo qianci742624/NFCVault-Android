@@ -472,10 +472,130 @@ object TransitCardReader {
         return hex.toLongOrNull()
     }
 
+    private fun probeBankPanAndExpiry(iso: IsoDep): Pair<String, String> {
+        var rawPan = ""
+        var expiry = ""
+        for (sfi in 1..3) {
+            val p2 = ((sfi shl 3) or 0x04).toByte()
+            for (rec in 1..6) {
+                val r = transceiveSmart(iso, byteArrayOf(0x00, 0xB2.toByte(), rec.toByte(), p2, 0x00))
+                if (!isOk(r) || r == null || r.size <= 2) continue
+                val body = r.copyOf(r.size - 2)
+                if (rawPan.isEmpty()) {
+                    rawPan = extractPanFromTlv(body)
+                }
+                if (rawPan.isEmpty() || expiry.isEmpty()) {
+                    val (t2Pan, t2Exp) = extractTrack2PanAndExpiry(body)
+                    if (rawPan.isEmpty() && t2Pan.isNotEmpty()) rawPan = t2Pan
+                    if (expiry.isEmpty() && t2Exp.isNotEmpty()) expiry = t2Exp
+                }
+                if (expiry.isEmpty()) {
+                    expiry = extractExpiryFromTlv(body)
+                }
+                if (rawPan.isNotEmpty() && expiry.isNotEmpty()) return rawPan to expiry
+            }
+        }
+        return rawPan to expiry
+    }
+
+    private fun extractPanFromTlv(body: ByteArray): String {
+        val panBytes = findTlvValues(body, "5A").firstOrNull() ?: return ""
+        val cand = NdefCodec.bytesToHex(panBytes, "").trimEnd('F')
+        return if (cand.length in 12..19 && cand.all { it.isDigit() }) cand else ""
+    }
+
+    private fun extractTrack2PanAndExpiry(body: ByteArray): Pair<String, String> {
+        val t2 = findTlvValues(body, "57").firstOrNull() ?: return "" to ""
+        val hex = NdefCodec.bytesToHex(t2, "")
+        val sep = hex.indexOf('D')
+        if (sep !in 12..19) return "" to ""
+        val cand = hex.substring(0, sep)
+        val pan = if (cand.all { it.isDigit() }) cand else ""
+        val exp = if (sep + 5 <= hex.length) {
+            val yymm = hex.substring(sep + 1, sep + 5)
+            if (yymm.all { it.isDigit() }) "20${yymm.substring(0, 2)}-${yymm.substring(2, 4)}" else ""
+        } else ""
+        return pan to exp
+    }
+
+    private fun extractExpiryFromTlv(body: ByteArray): String {
+        val expBytes = findTlvValues(body, "5F24").firstOrNull() ?: return ""
+        if (expBytes.size < 2) return ""
+        val e = NdefCodec.bytesToHex(expBytes, "")
+        return if (e.length >= 4 && e.take(4).all { it.isDigit() }) {
+            "20${e.substring(0, 2)}-${e.substring(2, 4)}"
+        } else ""
+    }
+
+    internal fun parsePbocLogRecord(recordBytes: ByteArray, currencySym: String): JSONObject? {
+        if (recordBytes.size < 18) return null
+        val hex = NdefCodec.bytesToHex(recordBytes, "")
+        if (hex.length < 24) return null
+        val date6 = hex.substring(0, 6)
+        val time6 = hex.substring(6, 12)
+        val amtFen = hex.substring(12, 24).toLongOrNull() ?: 0L
+        if (date6 == "000000" && amtFen == 0L) return null
+        val month = date6.substring(2, 4).toIntOrNull() ?: -1
+        val day = date6.substring(4, 6).toIntOrNull() ?: -1
+        val hour = time6.substring(0, 2).toIntOrNull() ?: -1
+        val minute = time6.substring(2, 4).toIntOrNull() ?: -1
+        if (!date6.all { it.isDigit() } || !time6.all { it.isDigit() } ||
+            month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59
+        ) return null
+        val txType = if (recordBytes.size >= 43) (recordBytes[42].toInt() and 0xFF) else 0x00
+        val isTopUp = txType == 0x60 || txType == 0x62 || txType == 0x63
+        val timeStr = "20${date6.substring(0, 2)}-${date6.substring(2, 4)}-${date6.substring(4, 6)} " +
+            "${time6.substring(0, 2)}:${time6.substring(2, 4)}"
+        return JSONObject().apply {
+            put("type", if (isTopUp) "圈存/充值" else "闪付/消费")
+            put("isTopUp", isTopUp)
+            put("amount", (if (isTopUp) "+" else "-") + formatYuan(amtFen, currencySym))
+            put("time", timeStr)
+        }
+    }
+
+    private fun readPbocOfflineLogs(iso: IsoDep, fciBody: ByteArray, currencySym: String): JSONArray {
+        val logsArr = JSONArray()
+        val logEntry = findTlvValues(fciBody, "9F4D").firstOrNull() ?: return logsArr
+        if (logEntry.size < 2) return logsArr
+        val logSfi = logEntry[0].toInt() and 0x1F
+        val maxLogs = minOf(10, logEntry[1].toInt() and 0xFF)
+        if (logSfi !in 1..30 || maxLogs <= 0) return logsArr
+        val p2 = ((logSfi shl 3) or 0x04).toByte()
+        for (rec in 1..maxLogs) {
+            val r = transceiveSmart(iso, byteArrayOf(0x00, 0xB2.toByte(), rec.toByte(), p2, 0x00))
+            if (!isOk(r) || r == null || r.size < 20) break
+            parsePbocLogRecord(r.copyOf(r.size - 2), currencySym)?.let { logsArr.put(it) }
+        }
+        return logsArr
+    }
+
+    internal fun buildBankBalanceNote(
+        ecFen: Long?,
+        ecLimitFen: Long?,
+        ecSingleFen: Long?,
+        currencySym: String,
+    ): String {
+        val limitText = ecLimitFen?.takeIf { it > 0L }?.let { formatYuan(it, currencySym) }
+        val singleText = ecSingleFen?.takeIf { it > 0L }?.let { formatYuan(it, currencySym) }
+        return when {
+            ecFen != null && ecFen > 0L -> {
+                val extras = buildList {
+                    if (limitText != null) add("上限 $limitText")
+                    if (singleText != null) add("单笔 $singleText")
+                }
+                if (extras.isNotEmpty()) "芯片电子现金余额（${extras.joinToString(" · ")}）" else "芯片电子现金余额"
+            }
+            ecFen != null && limitText != null ->
+                "脱机电子现金 ${formatYuan(0L, currencySym)}（未圈存，上限 $limitText）· 主账户余额仅存银行端，NFC 无法离线读取"
+            else ->
+                "未开通脱机电子现金 · 主账户余额仅存银行端，NFC 无法离线读取"
+        }
+    }
+
     private fun parseBankCard(iso: IsoDep, spec: CardAppSpec, fciResp: ByteArray, uidHex: String): JSONObject {
         val fciBody = if (fciResp.size > 2) fciResp.copyOf(fciResp.size - 2) else ByteArray(0)
 
-        // 1. Read PBOC Electronic Cash Currency (9F51), Balance (9F79), Limit (9F77), Single Tx Limit (9F78)
         var currencySym = "¥"
         val curResp = transceiveSmart(iso, byteArrayOf(0x80.toByte(), 0xCA.toByte(), 0x9F.toByte(), 0x51, 0x00))
         if (isOk(curResp) && curResp != null && curResp.size > 2) {
@@ -488,111 +608,13 @@ object TransitCardReader {
         val ecFen = readPbocBcdTagFen(iso, 0x9F, 0x79, "9F79")
         val ecLimitFen = readPbocBcdTagFen(iso, 0x9F, 0x77, "9F77")
         val ecSingleFen = readPbocBcdTagFen(iso, 0x9F, 0x78, "9F78")
-
-        // 2. Probe SFI 1..3 records 1..6 via smart transceive for PAN (5A or Track2 57) & Expiry (5F24)
-        var rawPan = ""
-        var expiry = ""
-        outer@ for (sfi in 1..3) {
-            val p2 = ((sfi shl 3) or 0x04).toByte()
-            for (rec in 1..6) {
-                val r = transceiveSmart(iso, byteArrayOf(0x00, 0xB2.toByte(), rec.toByte(), p2, 0x00))
-                if (!isOk(r) || r == null || r.size <= 2) continue
-                val body = r.copyOf(r.size - 2)
-                if (rawPan.isEmpty()) {
-                    val panBytes = findTlvValues(body, "5A").firstOrNull()
-                    if (panBytes != null) {
-                        val cand = NdefCodec.bytesToHex(panBytes, "").trimEnd('F')
-                        if (cand.length in 12..19 && cand.all { it.isDigit() }) rawPan = cand
-                    }
-                }
-                if (rawPan.isEmpty()) {
-                    val t2 = findTlvValues(body, "57").firstOrNull()
-                    if (t2 != null) {
-                        val hex = NdefCodec.bytesToHex(t2, "")
-                        val sep = hex.indexOf('D')
-                        if (sep in 12..19) {
-                            val cand = hex.substring(0, sep)
-                            if (cand.all { it.isDigit() }) rawPan = cand
-                            if (expiry.isEmpty() && sep + 5 <= hex.length) {
-                                val yymm = hex.substring(sep + 1, sep + 5)
-                                if (yymm.all { it.isDigit() }) expiry = "20${yymm.substring(0, 2)}-${yymm.substring(2, 4)}"
-                            }
-                        }
-                    }
-                }
-                if (expiry.isEmpty()) {
-                    val expBytes = findTlvValues(body, "5F24").firstOrNull()
-                    if (expBytes != null && expBytes.size >= 2) {
-                        val e = NdefCodec.bytesToHex(expBytes, "")
-                        if (e.length >= 4 && e.take(4).all { it.isDigit() }) {
-                            expiry = "20${e.substring(0, 2)}-${e.substring(2, 4)}"
-                        }
-                    }
-                }
-                if (rawPan.isNotEmpty() && expiry.isNotEmpty()) break@outer
-            }
-        }
-
-        // 3. Read PBOC Offline / QuickPass Transaction Logs via FCI Tag 9F4D (Log Entry = [SFI, MaxRec])
-        val logsArr = JSONArray()
-        val logEntry = findTlvValues(fciBody, "9F4D").firstOrNull()
-        val logSfi = if (logEntry != null && logEntry.size >= 2) (logEntry[0].toInt() and 0x1F) else 0
-        val maxLogs = if (logEntry != null && logEntry.size >= 2) minOf(10, logEntry[1].toInt() and 0xFF) else 0
-        if (logSfi in 1..30 && maxLogs > 0) {
-            val p2 = ((logSfi shl 3) or 0x04).toByte()
-            for (rec in 1..maxLogs) {
-                val r = transceiveSmart(iso, byteArrayOf(0x00, 0xB2.toByte(), rec.toByte(), p2, 0x00))
-                if (!isOk(r) || r == null || r.size < 20) break
-                val hex = NdefCodec.bytesToHex(r.copyOf(r.size - 2), "")
-                // Standard PBOC 45-byte log: [0..2]=YYMMDD, [3..5]=HHMMSS, [6..11]=Amount(6B BCD fen), [12..17]=OtherAmt, [18..19]=Country, [20..21]=Currency, [22..41]=Merchant, [42]=TxType
-                if (hex.length >= 24) {
-                    val date6 = hex.substring(0, 6)
-                    val time6 = hex.substring(6, 12)
-                    val amtFen = hex.substring(12, 24).toLongOrNull() ?: 0L
-                    if (date6 == "000000" && amtFen == 0L) continue
-                    val month = date6.substring(2, 4).toIntOrNull() ?: -1
-                    val day = date6.substring(4, 6).toIntOrNull() ?: -1
-                    val hour = time6.substring(0, 2).toIntOrNull() ?: -1
-                    val minute = time6.substring(2, 4).toIntOrNull() ?: -1
-                    if (!date6.all { it.isDigit() } || !time6.all { it.isDigit() } ||
-                        month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59
-                    ) continue
-                    val txType = if (r.size >= 45) (r[42].toInt() and 0xFF) else 0x00
-                    val isTopUp = txType == 0x60 || txType == 0x62 || txType == 0x63
-                    val timeStr = "20${date6.substring(0, 2)}-${date6.substring(2, 4)}-${date6.substring(4, 6)} " +
-                        "${time6.substring(0, 2)}:${time6.substring(2, 4)}"
-                    logsArr.put(JSONObject().apply {
-                        put("type", if (isTopUp) "圈存/充值" else "闪付/消费")
-                        put("isTopUp", isTopUp)
-                        put("amount", (if (isTopUp) "+" else "-") + formatYuan(amtFen, currencySym))
-                        put("time", timeStr)
-                    })
-                }
-            }
-        }
+        val (rawPan, expiry) = probeBankPanAndExpiry(iso)
+        val logsArr = readPbocOfflineLogs(iso, fciBody, currencySym)
 
         val maskedNo = if (rawPan.isNotEmpty()) maskCardNo(rawPan) else "银行卡脱敏保护中"
         val fullNo = if (rawPan.isNotEmpty()) groupCardNo(rawPan) else "银行卡脱敏保护中"
         val expFull = expiry.ifEmpty { "—" }
-
         val hasActiveEc = ecFen != null && ecFen > 0L
-        val limitText = ecLimitFen?.takeIf { it > 0L }?.let { formatYuan(it, currencySym) }
-        val singleText = ecSingleFen?.takeIf { it > 0L }?.let { formatYuan(it, currencySym) }
-
-        val balanceNote = when {
-            hasActiveEc -> {
-                val extras = mutableListOf<String>()
-                if (limitText != null) extras.add("上限 $limitText")
-                if (singleText != null) extras.add("单笔 $singleText")
-                if (extras.isNotEmpty()) "芯片电子现金余额（${extras.joinToString(" · ")}）" else "芯片电子现金余额"
-            }
-            ecFen != null && limitText != null -> {
-                "脱机电子现金 ${formatYuan(0L, currencySym)}（未圈存，上限 $limitText）· 主账户余额仅存银行端，NFC 无法离线读取"
-            }
-            else -> {
-                "未开通脱机电子现金 · 主账户余额仅存银行端，NFC 无法离线读取"
-            }
-        }
 
         return JSONObject().apply {
             put("ok", true)
@@ -608,8 +630,8 @@ object TransitCardReader {
             put("expiry", expFull)
             put("expiryMasked", maskExpiry(expFull))
             put("hasOfflineBalance", hasActiveEc)
-            put("balance", if (ecFen != null && ecFen > 0L) formatYuan(ecFen, currencySym) else "")
-            put("balanceNote", balanceNote)
+            put("balance", if (hasActiveEc && ecFen != null) formatYuan(ecFen, currencySym) else "")
+            put("balanceNote", buildBankBalanceNote(ecFen, ecLimitFen, ecSingleFen, currencySym))
             put("logs", logsArr)
             put("message", "已识别「${spec.name}」")
         }
