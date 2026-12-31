@@ -678,8 +678,10 @@ internal class NfcSessionController(
         val adapter = nfcAdapter ?: return
         if (!foreground || activity.isFinishing || activity.isDestroyed || !adapter.isEnabled) return
 
+        val skipNdef = shouldSkipNdefCheck(nfcMode, scanPurpose, proToolMode)
         val desiredKey = when {
-            nfcMode == MODE_READ || nfcMode == MODE_WRITE || nfcMode == MODE_PRO_TOOL -> "reader"
+            nfcMode == MODE_READ || nfcMode == MODE_WRITE || nfcMode == MODE_PRO_TOOL ->
+                if (skipNdef) ROUTING_READER_SKIP_NDEF else ROUTING_READER
             store.getActiveHceCardId().isNotEmpty() -> "hce"
             else -> "idle"
         }
@@ -687,22 +689,19 @@ internal class NfcSessionController(
         // (e.g., switching HCE card A -> card B updates VaultStore payload instantly)
         if (!force && desiredKey == currentRoutingKey) return
 
-        if (desiredKey == "reader") {
+        val isReaderDesired = isReaderRoutingKey(desiredKey)
+        if (isReaderDesired) {
             resetDiscoveryTechIfActive()
             unsetPreferredServiceIfActive()
-            if (!readerModeActive || force) {
-                val flags = NfcAdapter.FLAG_READER_NFC_A or
-                    NfcAdapter.FLAG_READER_NFC_B or
-                    NfcAdapter.FLAG_READER_NFC_F or
-                    NfcAdapter.FLAG_READER_NFC_V or
-                    NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+            if (!readerModeActive || currentRoutingKey != desiredKey || force) {
+                val flags = resolveReaderFlags(skipNdef)
                 val extras = Bundle().apply {
                     putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 1500)
                 }
                 try {
                     adapter.enableReaderMode(activity, this, flags, extras)
                     readerModeActive = true
-                    currentRoutingKey = "reader"
+                    currentRoutingKey = desiredKey
                 } catch (e: Exception) {
                     Log.w(TAG, "enableReaderMode failed", e)
                     val failedPayload = JSONObject()
@@ -724,13 +723,13 @@ internal class NfcSessionController(
                     dispatchEvent("onReaderUnavailable", failedPayload.toString())
                 }
             } else {
-                currentRoutingKey = "reader"
+                currentRoutingKey = desiredKey
             }
         } else {
             // Brief post-scan/post-write shield: if transitioning reader -> idle immediately after
             // reading/writing a tag, keep silent ReaderMode active (onTagDiscovered is a no-op in
             // MODE_IDLE) until the user lifts the sticker, preventing accidental system app jumps.
-            if (desiredKey == "idle" && currentRoutingKey == "reader") {
+            if (desiredKey == "idle" && isReaderRoutingKey(currentRoutingKey)) {
                 val remainMs = postScanShieldUntil - SystemClock.elapsedRealtime()
                 if (remainMs > 60L) {
                     mainHandler.removeCallbacks(releaseShieldRunnable)
@@ -956,10 +955,48 @@ internal class NfcSessionController(
                 JSONObject().put("ok", false).put("message", "注册自定义 AID 失败：${e.message ?: "权限或格式受限"}")
             }
         }
-        private const val MODE_IDLE = "idle"
-        private const val MODE_READ = "read"
-        private const val MODE_WRITE = "write"
-        private const val MODE_PRO_TOOL = "pro"
+        internal const val MODE_IDLE = "idle"
+        internal const val MODE_READ = "read"
+        internal const val MODE_WRITE = "write"
+        internal const val MODE_PRO_TOOL = "pro"
+        internal const val SCAN_PURPOSE_READ = "read"
+        internal const val SCAN_PURPOSE_READ_UID = "read_uid"
+        private const val ROUTING_READER = "reader"
+        private const val ROUTING_READER_SKIP_NDEF = "reader_skip_ndef"
+
+        internal val SKIP_NDEF_PRO_TOOLS: Set<String> = setOf(
+            "uid_auto",
+            "m1_read",
+            "m1_write_cuid",
+            "m1_write_dump",
+            "ntag_dump",
+            "ntag_write_page",
+            "ntag_write_dump",
+            "ntag_set_pwd",
+            "ntag_clear_pwd",
+            "ntag_verify_pwd",
+            "transit_read",
+            "raw_apdu",
+        )
+
+        internal fun isReaderRoutingKey(key: String): Boolean =
+            key == ROUTING_READER || key == ROUTING_READER_SKIP_NDEF
+
+        internal fun shouldSkipNdefCheck(nfcMode: String, scanPurpose: String, proToolMode: String): Boolean =
+            when (nfcMode) {
+                MODE_READ -> scanPurpose == SCAN_PURPOSE_READ_UID
+                MODE_PRO_TOOL -> proToolMode in SKIP_NDEF_PRO_TOOLS
+                else -> false
+            }
+
+        internal fun resolveReaderFlags(skipNdefCheck: Boolean): Int {
+            val base = NfcAdapter.FLAG_READER_NFC_A or
+                NfcAdapter.FLAG_READER_NFC_B or
+                NfcAdapter.FLAG_READER_NFC_F or
+                NfcAdapter.FLAG_READER_NFC_V or
+                NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+            return if (skipNdefCheck) base or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK else base
+        }
         private const val READ_DEBOUNCE_MS = 1800L
         private const val WRITE_DEBOUNCE_MS = 2400L
         private const val POST_SCAN_SHIELD_MS = 1800L

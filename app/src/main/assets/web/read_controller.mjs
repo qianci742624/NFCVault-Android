@@ -125,9 +125,15 @@ export function createReadController(ctx) {
 
   let readScanSeq = 0;
   let activeReadScanSessionId = "";
+  let activeReadScanPurpose = "";
+
+  function desiredReadScanPurpose() {
+    return appState.currentKind === "uid" ? "read_uid" : "read";
+  }
 
   function resetRejectedScan(silent = false) {
     activeReadScanSessionId = "";
+    activeReadScanPurpose = "";
     hwState.scanMode = false;
     updateScanUi();
     if (!silent) {
@@ -137,17 +143,20 @@ export function createReadController(ctx) {
   }
 
   function startScanWithSession(prefix = "read_scan", { silentOnReject = false } = {}) {
+    const purpose = desiredReadScanPurpose();
     activeReadScanSessionId = `${prefix}_${++readScanSeq}_${Date.now().toString(36)}`;
+    activeReadScanPurpose = purpose;
     hwState.scanMode = true;
     updateScanUi();
     try {
       if (typeof bridge?.startScanSession === "function") {
-        if (bridge.startScanSession(activeReadScanSessionId, "read") === false) {
+        if (bridge.startScanSession(activeReadScanSessionId, purpose) === false) {
           resetRejectedScan(silentOnReject);
           return false;
         }
       } else {
         activeReadScanSessionId = "";
+        activeReadScanPurpose = "";
         bridge?.setScanMode?.(true);
       }
       return true;
@@ -165,6 +174,7 @@ export function createReadController(ctx) {
       return startScanWithSession("auto_scan", opts);
     }
     activeReadScanSessionId = "";
+    activeReadScanPurpose = "";
     if (hwState.scanMode) {
       hwState.scanMode = false;
       updateScanUi();
@@ -201,6 +211,7 @@ export function createReadController(ctx) {
       if (!startScanWithSession("read_scan")) return;
     } else {
       activeReadScanSessionId = "";
+      activeReadScanPurpose = "";
       hwState.scanMode = false;
       updateScanUi();
       try {
@@ -540,6 +551,9 @@ export function createReadController(ctx) {
 
     syncUidFieldVisibility();
     updateClearButtonState();
+    if (hwState.scanMode && activeReadScanSessionId && desiredReadScanPurpose() !== activeReadScanPurpose) {
+      startScanWithSession("kind_scan", { silentOnReject: true });
+    }
   }
 
   for (const btn of document.querySelectorAll(".kind-btn")) {

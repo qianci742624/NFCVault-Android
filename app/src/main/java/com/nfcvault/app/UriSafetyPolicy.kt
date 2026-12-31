@@ -12,6 +12,7 @@ object UriSafetyPolicy {
         "http",
         "tel",
         "sms",
+        "smsto",
         "mailto",
         "geo",
         // Payments, transit & China ecosystem deep links

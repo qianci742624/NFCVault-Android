@@ -818,7 +818,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 390"), true);
+  assert.equal(gradle.includes("versionCode = 391"), true);
   assert.equal(gradle.includes('versionName = "3.3.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(fs.existsSync(path.resolve("app/libs/zxing-core-3.5.3.jar")), true);
@@ -859,7 +859,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
     readCached("app/src/test/java/com/nfcvault/app/NfcHardwareEngineTest.kt"),
   ].join("\n");
   assert.equal(jvmTestsAll.includes("com.sun.net.httpserver"), false);
-  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 73, "JVM unit test suite must have at least 73 @Test cases across split test classes");
+  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 74, "JVM unit test suite must have at least 74 @Test cases across split test classes");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
@@ -1560,4 +1560,43 @@ test("v3.3.0 (build 390) CryptoPrimitives consolidation, unified storage prefs/s
   assert.equal(readWeb("write_controller.mjs").includes("function createCollapsibleSourceBlock("), true);
   assert.equal(readCached("tests/e2e/harness.py").includes("STANDARD_E2E_SETUP ="), true);
   assert.equal(readCached("README.md").includes("当前版本：**v3.3.0**"), true);
+});
+
+test("v3.3.0 (build 391) selective FLAG_READER_SKIP_NDEF_CHECK for pure-UID/low-level tools & Level-1 tel/sms/smsto NDEF direct launcher", () => {
+  // 1. Selective FLAG_READER_SKIP_NDEF_CHECK in NfcSessionController + read_controller
+  const nscKt = readKt("NfcSessionController.kt");
+  assert.equal(nscKt.includes("NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK"), true);
+  assert.equal(nscKt.includes("shouldSkipNdefCheck(nfcMode, scanPurpose, proToolMode)"), true);
+  assert.equal(nscKt.includes('SCAN_PURPOSE_READ_UID = "read_uid"'), true);
+  assert.equal(nscKt.includes("isReaderRoutingKey(currentRoutingKey)"), true);
+
+  const rcJs = readWeb("read_controller.mjs");
+  assert.equal(rcJs.includes('return appState.currentKind === "uid" ? "read_uid" : "read";'), true);
+  assert.equal(rcJs.includes("bridge.startScanSession(activeReadScanSessionId, purpose)"), true);
+
+  // 2. NdefDirectTriggerActivity: strictly scoped to NDEF_DISCOVERED + tel/sms/smsto (never https/tech/tag, never ACTION_CALL)
+  const ndKt = readKt("NdefDirectTriggerActivity.kt");
+  assert.equal(ndKt.includes("intent?.action != NfcAdapter.ACTION_NDEF_DISCOVERED"), true);
+  assert.equal(ndKt.includes("Intent.ACTION_DIAL"), true);
+  assert.equal(ndKt.includes("Intent.ACTION_SENDTO"), true);
+  assert.equal(ndKt.includes("ACTION_CALL"), false, "Must never auto-dial via ACTION_CALL");
+  assert.equal(ndKt.includes("VaultStore"), false, "Stateless direct launcher must never access encrypted VaultStore");
+
+  // LocalTriggerEngine routes tel/sms/smsto directly (no self-loop via ACTION_NDEF_DISCOVERED)
+  const lteKt = readKt("LocalTriggerEngine.kt");
+  assert.equal(lteKt.includes("NdefDirectTriggerActivity.parseDirectCommUri(rawStr)"), true);
+  assert.equal(lteKt.includes('lower.startsWith("smsto:")'), true);
+
+  // AndroidManifest registers NdefDirectTriggerActivity strictly for tel/sms/smsto
+  const manifest = readCached("app/src/main/AndroidManifest.xml");
+  const idx = manifest.indexOf('android:name=".NdefDirectTriggerActivity"');
+  assert.ok(idx > 0);
+  const block = manifest.slice(idx, manifest.indexOf("</activity>", idx) + 11);
+  assert.equal(block.includes('android:exported="true"'), true);
+  assert.equal(block.includes("android.nfc.action.NDEF_DISCOVERED"), true);
+  assert.equal(block.includes('android:scheme="tel"'), true);
+  assert.equal(block.includes('android:scheme="sms"'), true);
+  assert.equal(block.includes('android:scheme="smsto"'), true);
+  assert.equal(block.includes('android:scheme="https"'), false, "Direct launcher must not hijack web HTTPS links");
+  assert.equal(block.includes("TECH_DISCOVERED"), false, "Direct launcher must not register TECH_DISCOVERED");
 });

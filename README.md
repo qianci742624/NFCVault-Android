@@ -70,11 +70,11 @@ GitHub Actions 已内置构建流程（`.github/workflows/build-apk.yml`）：pu
 ```
 app/src/main/
 ├── assets/web/          # WebView 前端（33 个 JS/MJS 模块 + 4 份 CSS + HTML）
-└── java/com/nfcvault/app/     # 37 个 Kotlin 原生模块（核心代表如下）
+└── java/com/nfcvault/app/     # 38 个 Kotlin 原生模块（核心代表如下）
     ├── MainActivity.kt / VaultWebBridge.kt / WebDavBridgeDelegate.kt # 主界面、安全宿主与 JS 桥接
     ├── NfcSessionController.kt / NdefCodec.kt / HexUtils.kt # NFC 会话调度、NDEF 编解码与公共十六进制工具
     ├── NdefHceService.kt / HceKeepAliveService.kt # Type 4 HCE 与后台保活服务
-    ├── LocalTriggerEngine.kt / AutomationEngine.kt # 本机触发与组合自动化
+    ├── LocalTriggerEngine.kt / NdefDirectTriggerActivity.kt / AutomationEngine.kt # 本机触发、电话短信直达与组合自动化
     ├── NtagHardwareEngine.kt / MifareClassicEngine.kt / TransitCardReader.kt / RawApduEngine.kt
     ├── RootUidEngine.kt / TagDiagnosticsEngine.kt # 可选 Root 射频与贴纸体检
     ├── CardImageStore.kt / PinnedHttpsClient.kt / MediaLinkResolver.kt # 卡背图片、SSRF 安全网络与影音解析

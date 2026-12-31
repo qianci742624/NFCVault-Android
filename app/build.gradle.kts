@@ -44,7 +44,7 @@ android {
         applicationId = "com.nfcvaultx.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 390
+        versionCode = 391
         versionName = "3.3.0"
     }
 
@@ -94,7 +94,7 @@ android {
 }
 
 dependencies {
-    implementation("com.google.zxing:core:3.5.3")
+    implementation(files("libs/zxing-core-3.5.3.jar"))
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.1")

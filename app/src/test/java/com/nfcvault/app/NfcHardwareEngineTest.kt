@@ -958,4 +958,46 @@ class NfcHardwareEngineTest {
         assertTrue(mixOk)
         assertTrue(mixMsg.contains("1/2"))
     }
+
+    @Test
+    fun v391SkipNdefRoutingPolicyAndDirectTelSmsUriParser() {
+        // 1. Reader-mode FLAG_READER_SKIP_NDEF_CHECK selective routing
+        assertTrue(NfcSessionController.shouldSkipNdefCheck(NfcSessionController.MODE_READ, NfcSessionController.SCAN_PURPOSE_READ_UID, ""))
+        assertFalse(NfcSessionController.shouldSkipNdefCheck(NfcSessionController.MODE_READ, NfcSessionController.SCAN_PURPOSE_READ, ""))
+        assertFalse(NfcSessionController.shouldSkipNdefCheck(NfcSessionController.MODE_WRITE, "", ""))
+        assertFalse(NfcSessionController.shouldSkipNdefCheck(NfcSessionController.MODE_PRO_TOOL, "", "tag_checkup"))
+        assertTrue(NfcSessionController.shouldSkipNdefCheck(NfcSessionController.MODE_PRO_TOOL, "", "m1_read"))
+        assertTrue(NfcSessionController.shouldSkipNdefCheck(NfcSessionController.MODE_PRO_TOOL, "", "m1_write_cuid"))
+        assertTrue(NfcSessionController.shouldSkipNdefCheck(NfcSessionController.MODE_PRO_TOOL, "", "ntag_dump"))
+        assertTrue(NfcSessionController.shouldSkipNdefCheck(NfcSessionController.MODE_PRO_TOOL, "", "raw_apdu"))
+        assertTrue(NfcSessionController.shouldSkipNdefCheck(NfcSessionController.MODE_PRO_TOOL, "", "transit_read"))
+        assertTrue(NfcSessionController.shouldSkipNdefCheck(NfcSessionController.MODE_PRO_TOOL, "", "uid_auto"))
+
+        // 2. Direct tel / sms / smsto URI parsing & safety rejection
+        val telSpec = NdefDirectTriggerActivity.parseDirectCommUri("tel:+8613888888888")
+        assertNotNull(telSpec)
+        assertEquals(NdefDirectTriggerActivity.ACTION_DIAL_SPEC, telSpec?.action)
+        assertEquals("+8613888888888", telSpec?.number)
+        assertEquals("", telSpec?.smsBody)
+
+        val smsSpec = NdefDirectTriggerActivity.parseDirectCommUri("sms:13888888888?body=%E6%88%91%E6%83%B3%E4%BD%A0%E4%BA%86%2B1")
+        assertNotNull(smsSpec)
+        assertEquals(NdefDirectTriggerActivity.ACTION_SMS_SPEC, smsSpec?.action)
+        assertEquals("13888888888", smsSpec?.number)
+        assertEquals("我想你了+1", smsSpec?.smsBody)
+
+        val smstoLegacy = NdefDirectTriggerActivity.parseDirectCommUri("smsto:13888888888:Hello%20NFC")
+        assertNotNull(smstoLegacy)
+        assertEquals(NdefDirectTriggerActivity.ACTION_SMS_SPEC, smstoLegacy?.action)
+        assertEquals("13888888888", smstoLegacy?.number)
+        assertEquals("Hello NFC", smstoLegacy?.smsBody)
+
+        // Reject unrelated or malformed URIs
+        assertNull(NdefDirectTriggerActivity.parseDirectCommUri("https://example.com"))
+        assertNull(NdefDirectTriggerActivity.parseDirectCommUri("javascript:alert(1)"))
+        assertNull(NdefDirectTriggerActivity.parseDirectCommUri("tel:abc"))
+        assertNull(NdefDirectTriggerActivity.parseDirectCommUri("sms:13888888888\nbody=evil"))
+        assertNull(NdefDirectTriggerActivity.parseDirectCommUri("sms:"))
+        assertTrue(UriSafetyPolicy.ALLOWED_SCHEMES.contains("smsto"))
+    }
 }

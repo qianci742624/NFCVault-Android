@@ -192,6 +192,18 @@ object LocalTriggerEngine {
             if (handled != null) return handled
         }
 
+        // 0.2 Direct Dial / SMS Compose (bypasses ACTION_NDEF_DISCOVERED self-loop & pre-fills sms_body)
+        val directComm = NdefDirectTriggerActivity.parseDirectCommUri(rawStr)
+        if (directComm != null) {
+            if (NdefDirectTriggerActivity.launchDirectComm(context, directComm)) {
+                return result(
+                    true,
+                    if (directComm.action == NdefDirectTriggerActivity.ACTION_DIAL_SPEC) "已拉起系统拨号盘" else "已拉起系统短信编辑"
+                )
+            }
+            return result(false, "未找到可用的系统电话或短信应用")
+        }
+
         // 0.5 Smart Music / Video / Navigation App Direct Launch (works even on legacy HTTPS cards!)
         val directMusic = resolveDirectMediaIntent(uri)
         if (directMusic != null) {
@@ -503,6 +515,7 @@ object LocalTriggerEngine {
                 lower.startsWith("tel:") ||
                 lower.startsWith("mailto:") ||
                 lower.startsWith("sms:") ||
+                lower.startsWith("smsto:") ||
                 lower.startsWith("geo:") ||
                 lower.startsWith("spotify:")
             )
