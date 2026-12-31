@@ -562,13 +562,15 @@ export function createCardEditorController(ctx) {
       deletingCardIds.add(delId);
       animTarget.classList.add("is-deleting");
       let settled = false;
+      let anim = null;
       const done = () => {
         if (settled) return;
         settled = true;
         animTarget.classList.remove("is-deleting");
         finalizeStateAndRender();
+        try { anim?.cancel(); } catch (err) { logError("delete.animCancel", err); }
       };
-      const anim = animTarget.animate(
+      anim = animTarget.animate(
         [
           { opacity: 1, transform: "scale(1) translate3d(0, 0, 0)", filter: "blur(0px)" },
           { opacity: 0, transform: "scale(0.92) translate3d(0, -10px, 0)", filter: "blur(4px)" },

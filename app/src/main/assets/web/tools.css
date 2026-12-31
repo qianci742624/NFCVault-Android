@@ -173,14 +173,12 @@
 .multi-rec-head select {
   flex: 1 1 auto;
 }
-.multi-rec-item :is(input:not([type="checkbox"]), select, textarea),
-.multi-rec-item .custom-select-trigger {
+.multi-rec-item :is(input:not([type="checkbox"]), select, textarea) {
   background: var(--surface);
   border: 1px solid var(--hairline-strong);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
-.multi-rec-item :is(input:not([type="checkbox"]), select, textarea):focus,
-.multi-rec-item .custom-select-trigger:focus-visible {
+.multi-rec-item :is(input:not([type="checkbox"]), select, textarea):focus {
   background: var(--surface);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft, rgba(33, 90, 217, 0.14));
@@ -572,9 +570,12 @@ html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-c
 }
 .edit-app-preview-dot {
   position: relative;
+  display: block;
   overflow: hidden;
-  width: 28px;
-  height: 18px;
+  overflow: clip;
+  isolation: isolate;
+  width: 38px;
+  height: 24px;
   border-radius: 5px;
   border: 1px solid var(--hairline-strong);
   background: var(--card-color, var(--accent));
@@ -616,8 +617,19 @@ html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-c
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.edit-scene-seg {
-  margin-bottom: 10px;
+.edit-media-reparse-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.edit-media-reparse-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.edit-media-reparse-row button {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0 16px;
 }
 .edit-scene-sub {
   display: flex;
@@ -1811,6 +1823,17 @@ select.is-custom-select {
 }
 .custom-select-btn[aria-expanded="true"] .custom-select-chev {
   transform: rotate(180deg);
+}
+.multi-rec-item .custom-select-btn {
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.multi-rec-item .custom-select-btn:focus-visible {
+  outline: none;
+  background: var(--surface);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft, rgba(33, 90, 217, 0.14));
 }
 .multi-rec-head .custom-select-btn {
   min-height: 36px;

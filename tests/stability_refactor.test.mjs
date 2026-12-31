@@ -819,7 +819,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 401"), true);
+  assert.equal(gradle.includes("versionCode = 402"), true);
   assert.equal(gradle.includes('versionName = "3.4.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(gradle.includes('implementation("com.google.zxing:core:3.5.3")'), true);
@@ -1670,13 +1670,15 @@ test("v3.4.0 (build 400) edit-sheet scene unification, live appearance preview, 
   // 3. UI/CSS/Editor/Animation & Kotlin decomposition guardrails
   const toolsCss = readWeb("tools.css");
   assert.equal(toolsCss.includes('.multi-rec-item :is(input:not([type="checkbox"]), select, textarea)'), true);
+  assert.equal(toolsCss.includes(".multi-rec-item .custom-select-btn"), true);
   assert.equal(toolsCss.includes("background: var(--card-color, var(--accent));"), true);
   assert.equal(toolsCss.includes("#edit-sheet .edit-app-fold .adv-fold-body .btn-ghost"), true);
   assert.equal(readWeb("styles.css").includes(".wallet-card.is-deleting"), true);
 
   const html = readWeb("index.html");
   assert.equal(html.includes('id="edit-live-card-preview"'), true);
-  assert.equal(html.includes('id="edit-url-scene-bar"'), true);
+  assert.equal(html.includes('id="edit-url-scene-bar"'), false);
+  assert.equal(html.includes('id="edit-media-reparse-wrap"'), true);
   assert.equal(html.includes('id="edit-group-auto"'), true);
   assert.equal(html.includes('class="edit-more-grid"'), true);
 
@@ -1694,11 +1696,42 @@ test("v3.4.0 (build 401) appearance.css :where() specificity fix & modular card_
   const acss = readWeb("appearance.css");
   assert.equal(acss.includes("#edit-sheet :where(input:not([type=checkbox]):not(#edit-pattern-text), textarea)"), true);
   assert.equal(acss.includes("#edit-sheet input:not([type=checkbox]):not(#edit-pattern-text),#edit-sheet textarea"), false);
-  assert.equal(acss.includes('#edit-sheet .multi-rec-item :is(input:not([type="checkbox"]), select, textarea)'), true);
+  assert.equal(acss.includes('#edit-sheet .multi-rec-item :is(input:not([type="checkbox"]), select, textarea, .custom-select-btn)'), true);
 
   const webFiles = assertWebModuleDag(WEB_DIR);
   assert.equal(webFiles.includes("card_editor_appearance.mjs"), true);
   assert.equal(webFiles.includes("card_editor_scenes.mjs"), true);
   assert.ok(readWeb("card_editor_controller.mjs").split("\n").length < 950, "card_editor_controller.mjs coordinator must remain lean (<950L)");
   assert.equal(readCached("README.md").includes("35 个 JS/MJS 模块"), true);
+});
+
+test("v3.4.0 (build 402) accurate mini preview dot, smart scene auto-detection (no noisy 3-tab bar), unified .custom-select-btn bg, shared renderAutoStepRows & focus-delete WAAPI cancel fix", async () => {
+  const { detectUrlEditScene } = await import("../app/src/main/assets/web/card_editor_scenes.mjs");
+
+  // 1. Behavioral test: smart URL edit scene auto-detection
+  assert.equal(detectUrlEditScene("orpheus://song/440411022/?autoplay=1", "com.netease.cloudmusic"), "media");
+  assert.equal(detectUrlEditScene("https://163cn.tv/bovdjsHn", "com.netease.cloudmusic"), "media");
+  assert.equal(detectUrlEditScene("https://b23.tv/abc123", ""), "media");
+  assert.equal(detectUrlEditScene("", "com.miHoYo.Yuanshen"), "app");
+  assert.equal(detectUrlEditScene("alipays://platformapi/startapp?saId=10000007", "com.eg.android.AlipayGphone"), "app");
+  assert.equal(detectUrlEditScene("tel:13888888888", ""), "comm");
+  assert.equal(detectUrlEditScene("sms:13888888888?body=hi", ""), "comm");
+  assert.equal(detectUrlEditScene("https://example.com", ""), "url");
+
+  // 2. Small preview dot renders full card layers (pattern + glyph + bg + scrim) via shared syncCardPreviewSurface
+  const html = readWeb("index.html");
+  assert.equal(html.includes('id="edit-app-preview-glyph"'), true);
+  assert.equal(html.includes('id="edit-app-preview-bg"'), true);
+  assert.equal(html.includes('id="edit-app-preview-scrim"'), true);
+  assert.equal(readWeb("appearance.css").includes('.edit-app-preview-dot[data-card-pattern="wave"]:not(.has-custom-bg)::before'), true);
+  assert.equal(readWeb("card_editor_appearance.mjs").includes("function syncCardPreviewSurface("), true);
+
+  // 3. Unified .custom-select-btn bg & zero orphan .custom-select-trigger
+  assert.equal(readWeb("tools.css").includes("custom-select-trigger"), false, "Orphan .custom-select-trigger typo must be removed");
+  assert.equal(readWeb("tools.css").includes(".multi-rec-item .custom-select-btn"), true);
+
+  // 4. Deduplicated renderAutoStepRows & P1 focus-card WAAPI fill:'forwards' cancel fix
+  assert.equal(readWeb("pro_scenes.mjs").includes("export function renderAutoStepRows("), true);
+  assert.equal(readWeb("card_editor_scenes.mjs").includes("renderAutoStepRows(el(\"edit-auto-steps-list\")"), true);
+  assert.equal(readWeb("card_editor_controller.mjs").includes("try { anim?.cancel(); }"), true, "Must cancel fill:forwards delete animation on singleton #focus-card");
 });

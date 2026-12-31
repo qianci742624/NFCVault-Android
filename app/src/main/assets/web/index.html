@@ -779,10 +779,12 @@
       <div id="edit-uid-primary-slot"></div>
 
       <div id="edit-group-url" class="field-group" hidden>
-        <div class="seg-control seg-3 edit-scene-seg" id="edit-url-scene-bar" role="tablist" aria-label="编辑模式">
-          <button type="button" class="seg-choice is-active" data-edit-scene="url" aria-pressed="true">链接 / 深链</button>
-          <button type="button" class="seg-choice" data-edit-scene="app" aria-pressed="false">App 启动</button>
-          <button type="button" class="seg-choice" data-edit-scene="comm" aria-pressed="false">电话 / 短信</button>
+        <div id="edit-media-reparse-wrap" class="edit-scene-sub" hidden>
+          <label for="edit-media-reparse-input">粘贴新影音分享文案（快速换歌 / 换链接）</label>
+          <div class="edit-media-reparse-row">
+            <input id="edit-media-reparse-input" type="text" placeholder="粘贴网易云 / QQ音乐 / Spotify / B站分享文本" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
+            <button id="edit-media-reparse-btn" type="button" class="btn-soft compact-action">解析</button>
+          </div>
         </div>
 
         <div id="edit-app-presets-wrap" class="edit-scene-sub" hidden>
@@ -877,7 +879,11 @@
             <small class="micro-note">颜色、纹理与自定义背景图</small>
           </div>
           <div class="edit-app-sum-right">
-            <span id="edit-app-preview-dot" class="edit-app-preview-dot" aria-hidden="true"></span>
+            <span id="edit-app-preview-dot" class="edit-app-preview-dot" data-card-theme="copper" data-card-pattern="none" aria-hidden="true">
+              <img id="edit-app-preview-glyph" class="card-pattern-glyph" alt="" draggable="false" hidden>
+              <img id="edit-app-preview-bg" class="card-bg-img" alt="" draggable="false" hidden>
+              <span id="edit-app-preview-scrim" class="card-bg-scrim" hidden></span>
+            </span>
             <span class="adv-fold-arrow" aria-hidden="true">▾</span>
           </div>
         </summary>

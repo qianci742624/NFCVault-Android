@@ -21,6 +21,75 @@ import {
 
 const SCENE_EXPANDED_KEY = "nfcvault-scene-expanded";
 
+export function renderAutoStepRows(listEl, steps, { onMutate, onRerender } = {}) {
+  if (!listEl) return;
+  listEl.replaceChildren();
+  steps.forEach((step, idx) => {
+    const card = document.createElement("div");
+    card.className = "multi-rec-item";
+
+    const head = document.createElement("div");
+    head.className = "multi-rec-head";
+    const sel = document.createElement("select");
+    for (const opt of AUTO_STEP_TYPES) {
+      const o = document.createElement("option");
+      o.value = opt.value;
+      o.textContent = `步骤 ${idx + 1} · ${opt.label}`;
+      if (opt.value === step.type) o.selected = true;
+      sel.append(o);
+    }
+    sel.addEventListener("change", () => {
+      step.type = sel.value;
+      if (step.type === "ringer_mode" && !["normal", "vibrate", "silent"].includes(step.value1)) {
+        step.value1 = "vibrate";
+      }
+      onRerender?.();
+    });
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "mini-action";
+    del.textContent = "删除";
+    del.disabled = steps.length <= 1;
+    del.addEventListener("click", () => {
+      steps.splice(idx, 1);
+      onRerender?.();
+    });
+    head.append(sel, del);
+
+    const meta = AUTO_STEP_TYPES.find((t) => t.value === step.type) || AUTO_STEP_TYPES[0];
+    let valControl;
+    if (step.type === "ringer_mode") {
+      valControl = document.createElement("select");
+      for (const [v, l] of [["normal", "正常响铃"], ["vibrate", "震动模式"], ["silent", "完全静音（需勿扰权限）"]]) {
+        const o = document.createElement("option");
+        o.value = v;
+        o.textContent = l;
+        if ((step.value1 || "vibrate") === v) o.selected = true;
+        valControl.append(o);
+      }
+      step.value1 = valControl.value;
+      valControl.addEventListener("change", () => { step.value1 = valControl.value; onMutate?.(); });
+    } else {
+      valControl = document.createElement("input");
+      valControl.type = step.type === "volume_media" || step.type === "delay" ? "number" : "text";
+      valControl.placeholder = meta.ph;
+      valControl.value = step.value1 || "";
+      valControl.addEventListener("input", () => { step.value1 = valControl.value; onMutate?.(); });
+    }
+
+    card.append(head, valControl);
+    if (step.type === "broadcast") {
+      const val2 = document.createElement("input");
+      val2.type = "text";
+      val2.placeholder = "可选附加参数 payload（将作为 extra 传入广播）";
+      val2.value = step.value2 || "";
+      val2.addEventListener("input", () => { step.value2 = val2.value; onMutate?.(); });
+      card.append(val2);
+    }
+    listEl.append(card);
+  });
+}
+
 export function createProScenesController(ctx) {
   const {
     el,
@@ -295,72 +364,9 @@ export function createProScenesController(ctx) {
   let autoSteps = [{ type: "volume_media", value1: "50", value2: "" }];
 
   function renderAutoSteps() {
-    const list = el("auto-steps-list");
-    if (!list) return;
-    list.replaceChildren();
-    autoSteps.forEach((step, idx) => {
-      const card = document.createElement("div");
-      card.className = "multi-rec-item";
-
-      const head = document.createElement("div");
-      head.className = "multi-rec-head";
-      const sel = document.createElement("select");
-      for (const opt of AUTO_STEP_TYPES) {
-        const o = document.createElement("option");
-        o.value = opt.value;
-        o.textContent = `步骤 ${idx + 1} · ${opt.label}`;
-        if (opt.value === step.type) o.selected = true;
-        sel.append(o);
-      }
-      sel.addEventListener("change", () => {
-        step.type = sel.value;
-        if (step.type === "ringer_mode" && !["normal", "vibrate", "silent"].includes(step.value1)) {
-          step.value1 = "vibrate";
-        }
-        renderAutoSteps();
-      });
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "mini-action";
-      del.textContent = "删除";
-      del.disabled = autoSteps.length <= 1;
-      del.addEventListener("click", () => {
-        autoSteps.splice(idx, 1);
-        renderAutoSteps();
-      });
-      head.append(sel, del);
-
-      const meta = AUTO_STEP_TYPES.find((t) => t.value === step.type) || AUTO_STEP_TYPES[0];
-      let valControl;
-      if (step.type === "ringer_mode") {
-        valControl = document.createElement("select");
-        for (const [v, l] of [["normal", "正常响铃"], ["vibrate", "震动模式"], ["silent", "完全静音（需勿扰权限）"]]) {
-          const o = document.createElement("option");
-          o.value = v;
-          o.textContent = l;
-          if ((step.value1 || "vibrate") === v) o.selected = true;
-          valControl.append(o);
-        }
-        step.value1 = valControl.value;
-        valControl.addEventListener("change", () => { step.value1 = valControl.value; onInlineFormMutated?.(); });
-      } else {
-        valControl = document.createElement("input");
-        valControl.type = step.type === "volume_media" || step.type === "delay" ? "number" : "text";
-        valControl.placeholder = meta.ph;
-        valControl.value = step.value1 || "";
-        valControl.addEventListener("input", () => { step.value1 = valControl.value; onInlineFormMutated?.(); });
-      }
-
-      card.append(head, valControl);
-      if (step.type === "broadcast") {
-        const val2 = document.createElement("input");
-        val2.type = "text";
-        val2.placeholder = "可选附加参数 payload（将作为 extra 传入广播）";
-        val2.value = step.value2 || "";
-        val2.addEventListener("input", () => { step.value2 = val2.value; onInlineFormMutated?.(); });
-        card.append(val2);
-      }
-      list.append(card);
+    renderAutoStepRows(el("auto-steps-list"), autoSteps, {
+      onMutate: () => onInlineFormMutated?.(),
+      onRerender: renderAutoSteps,
     });
   }
 

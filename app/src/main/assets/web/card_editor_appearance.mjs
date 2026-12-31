@@ -261,36 +261,70 @@ export function createCardEditorAppearance(ctx) {
     updateEditAppearanceDot();
   }
 
-  function updateEditAppearanceDot() {
-    const dot = el("edit-app-preview-dot");
-    if (dot) {
-      if (editBgFile) {
-        dot.style.removeProperty("--card-color");
-        dot.style.background = "";
-        dot.style.backgroundImage = `url("${bgUrlFor(editBgFile)}")`;
-        dot.removeAttribute("data-theme-card");
-        dot.removeAttribute("data-card-theme");
+  function syncCardPreviewSurface(surfaceEl, { bgImg, bgScrim, glyphImg, theme, pattern, glyphSrc, hasBg, bgUrl }) {
+    if (!surfaceEl) return;
+    surfaceEl.classList.toggle("has-custom-bg", hasBg);
+    applyCardThemeVisual(surfaceEl, theme);
+    surfaceEl.dataset.cardPattern = pattern;
+
+    if (bgImg && bgScrim) {
+      if (hasBg && bgUrl) {
+        bgImg.src = bgUrl;
+        bgImg.hidden = false;
+        bgScrim.hidden = false;
+        applyCardBgStyle(surfaceEl, bgImg, bgScrim, editBgStyle, true);
       } else {
-        dot.style.backgroundImage = "";
-        dot.style.background = "";
-        applyCardThemeVisual(dot, editSwatch || "copper");
-        if (!isHexColor(editSwatch)) {
-          dot.dataset.themeCard = editSwatch || "copper";
-        } else {
-          dot.removeAttribute("data-theme-card");
-        }
+        bgImg.removeAttribute("src");
+        bgImg.hidden = true;
+        bgScrim.hidden = true;
+        applyCardBgStyle(surfaceEl, bgImg, bgScrim, null, false);
+      }
+    }
+    if (glyphImg) {
+      if (pattern === "glyph" && !hasBg && glyphSrc) {
+        glyphImg.src = glyphSrc;
+        glyphImg.hidden = false;
+      } else {
+        glyphImg.removeAttribute("src");
+        glyphImg.hidden = true;
+      }
+    }
+  }
+
+  function updateEditAppearanceDot() {
+    const hasBg = Boolean(editBgFile);
+    const theme = editSwatch || "copper";
+    const liveName = (el("edit-name")?.value || "").trim() || "卡片名称";
+    const livePatternText = (el("edit-pattern-text")?.value || "").trim();
+    const pattern = normalizeCardPattern(editPattern);
+    const bgUrl = hasBg ? bgUrlFor(editBgFile) : "";
+
+    let glyphSrc = "";
+    if (pattern === "glyph" && !hasBg) {
+      try {
+        glyphSrc = getGlyphBitmapUrl(
+          resolveCardGlyph({ name: liveName, patternText: livePatternText }),
+          theme,
+          false
+        ) || "";
+      } catch (err) {
+        logError("edit.previewGlyph", err);
       }
     }
 
-    const preview = el("edit-live-card-preview");
-    if (!preview) return;
-    const hasBg = Boolean(editBgFile);
-    const liveName = (el("edit-name")?.value || "").trim() || "卡片名称";
-    const livePatternText = (el("edit-pattern-text")?.value || "").trim();
-    const pat = normalizeCardPattern(editPattern);
-    preview.classList.toggle("has-custom-bg", hasBg);
-    applyCardThemeVisual(preview, editSwatch || "copper");
-    preview.dataset.cardPattern = pat;
+    const commonState = { theme, pattern, glyphSrc, hasBg, bgUrl };
+    syncCardPreviewSurface(el("edit-app-preview-dot"), {
+      ...commonState,
+      bgImg: el("edit-app-preview-bg"),
+      bgScrim: el("edit-app-preview-scrim"),
+      glyphImg: el("edit-app-preview-glyph"),
+    });
+    syncCardPreviewSurface(el("edit-live-card-preview"), {
+      ...commonState,
+      bgImg: el("edit-live-bg-img"),
+      bgScrim: el("edit-live-bg-scrim"),
+      glyphImg: el("edit-live-glyph"),
+    });
 
     const nameEl = el("edit-live-card-name");
     if (nameEl) nameEl.textContent = liveName;
@@ -299,46 +333,6 @@ export function createCardEditorAppearance(ctx) {
     if (metaEl) {
       const badgeText = el("edit-kind-badge")?.textContent || "NFC";
       metaEl.textContent = hasBg ? `${badgeText} · 自定义卡面（点此调构图）` : `${badgeText} · 实时卡面预览`;
-    }
-
-    const bgImg = el("edit-live-bg-img");
-    const bgScrim = el("edit-live-bg-scrim");
-    const glyphImg = el("edit-live-glyph");
-    if (bgImg && bgScrim) {
-      if (hasBg) {
-        bgImg.src = bgUrlFor(editBgFile);
-        bgImg.hidden = false;
-        bgScrim.hidden = false;
-        applyCardBgStyle(preview, bgImg, bgScrim, editBgStyle, true);
-      } else {
-        bgImg.removeAttribute("src");
-        bgImg.hidden = true;
-        bgScrim.hidden = true;
-        applyCardBgStyle(preview, bgImg, bgScrim, null, false);
-      }
-    }
-    if (glyphImg) {
-      if (pat === "glyph" && !hasBg) {
-        try {
-          const glyphSrc = getGlyphBitmapUrl(
-            resolveCardGlyph({ name: liveName, patternText: livePatternText }),
-            editSwatch || "copper",
-            false
-          );
-          if (glyphSrc) {
-            glyphImg.src = glyphSrc;
-            glyphImg.hidden = false;
-          } else {
-            glyphImg.hidden = true;
-          }
-        } catch (err) {
-          logError("edit.previewGlyph", err);
-          glyphImg.hidden = true;
-        }
-      } else {
-        glyphImg.removeAttribute("src");
-        glyphImg.hidden = true;
-      }
     }
   }
 

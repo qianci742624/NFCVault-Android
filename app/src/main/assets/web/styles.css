@@ -1156,19 +1156,22 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
 }
 
 .wallet-card.has-custom-bg,
-.focus-card.has-custom-bg {
+.focus-card.has-custom-bg,
+.edit-app-preview-dot.has-custom-bg {
   background: transparent;
   color: #ffffff;
   border-color: transparent;
 }
 
 .wallet-card.has-custom-bg::before,
-.focus-card.has-custom-bg::before {
+.focus-card.has-custom-bg::before,
+.edit-app-preview-dot.has-custom-bg::before {
   display: none;
 }
 
 .wallet-card.has-custom-bg .card-bg-scrim,
-.focus-card.has-custom-bg .card-bg-scrim {
+.focus-card.has-custom-bg .card-bg-scrim,
+.edit-app-preview-dot.has-custom-bg .card-bg-scrim {
   display: block;
 }
 
