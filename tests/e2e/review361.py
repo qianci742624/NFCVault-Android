@@ -79,7 +79,7 @@ for label,read,change in cases:
      (label+'不改不弹窗','',read+"direct();return ["+opened+",jobs[0]?.bytes===item.ndefBase64]",[False,True])
     ]
 editor="q('#edit-form').requestSubmit();"
-for label,data,change in [('名片',init("vcard",vcard,vc),"edit('edit-vc-name','Amy');"),('多记录',init("text","First",multi),"edit('edit-text','Next');")]:
+for label,data,change in [('名片',init("vcard",vcard,vc),"edit('rc-vc-name','Amy');"),('多记录',init("text","First",multi),"edit('input-text','Next');")]:
     checks += [
       (label+'编辑先确认',data,openEdit+change+editor+"return ["+opened+",db[0].name]",[True,'A']),
       (label+'编辑取消',data,openEdit+change+editor+"tap('#task-cancel');return [db[0].name,q('#edit-name').value]",['A','changed']),
@@ -92,7 +92,7 @@ for label,kind,content,raw,expected in [
  ('网址包含包名样式文字','url','https://example.invalid/android.com:pkgcom.example.app',record(0xd1,b'U',b'\x04example.invalid/android.com:pkgcom.example.app'),'url'),
  ('标准应用记录','url',link,aar,'url')
 ]:
-    checks.append((label,init(kind,content,raw),openEdit+"""return [['text','url','vcard'].find(t=>!q('#edit-group-'+t).hidden),q('#edit-aar').value]""",[expected,'org.example.demo' if label=='标准应用记录' else '']))
+    checks.append((label,init(kind,content,raw),openEdit+"""return [[['text','group-text'],['url','group-url'],['vcard','group-scene-vcard']].find(([,id])=>!q('#'+id).hidden)?.[0],q('#edit-aar').value]""",[expected,'org.example.demo' if label=='标准应用记录' else '']))
 for ident,want in [('04:01:02:03','04:01:02:03'),('04-01-02-03','04:01:02:03'),('04 01 02 03','04:01:02:03'),('04010203040506','04:01:02:03:04:05:06'),('04010203040506070809','04:01:02:03:04:05:06:07:08:09'),('04:01:02:03Z',None),('04:01/02:03',None),('04:01:02:03:04',None)]:
     checks.append(('手填'+ident,'',"""tap('[data-tab=read]');await wait(300);tap('[data-kind=uid]');edit('input-uid',"""+json.dumps(ident)+""");save();return db[2]?.uid||null""",want))
 onlyOrg="BEGIN:VCARD\r\nVERSION:3.0\r\nORG:Studio\r\nEND:VCARD"
@@ -106,8 +106,8 @@ checks += [
 # AAR with an explicit ID field. Do not mistake the ID for a package prefix.
 aarId=record(0x91,b'U',b'\x04'+link[8:].encode())+bytes([0x5c,15,16,3])+b'android.com:pkg'+b'abc'+b'org.example.demo'
 checks += [('含记录ID的应用卡',init('url',link,aarId),openEdit+"return q('#edit-aar').value",'org.example.demo')]
-checks.append(('主动清空全部名片字段仍拦截',init("vcard",vcard,vc),openEdit+"edit('edit-vc-name','');edit('edit-vc-phone','');"+editor+"return ["+opened+",db[0].name]",[False,'A']))
-checks.append(('普通文本仅改正文直接保存','',openEdit+"edit('edit-text','Hello');"+editor+"return ["+opened+",db[0].payloadText]",[False,'Hello']))
+checks.append(('主动清空全部名片字段仍拦截',init("vcard",vcard,vc),openEdit+"edit('rc-vc-name','');edit('rc-vc-phone','');"+editor+"return ["+opened+",db[0].name]",[False,'A']))
+checks.append(('普通文本仅改正文直接保存','',openEdit+"edit('input-text','Hello');"+editor+"return ["+opened+",db[0].payloadText]",[False,'Hello']))
 setup=setup.replace('if(k==="getCardsJson")','if(k==="encodeMultiNdef")return b64("BT");if(k==="getCardsJson")')
 person=r'Doe, Jane; QA\Lab'
 escaped=r'Doe\, Jane\; QA\\Lab'
@@ -120,12 +120,12 @@ oob=bytes([71,0,6,5,4,3,2,1,62,9])+btname.encode()
 bt=init('bluetooth','01:02:03:04:05:06',record(0xd2,b'application/vnd.bluetooth.ep.oob',oob))+"Object.assign(db[0],{btName:'A'.repeat(61),btMac:'01:02:03:04:05:06'});window.btSource=db[0].ndefBase64;"
 checks += [
  ('读页名片标点','',sc+"return q('#rc-vc-name').value",person),
- ('编辑页名片标点',ed,openEdit+"return q('#edit-vc-name').value",person),
- ('改电话传给编码器的姓名',ed,openEdit+"edit('edit-vc-phone','222');"+editor+"return calls.find(a=>a[0]==='encodeVcard')?.[1]",person),
+ ('编辑页名片标点',ed,openEdit+"return q('#rc-vc-name').value",person),
+ ('改电话传给编码器的姓名',ed,openEdit+"edit('rc-vc-phone','222');"+editor+"return calls.find(a=>a[0]==='encodeVcard')?.[1]",person),
  ('名片未改直写原字节','',sc+"direct();return jobs[0]?.bytes===item.ndefBase64",True),
  ('历史蓝牙仅改卡名',bt,openEdit+editor+"return [db[0].name,db[0].btName.length,btSource===db[0].ndefBase64]",['changed',61,True]),
- ('蓝牙改为66字节仍拦截',bt,openEdit+"edit('edit-bt-name','设备'.repeat(11));"+editor+"return [db[0].name,db[0].btName.length]",['A',61]),
- ('蓝牙改为60字节成功',bt,openEdit+"edit('edit-bt-name','设备'.repeat(10));"+editor+"return [db[0].name,db[0].btName.length]",['changed',20]),
+ ('蓝牙改为66字节仍拦截',bt,openEdit+"edit('tpl-bt-devname','设备'.repeat(11));"+editor+"return [db[0].name,db[0].btName.length]",['A',61]),
+ ('蓝牙改为60字节成功',bt,openEdit+"edit('tpl-bt-devname','设备'.repeat(10));"+editor+"return [db[0].name,db[0].btName.length]",['changed',20]),
 ]
 with serve_web_assets() as server:
     with sync_playwright() as pw:

@@ -91,14 +91,14 @@ fake='https://example.org/path?note=AAR:org.example.fake'
 fakeUrl=init('url',fake,record(0xd1,b'U',b'\x04'+fake[8:].encode()))
 checks+=[
  ('网址含AAR文字',fakeUrl,openEdit+"return q('#edit-aar').value",''),
- ('只改网址不附加假应用',fakeUrl,openEdit+"edit('edit-url','https://example.org/b');"+editor+"return [db[0].aarPkg,calls.some(c=>c[0]==='encodeMultiNdef')]",['',False]),
+ ('只改网址不附加假应用',fakeUrl,openEdit+"edit('input-url','https://example.org/b');"+editor+"return [db[0].aarPkg,calls.some(c=>c[0]==='encodeMultiNdef')]",['',False]),
  ('真实应用记录',init('url',link,aar),openEdit+"return q('#edit-aar').value",'org.example.demo'),
  ('旧卡无字节保留摘要回填',"Object.assign(db[0],{kind:'url',summary:'https://example.org/ · AAR:org.example.legacy',payloadText:'https://example.org/',ndefBase64:''});",openEdit+"return q('#edit-aar').value",'org.example.legacy'),
 ]
 oldBt=bt+"db[0].btName='Desk';"
 for mac,valid in [('AB:CD:01:23:45:67Z',False),('AB/CD/01/23/45/67',False),('ab-cd-01-23-45-67',True),('ABCD01234567',True)]:
     checks += [
-    ('蓝牙编辑 '+mac,oldBt,openEdit+"edit('edit-bt-mac',"+json.dumps(mac)+");"+editor+"return [db[0].btMac,calls.some(c=>c[0]==='encodeMultiNdef')]",['AB:CD:01:23:45:67' if valid else '01:02:03:04:05:06',valid]),
+    ('蓝牙编辑 '+mac,oldBt,openEdit+"edit('tpl-bt-mac',"+json.dumps(mac)+");"+editor+"return [db[0].btMac,calls.some(c=>c[0]==='encodeMultiNdef')]",['AB:CD:01:23:45:67' if valid else '01:02:03:04:05:06',valid]),
     ('蓝牙新建 '+mac,'',"""tap('[data-tab=read]');await wait(330);tap('[data-inline-scene="bt-oob"]');q('#tpl-bt-mac').value="""+json.dumps(mac)+";save();return [db.length,calls.some(c=>c[0]==='encodeMultiNdef')]",[3 if valid else 2,valid])]
 vBack="tap('[data-kind=url]');tap('[data-inline-scene=vcard]');"
 savedRaw="save();return [db.length,db[2]?.ndefBase64===item.ndefBase64]"

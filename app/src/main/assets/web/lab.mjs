@@ -316,6 +316,7 @@ export function createLabController(ctx) {
     shouldRememberTemplateDraft,
     onInlineFormMutated,
     setFormStatus,
+    getActiveNameInput,
     stopProTools,
   } = ctx;
 
@@ -445,7 +446,7 @@ export function createLabController(ctx) {
     };
   }
 
-  function buildLabTemplateCard(overrideName = "") {
+  function buildLabTemplateCard(overrideName = "", opts = {}) {
     const rawInput = (el("lab-tpl-url")?.value || "").trim();
     if (!rawInput) {
       setFormStatus?.("请先粘贴分享链接或分享口令", true);
@@ -458,8 +459,14 @@ export function createLabController(ctx) {
       showToast("未识别到有效链接，请检查输入", true);
       return null;
     }
-    const manualName = String(overrideName || el("card-name")?.value || "").trim();
-    const name = manualName || resolved.extractedTitle || resolved.defaultName;
+    const activeNameEl = getActiveNameInput ? getActiveNameInput() : el("card-name");
+    const manualName = opts.explicitName !== undefined
+      ? String(opts.explicitName || "").trim()
+      : String(overrideName || activeNameEl?.value || "").trim();
+    const allowAutoReplaceTitle = Boolean(opts.replaceTitleWhenUnchanged && manualName && manualName === opts.initialEditName);
+    const name = (allowAutoReplaceTitle && resolved.extractedTitle)
+      ? resolved.extractedTitle
+      : (manualName || resolved.extractedTitle || resolved.defaultName);
     const b64 = resolved.aarPkg
       ? (bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "url", value1: resolved.finalUri }]), resolved.aarPkg) || "")
       : (bridge?.encodeNdef?.("url", resolved.finalUri, "") || "");
@@ -472,16 +479,18 @@ export function createLabController(ctx) {
     if (pendingMusicMetaByCardId.size > 16) pendingMusicMetaByCardId.clear();
     pendingMusicMetaByCardId.set(cardId, {
       sourceHttpsUrl: resolved.sourceHttpsUrl || "",
-      canUpdateTitle: !manualName && !resolved.extractedTitle,
+      canUpdateTitle: (!manualName && !resolved.extractedTitle) || (allowAutoReplaceTitle && !resolved.extractedTitle),
       initialName: name,
       canUpgradeLink: !resolved.directScheme,
       originalPayload: resolved.finalUri,
       usedDefaultTheme: !hasExplicitDefaultCardColor(),
+      replaceExistingCover: Boolean(opts.replaceExistingCover),
     });
     return {
       id: cardId,
       name,
       kind: "url",
+      sceneKind: "music-tpl",
       summary: resolved.finalUri,
       theme: hasExplicitDefaultCardColor() ? getDefaultCardColor() : resolved.theme,
       pattern: getDefaultCardPattern(),
@@ -724,8 +733,8 @@ export function createLabController(ctx) {
 
   const pendingCoversByUrl = new Map();
 
-  function maybeFetchMusicCover(card, sourceHttpsUrl = "", candidateCardId = "") {
-    const want = Boolean(el("lab-tpl-fetch-cover")?.checked);
+  function maybeFetchMusicCover(card, sourceHttpsUrl = "", candidateCardId = "", opts = {}) {
+    const want = opts.force === true || Boolean(el("lab-tpl-fetch-cover")?.checked);
     const lookupKey = (candidateCardId && pendingMusicMetaByCardId.has(candidateCardId))
       ? candidateCardId
       : (card?.id && pendingMusicMetaByCardId.has(card.id) ? card.id : "");
@@ -736,6 +745,7 @@ export function createLabController(ctx) {
       canUpgradeLink: false,
       originalPayload: card?.payloadText || "",
       usedDefaultTheme: false,
+      replaceExistingCover: false,
     };
     if (lookupKey) pendingMusicMetaByCardId.delete(lookupKey);
     const rawCandidate = String(sourceHttpsUrl || meta.sourceHttpsUrl || "").trim();
@@ -752,6 +762,7 @@ export function createLabController(ctx) {
       canUpgradeLink: Boolean(meta.canUpgradeLink),
       originalPayload: String(meta.originalPayload || card.payloadText || ""),
       usedDefaultTheme: Boolean(meta.usedDefaultTheme),
+      replaceExistingCover: Boolean(opts.replaceExistingCover || meta.replaceExistingCover),
     });
     pendingCoversByUrl.set(url, queue);
     try {
@@ -797,10 +808,13 @@ export function createLabController(ctx) {
 
       let mutated = false;
       let bgApplied = false;
+      let replacedOldBg = "";
+      let activeHceRefresh = null;
       const ok = commitCards((draft) => {
         const c = draft.find((x) => x.id === pending.cardId);
         if (!c) return draft;
-        if (newBgFile && (!c.bgImage || c.bgImage === newBgFile)) {
+        if (newBgFile && (!c.bgImage || c.bgImage === newBgFile || pending.replaceExistingCover)) {
+          if (c.bgImage && c.bgImage !== newBgFile) replacedOldBg = c.bgImage;
           c.bgImage = newBgFile;
           c.bgStyle = { opacity: 100, scale: 100, scrim: 35, blur: 0, posX: 50, posY: 50 };
           bgApplied = true;
@@ -814,8 +828,7 @@ export function createLabController(ctx) {
           upgraded?.directScheme &&
           upgradedB64 &&
           c.kind === "url" &&
-          c.payloadText === pending.originalPayload &&
-          c.id !== hwState.activeHceId
+          c.payloadText === pending.originalPayload
         ) {
           c.payloadText = upgraded.finalUri;
           c.summary = upgraded.finalUri;
@@ -824,11 +837,17 @@ export function createLabController(ctx) {
           if (pending.usedDefaultTheme && c.theme === "alipay" && upgraded.theme && upgraded.theme !== "alipay") {
             c.theme = upgraded.theme;
           }
+          if (c.id === hwState.activeHceId) {
+            activeHceRefresh = { id: c.id, name: c.name || "NFC 贴纸", b64: upgradedB64 };
+          }
           mutated = true;
         }
         if (mutated) c.updatedAt = Date.now();
         return draft;
-      }, { silent: true });
+      }, { silent: true, candidateImagesToClean: replacedOldBg ? [replacedOldBg] : [] });
+      if (ok && activeHceRefresh) {
+        bridge?.activateHceCard?.(activeHceRefresh.id, activeHceRefresh.name, activeHceRefresh.b64);
+      }
 
       if (newBgFile && (!ok || !bgApplied)) {
         try { bridge?.deleteCardImage?.(newBgFile); } catch (err) { logError("lab.cleanupUnusedCover", err); }
@@ -873,6 +892,7 @@ export function createLabController(ctx) {
     clearTemplateForm,
     buildMusicCard: buildLabTemplateCard,
     maybeFetchMusicCover,
+    updateMusicPreview,
     resolveMusicCardTarget,
   };
 }

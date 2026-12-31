@@ -74,7 +74,7 @@ for name,kind,value in [('换行','text','Hi\r\nThere'),('空格','text','  Hi  
     import json
     init="Object.assign(db[0],{kind:'"+kind+"',payloadText:"+json.dumps(value)+",summary:"+json.dumps(value)+",ndefBase64:b64('original')});"
     checks.append((name+'仅改卡名',init,openEdit+"""q('#edit-form').requestSubmit();return [db[0].name,db[0].ndefBase64===b64('original'),db[0].payloadText]""",['changed',True,value]))
-checks.append(('编辑新正文','',openEdit+r"""edit('edit-text','One\nTwo');q('#edit-form').requestSubmit();return [db[0].payloadText,atob(db[0].ndefBase64).slice(7)]""",["One\nTwo","One\nTwo"]))
+checks.append(('编辑新正文','',openEdit+r"""edit('input-text','One\nTwo');q('#edit-form').requestSubmit();return [db[0].payloadText,atob(db[0].ndefBase64).slice(7)]""",["One\nTwo","One\nTwo"]))
 for name,value,want in [
  ('完整网址带括号','https://example.invalid/A_(B)','https://example.invalid/A_(B)'),
  ('深链含嵌套网址','demo://open?next=https://example.invalid/path','demo://open?next=https://example.invalid/path'),
@@ -82,7 +82,7 @@ for name,value,want in [
 ]:
  init="Object.assign(db[0],{kind:'url',payloadText:'https://example.invalid/',summary:'https://example.invalid/'});"
  checks.append((name+'新建','',"""tap('[data-tab=read]');await wait(300);edit('input-url',"""+json.dumps(value)+""");direct();return got()""",want))
- checks.append((name+'编辑',init,openEdit+"edit('edit-url',"+json.dumps(value)+");q('#edit-form').requestSubmit();return db[0].payloadText",want))
+ checks.append((name+'编辑',init,openEdit+"edit('input-url',"+json.dumps(value)+");q('#edit-form').requestSubmit();return db[0].payloadText",want))
 checks.append(('窄屏多行输入','',r"""await readSample('text','Hi\nHello');const f=q('#input-text'),r=f.getBoundingClientRect();return r.width>0&&r.right<=innerWidth&&r.left>=0&&f.scrollHeight<=f.clientHeight+1""",True))
 # Extra fidelity checks use fixed NDEF wire records for the input, not the encoder stub.
 import base64, json

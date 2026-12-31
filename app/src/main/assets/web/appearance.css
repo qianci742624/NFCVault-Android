@@ -1,5 +1,5 @@
 /* Shared corner sizes and inset groups, in CSS pixels at Android device density. */
-:root { --group:24px; --panel:26px; --inner:20px; --alert:26px; --r-card:var(--panel); }
+:root { --group:24px; --panel:26px; --inner:18px; --control:14px; --alert:26px; --r-card:var(--panel); }
 html { -webkit-text-size-adjust:100%; text-size-adjust:100%; }
 body,button,input,select,textarea { font-family:var(--font-sans); }
 button { -webkit-tap-highlight-color:transparent; }
@@ -117,9 +117,9 @@ button { -webkit-tap-highlight-color:transparent; }
 #edit-sheet .sheet-head h3 { order:-1; margin:0; font-size:1.0625rem; }
 #edit-sheet .sheet-head { align-items:center; }
 #edit-sheet .sheet-handle { width:36px; height:4px; background:var(--hairline-strong); }
-#edit-sheet :where(input:not([type=checkbox]):not(#edit-pattern-text), textarea) { border-color:transparent; box-shadow:none; border-radius:16px; }
+#edit-sheet :where(input:not([type=checkbox]):not(#edit-pattern-text), textarea, select) { border-color:transparent; box-shadow:none; border-radius:var(--control); }
 #edit-sheet :where(input:not(#edit-pattern-text), textarea):focus-visible { outline:2px solid var(--accent); }
-#edit-sheet :is(.btn-soft,.btn-primary,.btn-ghost,.btn-danger) { border-radius:24px; box-shadow:none; }
+#edit-sheet :is(.btn-soft,.btn-primary,.btn-ghost,.btn-danger) { border-radius:var(--r-pill); box-shadow:none; }
 #edit-backdrop { background:rgba(15,18,26,.24); }
 .wallet-card.same-tone:not(.has-custom-bg) { background: color-mix(in srgb, var(--card-color, #32618c) 91%, #000000); }
 .wallet-card.is-armed,.wallet-card.is-dragging { opacity:1; }
@@ -173,7 +173,7 @@ button { -webkit-tap-highlight-color:transparent; }
 input:not([type="checkbox"]):not([type="range"]),
 textarea,
 select {
-  border-radius: 18px;
+  border-radius: var(--control);
 }
 
 /* Smooth 7-stop eased pure vertical fade on topbar & detail header (zero banding) */
@@ -554,8 +554,8 @@ html, body {
   width: 100%;
   height: 42px;
   padding: 0 14px;
-  border-radius: 16px;
-  background: var(--well);
+  border-radius: var(--control);
+  background: var(--surface);
   border: 1px solid var(--hairline-strong);
   color: var(--text);
   font-size: 0.84375rem;

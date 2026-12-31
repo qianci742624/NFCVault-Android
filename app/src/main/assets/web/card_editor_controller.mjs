@@ -1,24 +1,45 @@
 /**
- * card_editor_controller.mjs — Card Edit Sheet Coordinator, Card Actions, Delete Motion & Context Menu.
- * Unidirectional DAG Level 2 (appearance & scene sub-controllers split in v3.4.0 build 401).
+ * card_editor_controller.mjs — Unified Card Edit Sheet Coordinator, Card Actions, Delete Motion & Context Menu.
+ * Mounts the single #unified-card-builder shared with the Read Page so editing and creation share
+ * one identical UI, validation, encoding, and async media-resolution pipeline (v3.4.0 build 403).
  */
 import { bridge, hwState } from "./nfc.mjs";
 import { logError, setBinaryStatus } from "./storage.mjs";
-import { resolveCardUrl } from "./lab.mjs";
-import { summarizeAutoSteps } from "./pro_pure.mjs";
 import { createCardEditorAppearance } from "./card_editor_appearance.mjs";
-import { createCardEditorScenes } from "./card_editor_scenes.mjs";
+import {
+  hydrateUnifiedBuilderForCard,
+  resolveEditedCardSubmission,
+} from "./card_editor_form.mjs";
 import {
   generateCardId,
-  isValidAndroidPackage,
+  inferBuilderKindForCard,
   kindLabel,
   ndefChangeWarning,
-  normalizeBluetoothMac,
   normalizeTagUid,
   repairCardPayloadFromNdef,
   resolveEditableCardModel,
-  validateBluetoothDeviceName,
 } from "./app_state.mjs";
+
+const BUILDER_KIND_BADGES = Object.freeze({
+  url: "URL",
+  text: "TEXT",
+  wifi: "WI-FI",
+  uid: "UID",
+  "app-launch": "APP",
+  "music-tpl": "影音",
+  "car-nav": "导航",
+  "bt-oob": "蓝牙",
+  "smart-home": "家居",
+  "auto-task": "任务",
+  vcard: "名片",
+  "quick-link": "链接",
+  "move-car": "联系",
+  "pay-link": "付款",
+  "ice-card": "ICE",
+  "print-tag": "3D",
+  __multi__: "复合",
+  __raw__: "NDEF",
+});
 
 export function createCardEditorController(ctx) {
   const {
@@ -46,15 +67,16 @@ export function createCardEditorController(ctx) {
     selectSplitTab,
     showShareQr,
     openColorPicker,
+    getReadCtrl,
+    getLabCtrl,
     getProToolsCtrl,
   } = ctx;
 
-  let editModeType = "url";
-  let editInitialAar = "";
-  let editInitialBt = null;
-  let editInitialVcard = null;
-  let editInitialWifi = null;
-  let editInitialPayload = "";
+  let editActiveKind = "url";
+  let editInitialKind = "url";
+  let editInitialName = "";
+  let editInitialState = { wifi: null, payload: "", aar: "", bt: null, vcard: null, sceneSig: "" };
+  let readDraftSnapshot = null;
   let cardMenuCardId = "";
   let cardMenuOpenedAt = 0;
   const deletingCardIds = new Set();
@@ -73,27 +95,108 @@ export function createCardEditorController(ctx) {
     openColorPicker,
   });
 
-  const scenesCtrl = createCardEditorScenes({
-    el,
-    emitHaptic,
-    getEditModeType: () => editModeType,
-    setEditStatus,
-    setEditSwatch: appearanceCtrl.setEditSwatch,
-    updateEditAppearanceDot: appearanceCtrl.updateEditAppearanceDot,
-  });
+  function syncEditMoreSummary() {
+    const uidVal = (el("edit-uid")?.value || "").trim();
+    const grpVal = (el("edit-group")?.value || "").trim();
+    const aarVal = (el("edit-aar")?.value || "").trim();
+    const showAar = editActiveKind === "url" || editActiveKind === "music-tpl";
+    if (el("edit-aar-wrap")) el("edit-aar-wrap").hidden = !showAar;
+    const parts = [];
+    if (editActiveKind !== "uid" && uidVal) parts.push("UID");
+    if (grpVal) parts.push(`#${grpVal}`);
+    if (showAar && aarVal) parts.push("AAR");
+    if (el("edit-more-fields-summary")) {
+      el("edit-more-fields-summary").textContent = parts.length
+        ? `已填：${parts.join(" · ")}`
+        : (editActiveKind === "uid" ? "分组标签等可选属性" : "卡号 UID、分组标签与可选包名");
+    }
+  }
+
+  function syncEditUidSlot() {
+    const uidGroup = el("edit-uid-group");
+    const uidPrimarySlot = el("edit-uid-primary-slot");
+    const moreFieldsBody = el("edit-more-fields-body");
+    if (!uidGroup || !uidPrimarySlot || !moreFieldsBody) return;
+    if (editActiveKind === "uid") uidPrimarySlot.append(uidGroup);
+    else moreFieldsBody.prepend(uidGroup);
+  }
+
+  function parkSpecialEditGroups() {
+    const parking = el("edit-special-parking");
+    for (const id of ["edit-group-multi", "edit-group-raw"]) {
+      const node = el(id);
+      if (node) {
+        node.hidden = true;
+        if (parking) parking.append(node);
+      }
+    }
+  }
+
+  function mountUnifiedBuilderIntoEdit() {
+    const builder = el("unified-card-builder");
+    const editSlot = el("edit-builder-slot");
+    const nameSlot = el("builder-name-slot");
+    const readNameGroup = el("read-name-group");
+    const readNameParking = el("read-name-parking");
+    const editNameGroup = el("edit-name-group");
+    if (builder && editSlot && builder.parentElement !== editSlot) editSlot.append(builder);
+    if (readNameGroup && readNameParking) readNameParking.append(readNameGroup);
+    if (editNameGroup && nameSlot) nameSlot.append(editNameGroup);
+  }
+
+  function restoreUnifiedBuilderToRead() {
+    const builder = el("unified-card-builder");
+    const readSlot = el("read-builder-slot");
+    const nameSlot = el("builder-name-slot");
+    const readNameGroup = el("read-name-group");
+    const editNameGroup = el("edit-name-group");
+    const editNameParking = el("edit-name-parking");
+    const uidGroup = el("edit-uid-group");
+    const moreFieldsBody = el("edit-more-fields-body");
+    if (uidGroup && moreFieldsBody) moreFieldsBody.prepend(uidGroup);
+    parkSpecialEditGroups();
+    if (editNameGroup && editNameParking) editNameParking.append(editNameGroup);
+    if (readNameGroup && nameSlot) nameSlot.append(readNameGroup);
+    if (builder && readSlot && builder.parentElement !== readSlot) readSlot.append(builder);
+  }
+
+  function handleBuilderKindChanged(nextKind) {
+    if (!appState.editSheetOpen) return;
+    editActiveKind = nextKind;
+    parkSpecialEditGroups();
+    if (el("edit-kind-badge")) {
+      el("edit-kind-badge").textContent = BUILDER_KIND_BADGES[nextKind] || kindLabel(nextKind);
+    }
+    syncEditUidSlot();
+    syncEditMoreSummary();
+    appearanceCtrl.updateEditAppearanceDot();
+  }
+
+  el("edit-uid")?.addEventListener("input", () => syncEditMoreSummary());
+  el("edit-group")?.addEventListener("input", () => syncEditMoreSummary());
+  el("edit-aar")?.addEventListener("input", () => syncEditMoreSummary());
 
   function openEditSheet(cardId) {
     const card = appState.cards.find((c) => c.id === cardId);
     if (!card) return;
+    if (!appState.editSheetOpen) {
+      readDraftSnapshot = getReadCtrl()?.captureBuilderDraft?.() || null;
+    }
     appState.editingCardId = cardId;
     appState.editSheetOpen = true;
     setEditStatus("", false);
 
     repairCardPayloadFromNdef(card);
     const model = resolveEditableCardModel(card);
-    editModeType = model.mode;
+    const targetKind = inferBuilderKindForCard(card, model);
+    editInitialKind = targetKind;
+    editActiveKind = targetKind;
+    editInitialName = card.name || "";
 
-    el("edit-kind-badge").textContent = (model.mode === "url" && !model.url && model.aarPkg) ? "APP" : kindLabel(model.mode);
+    mountUnifiedBuilderIntoEdit();
+    getProToolsCtrl()?.applySceneGridExpanded?.(false, false);
+
+    el("edit-kind-badge").textContent = BUILDER_KIND_BADGES[targetKind] || kindLabel(model.mode);
     el("edit-name").value = card.name || "";
     el("edit-uid").value = card.uid || "";
     if (el("edit-group")) el("edit-group").value = card.group || "";
@@ -110,91 +213,26 @@ export function createCardEditorController(ctx) {
         b.addEventListener("click", () => {
           if (el("edit-group")) el("edit-group").value = g;
           for (const x of grpChips.querySelectorAll("button")) x.classList.toggle("is-active", x === b);
-          scenesCtrl.syncEditMoreSummary();
+          syncEditMoreSummary();
         });
         grpChips.append(b);
       }
     }
     appearanceCtrl.loadForCard(card);
-
-    el("edit-group-url").hidden = model.mode !== "url";
-    el("edit-group-text").hidden = model.mode !== "text";
-    el("edit-group-wifi").hidden = model.mode !== "wifi";
-    el("edit-group-bt").hidden = model.mode !== "bluetooth";
-    el("edit-group-vcard").hidden = model.mode !== "vcard";
-    if (el("edit-group-auto")) el("edit-group-auto").hidden = model.mode !== "auto";
-    el("edit-group-multi").hidden = model.mode !== "multi";
-    el("edit-group-raw").hidden = model.mode !== "raw";
-
-    editInitialWifi = null;
-    editInitialPayload = "";
-    editInitialAar = "";
-    editInitialBt = null;
-    editInitialVcard = null;
-
-    if (model.mode === "url") {
-      editInitialPayload = model.url || "";
-      editInitialAar = model.aarPkg || "";
-      el("edit-url").value = editInitialPayload;
-      if (el("edit-aar")) el("edit-aar").value = editInitialAar;
-      scenesCtrl.loadForUrlModel(editInitialPayload, editInitialAar);
-    } else if (model.mode === "auto") {
-      scenesCtrl.loadForAutoModel(model.autoSteps);
-    } else if (model.mode === "text") {
-      const val = (card.payloadText && card.payloadText !== card.uid)
-        ? card.payloadText
-        : ((card.summary && card.summary !== card.uid) ? card.summary : "");
-      editInitialPayload = val;
-      el("edit-text").value = val;
-      scenesCtrl.resetNonUrlMode();
-    } else if (model.mode === "wifi") {
-      const initialSsid = card.payloadText || (card.summary || "").replace(/^Wi-Fi\s*·\s*/, "");
-      let initialPass = card.wifiPass || "";
-      if (!initialPass && card.ndefBase64) {
-        try { initialPass = bridge?.extractWifiPass?.(card.ndefBase64) || ""; } catch (err) { logError("app", err); }
-      }
-      editInitialWifi = { ssid: initialSsid, pass: initialPass };
-      el("edit-ssid").value = initialSsid;
-      el("edit-pass").value = initialPass;
-      scenesCtrl.resetNonUrlMode();
-    } else if (model.mode === "bluetooth") {
-      editInitialBt = { mac: model.btMac || "", name: model.btName || "" };
-      if (el("edit-bt-mac")) el("edit-bt-mac").value = editInitialBt.mac;
-      if (el("edit-bt-name")) el("edit-bt-name").value = editInitialBt.name;
-      scenesCtrl.resetNonUrlMode();
-    } else if (model.mode === "vcard") {
-      editInitialVcard = { name: model.vcName || "", phone: model.vcPhone || "", email: model.vcEmail || "", url: model.vcUrl || "" };
-      if (el("edit-vc-name")) el("edit-vc-name").value = editInitialVcard.name;
-      if (el("edit-vc-phone")) el("edit-vc-phone").value = editInitialVcard.phone;
-      if (el("edit-vc-email")) el("edit-vc-email").value = editInitialVcard.email;
-      if (el("edit-vc-url")) el("edit-vc-url").value = editInitialVcard.url;
-      scenesCtrl.resetNonUrlMode();
-    } else if (model.mode === "multi") {
-      const cnt = Array.isArray(card.multiRecords) ? card.multiRecords.length : 0;
-      if (el("edit-multi-summary")) {
-        el("edit-multi-summary").textContent = `${cnt > 0 ? `包含 ${cnt} 条记录` : "复合记录"}${card.aarPkg ? ` · AAR:${card.aarPkg}` : ""}${card.summary ? ` — ${card.summary}` : ""}`;
-      }
-      scenesCtrl.resetNonUrlMode();
-    } else if (model.mode === "raw") {
-      el("edit-raw-summary").textContent = card.summary || "已保存的原始 NDEF 字节数据";
-      scenesCtrl.resetNonUrlMode();
-    } else {
-      scenesCtrl.resetNonUrlMode();
-    }
+    parkSpecialEditGroups();
+    editInitialState = hydrateUnifiedBuilderForCard({
+      targetKind,
+      card,
+      model,
+      el,
+      getReadCtrl,
+      getLabCtrl,
+      getProToolsCtrl,
+    });
 
     el("edit-write-tag").hidden = !card.ndefBase64;
-
-    const uidGroup = el("edit-uid-group");
-    const uidPrimarySlot = el("edit-uid-primary-slot");
-    const moreFieldsBody = el("edit-more-fields-body");
-    if (uidGroup && uidPrimarySlot && moreFieldsBody) {
-      if (model.mode === "uid") {
-        uidPrimarySlot.append(uidGroup);
-      } else {
-        moreFieldsBody.prepend(uidGroup);
-      }
-    }
-    scenesCtrl.syncEditMoreSummary();
+    syncEditUidSlot();
+    syncEditMoreSummary();
 
     const tileBtn = el("edit-set-tile");
     if (tileBtn) {
@@ -206,9 +244,7 @@ export function createCardEditorController(ctx) {
     const uidBtn = el("edit-sim-uid");
     if (card.uid) {
       uidBtn.hidden = false;
-      uidBtn.textContent = card.id === hwState.activeRootCardId
-        ? "当前 UID 已生效（点此还原）"
-        : "Root 模拟";
+      uidBtn.textContent = card.id === hwState.activeRootCardId ? "当前 UID 已生效（点此还原）" : "Root 模拟";
     } else {
       uidBtn.hidden = true;
     }
@@ -229,8 +265,12 @@ export function createCardEditorController(ctx) {
 
   function closeEditSheet(committed = false) {
     appearanceCtrl.resetOnClose(committed);
+    const snap = readDraftSnapshot;
+    readDraftSnapshot = null;
     appState.editSheetOpen = false;
     appState.editingCardId = null;
+    restoreUnifiedBuilderToRead();
+    if (snap) getReadCtrl()?.restoreBuilderDraft?.(snap);
     el("edit-backdrop").classList.remove("is-open");
     el("edit-backdrop").setAttribute("aria-hidden", "true");
     el("edit-sheet").classList.remove("is-open");
@@ -246,126 +286,32 @@ export function createCardEditorController(ctx) {
     const card = appState.cards.find((c) => c.id === appState.editingCardId);
     if (!card) return;
 
-    const newName = el("edit-name").value.trim();
-    if (!newName) { setEditStatus("请输入卡片名称", true); return; }
+    const inputName = el("edit-name").value.trim();
+    if (!inputName && editActiveKind !== "music-tpl") {
+      setEditStatus("请输入卡片名称", true);
+      return;
+    }
 
     const uidRes = normalizeTagUid(el("edit-uid").value, card.ndefBase64 && card.kind !== "uid" ? card.uid : null);
     if (!uidRes.ok) { setEditStatus(uidRes.error, true); return; }
 
-    let newKind = card.kind;
-    let newNdef = card.ndefBase64 || "";
-    let newSummary = card.summary || "";
-    let newPayload = card.payloadText || "";
-    let newWifiPass = card.wifiPass || "";
-    let newAarPkg = card.aarPkg || "";
-    let newBtMac = card.btMac || "";
-    let newBtName = card.btName || "";
-    let newVc = { name: card.vcName || "", phone: card.vcPhone || "", email: card.vcEmail || "", url: card.vcUrl || "" };
-    let newAutoSteps = Array.isArray(card.autoSteps) ? card.autoSteps : undefined;
-
-    if (editModeType === "url") {
-      if (!scenesCtrl.syncCommInputBeforeSubmit()) return;
-      const rawUrl = el("edit-url").value.trim();
-      const parsedUrl = rawUrl === editInitialPayload ? editInitialPayload : resolveCardUrl(rawUrl);
-      const aar = (el("edit-aar")?.value || "").trim();
-      if (!parsedUrl && !aar) { setEditStatus("请至少填写链接或 Android 应用包名 AAR", true); return; }
-      if (aar && !isValidAndroidPackage(aar)) { setEditStatus("应用包名格式有误（如 com.tencent.mm）", true); return; }
-      const changed = parsedUrl !== editInitialPayload || aar !== editInitialAar || !newNdef;
-      if (changed) {
-        const encoded = aar
-          ? (bridge?.encodeMultiNdef?.(JSON.stringify(parsedUrl ? [{ type: "url", value1: parsedUrl }] : []), aar) || "")
-          : (bridge?.encodeNdef?.("url", parsedUrl, "") || "");
-        if (!encoded) { setEditStatus("NDEF 重新编码失败，请检查链接或包名", true); return; }
-        newNdef = encoded;
-      }
-      newKind = "url";
-      newAarPkg = aar;
-      newPayload = parsedUrl;
-      newSummary = parsedUrl ? (aar ? `${parsedUrl} · AAR:${aar}` : parsedUrl) : `启动应用 · ${aar}`;
-    } else if (editModeType === "text") {
-      const input = el("edit-text").value;
-      const text = input === editInitialPayload.replace(/\r\n?/g, "\n") ? editInitialPayload : input;
-      if (!text.trim()) { setEditStatus("文本不能为空", true); return; }
-      if (text !== editInitialPayload || !newNdef) {
-        const encoded = bridge?.encodeNdef?.("text", text, "") || "";
-        if (!encoded) { setEditStatus("文本 NDEF 编码失败，请检查输入内容", true); return; }
-        newNdef = encoded;
-      }
-      newSummary = text;
-      newPayload = text;
-    } else if (editModeType === "wifi") {
-      const ssid = el("edit-ssid").value;
-      const pass = el("edit-pass").value;
-      if (!ssid.trim()) { setEditStatus("Wi-Fi 名称不能为空", true); return; }
-      const unchanged = editInitialWifi && ssid === editInitialWifi.ssid && pass === editInitialWifi.pass;
-      if (!unchanged || !newNdef) {
-        const encoded = bridge?.encodeNdef?.("wifi", ssid, pass) || "";
-        if (!encoded) { setEditStatus("Wi-Fi NDEF 编码失败，请检查名称与密码", true); return; }
-        newNdef = encoded;
-      }
-      newSummary = `Wi-Fi · ${ssid}`;
-      newPayload = ssid;
-      newWifiPass = pass;
-    } else if (editModeType === "bluetooth") {
-      const macRaw = (el("edit-bt-mac")?.value || "").trim();
-      const cleanMac = normalizeBluetoothMac(macRaw);
-      if (cleanMac.length !== 12) { setEditStatus("蓝牙 MAC 地址须为 12 位十六进制（如 AA:BB:CC:DD:EE:FF）", true); return; }
-      const formattedMac = cleanMac.replace(/(..)(?=.)/g, "$1:");
-      const devName = (el("edit-bt-name")?.value || "").trim();
-      const unchanged = editInitialBt && formattedMac === editInitialBt.mac && devName === editInitialBt.name;
-      if (!unchanged || !newNdef) {
-        const btNameCheck = validateBluetoothDeviceName(devName);
-        if (!btNameCheck.ok) { setEditStatus(btNameCheck.error, true); return; }
-        const encoded = bridge?.encodeMultiNdef?.(JSON.stringify([{ type: "bluetooth", value1: cleanMac, value2: devName }]), "") || "";
-        if (!encoded) { setEditStatus("蓝牙 OOB 编码失败", true); return; }
-        newNdef = encoded;
-      }
-      newKind = "bluetooth";
-      newBtMac = formattedMac;
-      newBtName = devName;
-      newPayload = formattedMac;
-      newSummary = `蓝牙配对 · ${devName ? `${devName} (${formattedMac})` : formattedMac}`;
-    } else if (editModeType === "vcard") {
-      const vcName = (el("edit-vc-name")?.value || "").trim();
-      const vcPhone = (el("edit-vc-phone")?.value || "").trim();
-      const vcEmail = (el("edit-vc-email")?.value || "").trim();
-      const vcUrl = (el("edit-vc-url")?.value || "").trim();
-      const unchanged = editInitialVcard && vcName === editInitialVcard.name && vcPhone === editInitialVcard.phone && vcEmail === editInitialVcard.email && vcUrl === editInitialVcard.url;
-      if (!unchanged || !newNdef) {
-        if (!vcName && !vcPhone && !vcEmail && !vcUrl) { setEditStatus("请至少填写一项名片信息", true); return; }
-        const encoded = bridge?.encodeVcard?.(vcName, vcPhone, vcEmail, vcUrl) || "";
-        if (!encoded) { setEditStatus("电子名片编码失败", true); return; }
-        newNdef = encoded;
-        newKind = "vcard";
-        newVc = { name: vcName, phone: vcPhone, email: vcEmail, url: vcUrl };
-        newPayload = [vcName, vcPhone, vcEmail, vcUrl].filter(Boolean).join(" / ");
-        newSummary = newPayload;
-      }
-    } else if (editModeType === "auto") {
-      const validSteps = scenesCtrl.collectValidEditAutoSteps();
-      if (!validSteps.length) { setEditStatus("请至少填写一步有效动作", true); return; }
-      const triggerUri = card.payloadText || `nfcvault://auto/${card.id}`;
-      if (!newNdef) {
-        const encoded = bridge?.encodeNdef?.("url", triggerUri, "") || "";
-        if (!encoded) { setEditStatus("组合任务 NDEF 编码失败", true); return; }
-        newNdef = encoded;
-      }
-      newKind = "auto";
-      newAutoSteps = validSteps;
-      newPayload = triggerUri;
-      newSummary = summarizeAutoSteps(validSteps);
-    } else if (editModeType === "uid") {
-      if (!uidRes.uid) { setEditStatus("纯 UID 卡需要保留卡号", true); return; }
-      newSummary = `静态卡号 · ${uidRes.uid}`;
-    }
-
-    if (editModeType !== "uid" && !String(newNdef || "").trim()) {
-      setEditStatus("NDEF 编码数据为空，已阻止保存", true);
-      return;
-    }
+    const resolved = resolveEditedCardSubmission({
+      card,
+      inputName,
+      uid: uidRes.uid,
+      editActiveKind,
+      editInitialKind,
+      editInitialName,
+      initial: editInitialState,
+      el,
+      setEditStatus,
+      getLabCtrl,
+      getProToolsCtrl,
+    });
+    if (!resolved) return;
 
     const before = card.ndefBase64;
-    const warning = ndefChangeWarning(before, newNdef);
+    const warning = ndefChangeWarning(before, resolved.newNdef);
     if (warning) confirmTask("确认修改卡片", warning, "继续保存", applyEdit, true);
     else applyEdit();
 
@@ -389,8 +335,12 @@ export function createCardEditorController(ctx) {
           const target = draft.find((c) => c.id === editedId);
           if (!target) return draft;
           target.updatedAt = Date.now();
-          target.kind = newKind;
-          target.name = newName;
+          target.kind = resolved.newKind;
+          if (resolved.newSceneKind) target.sceneKind = resolved.newSceneKind;
+          else delete target.sceneKind;
+          if (resolved.newSceneData) target.sceneData = resolved.newSceneData;
+          else delete target.sceneData;
+          target.name = resolved.finalName;
           target.uid = uidRes.uid;
           target.group = (el("edit-group")?.value || "").trim().slice(0, 12);
           target.theme = draftAppearance.swatch;
@@ -398,18 +348,20 @@ export function createCardEditorController(ctx) {
           target.patternText = draftAppearance.patternText;
           target.bgImage = finalBg;
           target.bgStyle = draftAppearance.bgStyle;
-          target.ndefBase64 = newNdef;
-          target.summary = newSummary;
-          target.payloadText = newPayload;
-          target.wifiPass = newWifiPass;
-          target.aarPkg = newAarPkg;
-          target.btMac = newBtMac;
-          target.btName = newBtName;
-          target.vcName = newVc.name;
-          target.vcPhone = newVc.phone;
-          target.vcEmail = newVc.email;
-          target.vcUrl = newVc.url;
-          if (newAutoSteps !== undefined) target.autoSteps = newAutoSteps;
+          target.ndefBase64 = resolved.newNdef;
+          target.summary = resolved.newSummary;
+          target.payloadText = resolved.newPayload;
+          target.wifiPass = resolved.newWifiPass;
+          target.aarPkg = resolved.newAarPkg;
+          target.btMac = resolved.newBtMac;
+          target.btName = resolved.newBtName;
+          target.vcName = resolved.newVc.name;
+          target.vcPhone = resolved.newVc.phone;
+          target.vcEmail = resolved.newVc.email;
+          target.vcUrl = resolved.newVc.url;
+          if (resolved.newMultiRecords !== undefined) target.multiRecords = resolved.newMultiRecords;
+          if (resolved.newAutoSteps !== undefined) target.autoSteps = resolved.newAutoSteps;
+          else delete target.autoSteps;
           return draft;
         },
         { candidateImagesToClean: candidateCleanup, errorMsg: "保存卡片修改失败，已回滚" }
@@ -419,6 +371,9 @@ export function createCardEditorController(ctx) {
       const updated = appState.cards.find((c) => c.id === editedId);
       if (updated && updated.id === hwState.activeHceId && updated.ndefBase64) {
         bridge?.activateHceCard(updated.id, updated.name || "NFC 贴纸", updated.ndefBase64);
+      }
+      if (resolved.pendingMusicCandidateId && updated) {
+        getLabCtrl()?.maybeFetchMusicCover?.(updated, "", resolved.pendingMusicCandidateId, { replaceExistingCover: true });
       }
       renderWallet();
       renderWriteSources();
@@ -841,6 +796,7 @@ export function createCardEditorController(ctx) {
     setEditSwatch: appearanceCtrl.setEditSwatch,
     updateEditAppearanceDot: appearanceCtrl.updateEditAppearanceDot,
     setEditPattern: appearanceCtrl.setEditPattern,
+    handleBuilderKindChanged,
     openEditSheet,
     closeEditSheet,
     triggerCardLocal,

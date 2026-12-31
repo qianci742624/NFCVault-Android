@@ -667,6 +667,54 @@ export function resolveEditableCardModel(card) {
   return { mode: "raw" };
 }
 
+const BUILDER_MEDIA_SCHEME_RE = /^(?:orpheus|qqmusic|spotify|bilibili):/i;
+const BUILDER_MEDIA_HOST_RE = /(?:^|\/\/)(?:[^/]*\.)?(?:music\.163\.com|163cn\.tv|y\.qq\.com|open\.spotify\.com|spotify\.link|bilibili\.com|b23\.tv)(?:[/?#]|$)/i;
+const BUILDER_QUICK_APP_RE = /^(?:alipays?:\/\/platformapi\/startapp|weixin:\/\/scanqrcode|wechat:\/\/)/i;
+const BUILDER_COMM_RE = /^(?:tel|sms|smsto):/i;
+const KNOWN_BUILDER_KINDS = new Set([
+  "url", "text", "wifi", "uid",
+  "app-launch", "music-tpl", "car-nav", "bt-oob", "smart-home",
+  "auto-task", "vcard", "quick-link", "move-car", "pay-link", "ice-card", "print-tag",
+]);
+
+/**
+ * Resolves the Read-Page unified card builder kind/scene for an existing card so
+ * editing opens directly on the exact same form used during creation.
+ */
+export function inferBuilderKindForCard(card, model = null) {
+  const m = model || resolveEditableCardModel(card || {});
+  const savedScene = String(card?.sceneKind || "").trim();
+  if (savedScene && KNOWN_BUILDER_KINDS.has(savedScene)) {
+    const modeCompatible =
+      (m.mode === "url" && ["url", "app-launch", "music-tpl", "car-nav", "smart-home", "quick-link", "move-car", "pay-link"].includes(savedScene)) ||
+      (m.mode === "text" && ["text", "print-tag", "ice-card"].includes(savedScene)) ||
+      (m.mode === "wifi" && savedScene === "wifi") ||
+      (m.mode === "uid" && savedScene === "uid") ||
+      (m.mode === "bluetooth" && savedScene === "bt-oob") ||
+      (m.mode === "vcard" && savedScene === "vcard") ||
+      (m.mode === "auto" && savedScene === "auto-task") ||
+      (m.mode === "multi" && savedScene === "ice-card");
+    if (modeCompatible) return savedScene;
+  }
+  if (m.mode === "auto") return "auto-task";
+  if (m.mode === "bluetooth") return "bt-oob";
+  if (m.mode === "vcard") return "vcard";
+  if (m.mode === "wifi") return "wifi";
+  if (m.mode === "text") return "text";
+  if (m.mode === "uid") return "uid";
+  if (m.mode === "multi") return "__multi__";
+  if (m.mode === "raw") return "__raw__";
+  if (m.mode === "url") {
+    const u = String(m.url || "").trim();
+    const a = String(m.aarPkg || "").trim();
+    if (u && BUILDER_COMM_RE.test(u)) return "move-car";
+    if ((!u && a) || BUILDER_QUICK_APP_RE.test(u)) return "app-launch";
+    if (u && (BUILDER_MEDIA_SCHEME_RE.test(u) || BUILDER_MEDIA_HOST_RE.test(u))) return "music-tpl";
+    return "url";
+  }
+  return "__raw__";
+}
+
 export function computeUidMeta(raw) {
   const parsed = normalizeUidInput(String(raw || ""));
   if (!parsed.ok) return { valid: false, text: parsed.error };

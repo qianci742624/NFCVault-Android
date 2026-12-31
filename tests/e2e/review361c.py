@@ -99,7 +99,7 @@ create="""tap('[data-tab=read]');await wait(320);tap('[data-kind=wifi]');edit('i
 sent="return calls.find(x=>x[0]==='encodeNdef'&&x[1]==='wifi')?.slice(2)"
 checks += [
  ('WiFi仅改卡名',wifi,openEdit+editor+'return [db[0].payloadText,db[0].ndefBase64===original]',[' Desk ',True]),
- ('WiFi改密码不改名称',wifi,openEdit+"edit('edit-pass','new value');"+editor+sent,[' Desk ','new value']),
+ ('WiFi改密码不改名称',wifi,openEdit+"edit('input-pass','new value');"+editor+sent,[' Desk ','new value']),
  ('新建WiFi保留边缘空格','',create+'save();'+sent,[' Desk ',' ABCDEFG ']),
  ('直接写WiFi保留边缘空格','',create+'direct();'+sent,[' Desk ',' ABCDEFG ']),
  ('空白网络名仍拒绝','',create+"edit('input-ssid','  ');save();return db.length",2),

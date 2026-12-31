@@ -16,6 +16,7 @@ import {
   buildPaymentLinkUri,
   buildQuickLinkUri,
   isUnsafeWebOrActionUrl,
+  parseCommCardUri,
   summarizeAutoSteps,
 } from "./pro_pure.mjs";
 
@@ -95,10 +96,13 @@ export function createProScenesController(ctx) {
     el,
     showToast,
     setFormStatus,
+    getActiveNameInput,
     emitHaptic,
     makeCardShell,
     onInlineFormMutated,
   } = ctx;
+
+  const activeNameEl = () => (getActiveNameInput ? getActiveNameInput() : el("card-name"));
 
   function reportSceneError(msg) {
     setFormStatus?.(msg, true);
@@ -148,7 +152,8 @@ export function createProScenesController(ctx) {
     for (const b of el("tpl-app-presets").querySelectorAll("button[data-app-preset]")) {
       b.classList.toggle("is-active", b.dataset.appPreset === key);
     }
-    if (el("card-name")) el("card-name").value = p.name;
+    const nm = activeNameEl();
+    if (nm) nm.value = p.name;
     if (el("tpl-app-uri")) el("tpl-app-uri").value = p.uri;
     if (el("tpl-app-pkg")) el("tpl-app-pkg").value = p.pkg;
     emitHaptic?.(false);
@@ -156,7 +161,7 @@ export function createProScenesController(ctx) {
   });
 
   function buildAppLaunchCard(overrideName = "") {
-    const name = String(overrideName || el("card-name")?.value || "").trim() || "App 快捷启动";
+    const name = String(overrideName || activeNameEl()?.value || "").trim() || "App 快捷启动";
     const uri = (el("tpl-app-uri")?.value || "").trim();
     const pkg = (el("tpl-app-pkg")?.value || "").trim();
     if (!uri && !pkg) {
@@ -234,7 +239,7 @@ export function createProScenesController(ctx) {
     if (!b64) {
       return reportSceneError("导航卡片编码失败");
     }
-    const name = String(overrideName || el("card-name")?.value || "").trim() || `导航 · ${dest || coordsRaw}`;
+    const name = String(overrideName || activeNameEl()?.value || "").trim() || `导航 · ${dest || coordsRaw}`;
     return makeCardShell({
       name,
       kind: "url",
@@ -262,7 +267,7 @@ export function createProScenesController(ctx) {
       return reportSceneError("蓝牙 OOB 编码失败");
     }
     const formattedMac = clean.replace(/(..)(?=.)/g, "$1:");
-    const name = String(overrideName || el("card-name")?.value || "").trim() || (devName ? `蓝牙 · ${devName}` : `蓝牙 ${formattedMac.slice(-5)}`);
+    const name = String(overrideName || activeNameEl()?.value || "").trim() || (devName ? `蓝牙 · ${devName}` : `蓝牙 ${formattedMac.slice(-5)}`);
     return makeCardShell({
       name,
       kind: "bluetooth",
@@ -300,7 +305,7 @@ export function createProScenesController(ctx) {
     if (!b64) {
       return reportSceneError("联系卡片编码失败");
     }
-    const name = String(overrideName || el("card-name")?.value || "").trim() || (moveModeKey === "sms" ? `快捷短信 · ${phone}` : `快捷拨号 · ${phone}`);
+    const name = String(overrideName || activeNameEl()?.value || "").trim() || (moveModeKey === "sms" ? `快捷短信 · ${phone}` : `快捷拨号 · ${phone}`);
     return makeCardShell({
       name,
       kind: "url",
@@ -349,7 +354,7 @@ export function createProScenesController(ctx) {
     if (!b64) {
       return reportSceneError("智能家居卡片编码失败");
     }
-    const name = String(overrideName || el("card-name")?.value || "").trim() || defaultName;
+    const name = String(overrideName || activeNameEl()?.value || "").trim() || defaultName;
     return makeCardShell({
       name,
       kind: "url",
@@ -375,7 +380,8 @@ export function createProScenesController(ctx) {
     if (!btn) return;
     const p = AUTO_PRESETS[btn.dataset.autoPreset];
     if (!p) return;
-    if (el("card-name")) el("card-name").value = p.name;
+    const nm = activeNameEl();
+    if (nm) nm.value = p.name;
     autoSteps = p.steps.map((s) => ({ ...s }));
     renderAutoSteps();
     emitHaptic?.(false);
@@ -397,7 +403,7 @@ export function createProScenesController(ctx) {
   el("auto-test-btn")?.addEventListener("click", () => {
     const valid = collectValidAutoSteps();
     if (!valid.length) return reportSceneError("请至少填写一步有效动作");
-    const title = (el("card-name")?.value || "").trim() || "组合任务测试";
+    const title = (activeNameEl()?.value || "").trim() || "组合任务测试";
     bridge?.runAutomationStepsAsync?.(JSON.stringify(valid), title);
   });
 
@@ -406,7 +412,7 @@ export function createProScenesController(ctx) {
     if (!valid.length) {
       return reportSceneError("请至少填写一步有效动作");
     }
-    const name = String(overrideName || el("card-name")?.value || "").trim() || `组合任务 (${valid.length}步)`;
+    const name = String(overrideName || activeNameEl()?.value || "").trim() || `组合任务 (${valid.length}步)`;
     const id = generateCardId();
     const triggerUri = `nfcvault://auto/${id}`;
     const b64 = bridge?.encodeNdef?.("url", triggerUri, "") || "";
@@ -556,14 +562,12 @@ export function createProScenesController(ctx) {
       note: el("tpl-pay-note")?.value || "",
     });
     if (!built.ok) {
-      const fs = el("form-status");
-      if (fs) { fs.textContent = built.error; fs.dataset.error = "true"; }
-      return null;
+      return reportSceneError(built.error);
     }
     const b64 = bridge?.encodeNdef?.("url", built.uri, "") || "";
     if (!b64) return reportSceneError("付款链接 NDEF 编码失败，请检查链接格式");
     const cfg = PAYMENT_PROVIDER_CONFIG[provider] || PAYMENT_PROVIDER_CONFIG.paypal;
-    const name = String(overrideName || el("card-name")?.value || "").trim() || `${cfg.label} 收款`;
+    const name = String(overrideName || activeNameEl()?.value || "").trim() || `${cfg.label} 收款`;
     return makeCardShell({ name, kind: "url", summary: built.uri, payloadText: built.uri, ndefBase64: b64, theme: "sand" });
   }
 
@@ -572,14 +576,12 @@ export function createProScenesController(ctx) {
     const val = qlModeKey === "social" ? (el("tpl-ql-handle")?.value || "") : (el("tpl-ql-query")?.value || "");
     const built = buildQuickLinkUri(qlModeKey, provider, val);
     if (!built.ok) {
-      const fs = el("form-status");
-      if (fs) { fs.textContent = built.error; fs.dataset.error = "true"; }
-      return null;
+      return reportSceneError(built.error);
     }
     const b64 = bridge?.encodeNdef?.("url", built.uri, "") || "";
     if (!b64) return reportSceneError("快捷链接 NDEF 编码失败，请检查输入");
     const defName = qlModeKey === "social" ? `${provider.toUpperCase()} 主页` : `搜索 · ${val.trim().slice(0, 14)}`;
-    const name = String(overrideName || el("card-name")?.value || "").trim() || defName;
+    const name = String(overrideName || activeNameEl()?.value || "").trim() || defName;
     return makeCardShell({ name, kind: "url", summary: built.uri, payloadText: built.uri, ndefBase64: b64, theme: "glacier" });
   }
 
@@ -591,14 +593,12 @@ export function createProScenesController(ctx) {
       note: el("tpl-ice-note")?.value || "",
     });
     if (!built.ok) {
-      const fs = el("form-status");
-      if (fs) { fs.textContent = built.error; fs.dataset.error = "true"; }
-      return null;
+      return reportSceneError(built.error);
     }
     const b64 = bridge?.encodeMultiNdef?.(JSON.stringify(built.records), "") || "";
     if (!b64) return reportSceneError("紧急信息卡片编码失败");
     const iceName = (el("tpl-ice-name")?.value || "").trim();
-    const name = String(overrideName || el("card-name")?.value || "").trim() || (iceName ? `ICE · ${iceName}` : "紧急联系卡");
+    const name = String(overrideName || activeNameEl()?.value || "").trim() || (iceName ? `ICE · ${iceName}` : "紧急联系卡");
     return makeCardShell({
       name,
       kind: "text",
@@ -625,14 +625,12 @@ export function createProScenesController(ctx) {
       weight: el("tpl-3d-weight")?.value || "",
     });
     if (!built.ok) {
-      const fs = el("form-status");
-      if (fs) { fs.textContent = built.error; fs.dataset.error = "true"; }
-      return null;
+      return reportSceneError(built.error);
     }
     const b64 = bridge?.encodeNdef?.("text", built.text, "") || "";
     if (!b64) return reportSceneError("3D 耗材标签编码失败");
     const defName = (el("tpl-3d-name")?.value || "").trim() || `${el("tpl-3d-material")?.value || "PLA"} 耗材`;
-    const name = String(overrideName || el("card-name")?.value || "").trim() || defName;
+    const name = String(overrideName || activeNameEl()?.value || "").trim() || defName;
     return makeCardShell({
       name,
       kind: "text",
@@ -643,18 +641,278 @@ export function createProScenesController(ctx) {
     });
   }
 
-  function buildInlineSceneCard(sceneKey, overrideName = "") {
-    if (sceneKey === "app-launch") return buildAppLaunchCard(overrideName);
-    if (sceneKey === "car-nav") return buildCarNavCard(overrideName);
-    if (sceneKey === "bt-oob") return buildBtOobCard(overrideName);
-    if (sceneKey === "move-car") return buildMoveCarCard(overrideName);
-    if (sceneKey === "smart-home") return buildSmartHomeCard(overrideName);
-    if (sceneKey === "auto-task") return buildAutoTaskCard(overrideName);
-    if (sceneKey === "pay-link") return buildPayLinkCard(overrideName);
-    if (sceneKey === "quick-link") return buildQuickLinkCard(overrideName);
-    if (sceneKey === "ice-card") return buildIceCard(overrideName);
-    if (sceneKey === "print-tag") return buildPrintTagCard(overrideName);
+  function captureSceneDataForKey(sceneKey) {
+    if (sceneKey === "car-nav") {
+      return { navApp: navAppKey, dest: el("tpl-nav-dest")?.value || "", coords: el("tpl-nav-coords")?.value || "" };
+    }
+    if (sceneKey === "smart-home") {
+      return { homeMode: homeModeKey, scName: el("tpl-home-sc-name")?.value || "", whUrl: el("tpl-home-wh-url")?.value || "" };
+    }
+    if (sceneKey === "pay-link") {
+      return {
+        provider: el("tpl-pay-provider")?.value || "paypal",
+        handle: el("tpl-pay-handle")?.value || "",
+        amount: el("tpl-pay-amount")?.value || "",
+        currency: el("tpl-pay-currency")?.value || "",
+        note: el("tpl-pay-note")?.value || "",
+      };
+    }
+    if (sceneKey === "quick-link") {
+      return {
+        qlMode: qlModeKey,
+        engine: el("tpl-ql-engine")?.value || "google",
+        platform: el("tpl-ql-platform")?.value || "youtube",
+        query: el("tpl-ql-query")?.value || "",
+        handle: el("tpl-ql-handle")?.value || "",
+      };
+    }
+    if (sceneKey === "ice-card") {
+      return {
+        name: el("tpl-ice-name")?.value || "",
+        medical: el("tpl-ice-medical")?.value || "",
+        phone: el("tpl-ice-phone")?.value || "",
+        note: el("tpl-ice-note")?.value || "",
+      };
+    }
+    if (sceneKey === "print-tag") {
+      return {
+        material: el("tpl-3d-material")?.value || "PLA",
+        name: el("tpl-3d-name")?.value || "",
+        brand: el("tpl-3d-brand")?.value || "",
+        color: el("tpl-3d-color")?.value || "",
+        nozzleMin: el("tpl-3d-nozzle-min")?.value || "",
+        nozzleMax: el("tpl-3d-nozzle-max")?.value || "",
+        bedMin: el("tpl-3d-bed-min")?.value || "",
+        bedMax: el("tpl-3d-bed-max")?.value || "",
+        diameter: el("tpl-3d-dia")?.value || "",
+        density: el("tpl-3d-density")?.value || "",
+        weight: el("tpl-3d-weight")?.value || "",
+      };
+    }
     return null;
+  }
+
+  function setNavAppKey(next) {
+    navAppKey = ["amap", "baidu", "apple", "google"].includes(next) ? next : "amap";
+    if (el("tpl-nav-app-seg")) {
+      for (const b of el("tpl-nav-app-seg").querySelectorAll("button[data-nav-app]")) {
+        const on = b.dataset.navApp === navAppKey;
+        b.classList.toggle("is-active", on);
+        b.setAttribute("aria-pressed", String(on));
+      }
+    }
+  }
+
+  function setMoveModeKey(next) {
+    moveModeKey = next === "sms" ? "sms" : "tel";
+    if (el("tpl-move-seg")) {
+      for (const b of el("tpl-move-seg").querySelectorAll("button[data-move-mode]")) {
+        const on = b.dataset.moveMode === moveModeKey;
+        b.classList.toggle("is-active", on);
+        b.setAttribute("aria-pressed", String(on));
+      }
+    }
+    if (el("tpl-move-sms-wrap")) el("tpl-move-sms-wrap").hidden = moveModeKey !== "sms";
+  }
+
+  function setHomeModeKey(next) {
+    homeModeKey = next === "webhook" ? "webhook" : "shortcut";
+    if (el("tpl-home-seg")) {
+      for (const b of el("tpl-home-seg").querySelectorAll("button[data-home-mode]")) {
+        const on = b.dataset.homeMode === homeModeKey;
+        b.classList.toggle("is-active", on);
+        b.setAttribute("aria-pressed", String(on));
+      }
+    }
+    if (el("tpl-home-sc-wrap")) el("tpl-home-sc-wrap").hidden = homeModeKey !== "shortcut";
+    if (el("tpl-home-wh-wrap")) el("tpl-home-wh-wrap").hidden = homeModeKey === "shortcut";
+  }
+
+  function setQlModeKey(next) {
+    qlModeKey = next === "social" ? "social" : "search";
+    if (el("tpl-ql-seg")) {
+      for (const b of el("tpl-ql-seg").querySelectorAll("button[data-ql-mode]")) {
+        const on = b.dataset.qlMode === qlModeKey;
+        b.classList.toggle("is-active", on);
+        b.setAttribute("aria-pressed", String(on));
+      }
+    }
+    if (el("tpl-ql-search-wrap")) el("tpl-ql-search-wrap").hidden = qlModeKey !== "search";
+    if (el("tpl-ql-social-wrap")) el("tpl-ql-social-wrap").hidden = qlModeKey !== "social";
+    updateQuickLinkPreview();
+  }
+
+  const SCENE_INPUT_IDS = [
+    "tpl-app-uri", "tpl-app-pkg",
+    "tpl-nav-dest", "tpl-nav-coords",
+    "tpl-bt-mac", "tpl-bt-devname",
+    "tpl-move-phone", "tpl-move-body",
+    "tpl-home-sc-name", "tpl-home-wh-url",
+    "tpl-pay-provider", "tpl-pay-handle", "tpl-pay-amount", "tpl-pay-currency", "tpl-pay-note",
+    "tpl-ql-engine", "tpl-ql-platform", "tpl-ql-query", "tpl-ql-handle",
+    "tpl-ice-name", "tpl-ice-medical", "tpl-ice-phone", "tpl-ice-note",
+    "tpl-3d-material", "tpl-3d-name", "tpl-3d-brand", "tpl-3d-color",
+    "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max",
+    "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight",
+  ];
+
+  function captureSceneSnapshot() {
+    const values = {};
+    for (const id of SCENE_INPUT_IDS) {
+      if (el(id)) values[id] = el(id).value;
+    }
+    return {
+      values,
+      navAppKey,
+      moveModeKey,
+      homeModeKey,
+      qlModeKey,
+      appPresetKey,
+      autoSteps: autoSteps.map((s) => ({ ...s })),
+      expanded: !el("scene-tpl-grid")?.classList.contains("is-collapsed"),
+    };
+  }
+
+  function restoreSceneSnapshot(snap) {
+    if (!snap) return;
+    for (const [id, val] of Object.entries(snap.values || {})) {
+      if (el(id)) el(id).value = val;
+    }
+    appPresetKey = snap.appPresetKey || "";
+    if (el("tpl-app-presets")) {
+      for (const b of el("tpl-app-presets").querySelectorAll("button[data-app-preset]")) {
+        b.classList.toggle("is-active", Boolean(appPresetKey) && b.dataset.appPreset === appPresetKey);
+      }
+    }
+    setNavAppKey(snap.navAppKey);
+    setMoveModeKey(snap.moveModeKey);
+    setHomeModeKey(snap.homeModeKey);
+    setQlModeKey(snap.qlModeKey);
+    autoSteps = Array.isArray(snap.autoSteps) && snap.autoSteps.length
+      ? snap.autoSteps.map((s) => ({ ...s }))
+      : [{ type: "volume_media", value1: "50", value2: "" }];
+    renderAutoSteps();
+    syncPayLinkFields();
+    updateQuickLinkPreview();
+    updatePrintTagPreview();
+    applySceneGridExpanded(Boolean(snap.expanded), false);
+  }
+
+  function hydrateSceneForCard(sceneKey, card, model = {}) {
+    const d = (card?.sceneData && typeof card.sceneData === "object") ? card.sceneData : {};
+    if (sceneKey === "app-launch") {
+      appPresetKey = "";
+      if (el("tpl-app-presets")) {
+        for (const b of el("tpl-app-presets").querySelectorAll("button[data-app-preset]")) {
+          b.classList.remove("is-active");
+        }
+      }
+      if (el("tpl-app-uri")) el("tpl-app-uri").value = model.url || "";
+      if (el("tpl-app-pkg")) el("tpl-app-pkg").value = model.aarPkg || "";
+      return;
+    }
+    if (sceneKey === "move-car") {
+      const parsed = parseCommCardUri(model.url || card?.payloadText || "");
+      setMoveModeKey(parsed?.mode || "tel");
+      if (el("tpl-move-phone")) el("tpl-move-phone").value = parsed?.phone || "";
+      if (el("tpl-move-body")) el("tpl-move-body").value = parsed?.body || "";
+      return;
+    }
+    if (sceneKey === "bt-oob") {
+      if (el("tpl-bt-mac")) el("tpl-bt-mac").value = model.btMac || "";
+      if (el("tpl-bt-devname")) el("tpl-bt-devname").value = model.btName || "";
+      return;
+    }
+    if (sceneKey === "auto-task") {
+      autoSteps = Array.isArray(model.autoSteps) && model.autoSteps.length
+        ? model.autoSteps.map((s) => ({ ...s }))
+        : [{ type: "volume_media", value1: "50", value2: "" }];
+      renderAutoSteps();
+      return;
+    }
+    if (sceneKey === "car-nav") {
+      setNavAppKey(d.navApp || "amap");
+      if (el("tpl-nav-dest")) el("tpl-nav-dest").value = d.dest || "";
+      if (el("tpl-nav-coords")) el("tpl-nav-coords").value = d.coords || "";
+      return;
+    }
+    if (sceneKey === "smart-home") {
+      const u = String(model.url || card?.payloadText || "");
+      if (d.homeMode) {
+        setHomeModeKey(d.homeMode);
+        if (el("tpl-home-sc-name")) el("tpl-home-sc-name").value = d.scName || "";
+        if (el("tpl-home-wh-url")) el("tpl-home-wh-url").value = d.whUrl || "";
+      } else if (u.toLowerCase().startsWith("shortcuts://")) {
+        setHomeModeKey("shortcut");
+        const m = u.match(/[?&]name=([^&]+)/i);
+        let sc = "";
+        try { sc = m ? decodeURIComponent(m[1]) : ""; } catch { sc = m ? m[1] : ""; }
+        if (el("tpl-home-sc-name")) el("tpl-home-sc-name").value = sc;
+      } else {
+        setHomeModeKey("webhook");
+        if (el("tpl-home-wh-url")) el("tpl-home-wh-url").value = u;
+      }
+      return;
+    }
+    if (sceneKey === "pay-link") {
+      if (el("tpl-pay-provider") && d.provider) el("tpl-pay-provider").value = d.provider;
+      if (el("tpl-pay-handle")) el("tpl-pay-handle").value = d.handle || "";
+      if (el("tpl-pay-amount")) el("tpl-pay-amount").value = d.amount || "";
+      if (el("tpl-pay-currency")) el("tpl-pay-currency").value = d.currency || "";
+      if (el("tpl-pay-note")) el("tpl-pay-note").value = d.note || "";
+      syncPayLinkFields();
+      return;
+    }
+    if (sceneKey === "quick-link") {
+      setQlModeKey(d.qlMode || "search");
+      if (el("tpl-ql-engine") && d.engine) el("tpl-ql-engine").value = d.engine;
+      if (el("tpl-ql-platform") && d.platform) el("tpl-ql-platform").value = d.platform;
+      if (el("tpl-ql-query")) el("tpl-ql-query").value = d.query || "";
+      if (el("tpl-ql-handle")) el("tpl-ql-handle").value = d.handle || "";
+      updateQuickLinkPreview();
+      return;
+    }
+    if (sceneKey === "ice-card") {
+      if (el("tpl-ice-name")) el("tpl-ice-name").value = d.name || "";
+      if (el("tpl-ice-medical")) el("tpl-ice-medical").value = d.medical || "";
+      if (el("tpl-ice-phone")) el("tpl-ice-phone").value = d.phone || "";
+      if (el("tpl-ice-note")) el("tpl-ice-note").value = d.note || "";
+      return;
+    }
+    if (sceneKey === "print-tag") {
+      if (el("tpl-3d-material") && d.material) el("tpl-3d-material").value = d.material;
+      if (el("tpl-3d-name")) el("tpl-3d-name").value = d.name || "";
+      if (el("tpl-3d-brand")) el("tpl-3d-brand").value = d.brand || "";
+      if (el("tpl-3d-color")) el("tpl-3d-color").value = d.color || "";
+      if (el("tpl-3d-nozzle-min")) el("tpl-3d-nozzle-min").value = d.nozzleMin || "";
+      if (el("tpl-3d-nozzle-max")) el("tpl-3d-nozzle-max").value = d.nozzleMax || "";
+      if (el("tpl-3d-bed-min")) el("tpl-3d-bed-min").value = d.bedMin || "";
+      if (el("tpl-3d-bed-max")) el("tpl-3d-bed-max").value = d.bedMax || "";
+      if (el("tpl-3d-dia")) el("tpl-3d-dia").value = d.diameter || "";
+      if (el("tpl-3d-density")) el("tpl-3d-density").value = d.density || "";
+      if (el("tpl-3d-weight")) el("tpl-3d-weight").value = d.weight || "";
+      updatePrintTagPreview();
+    }
+  }
+
+  function buildInlineSceneCard(sceneKey, overrideName = "") {
+    let built = null;
+    if (sceneKey === "app-launch") built = buildAppLaunchCard(overrideName);
+    else if (sceneKey === "car-nav") built = buildCarNavCard(overrideName);
+    else if (sceneKey === "bt-oob") built = buildBtOobCard(overrideName);
+    else if (sceneKey === "move-car") built = buildMoveCarCard(overrideName);
+    else if (sceneKey === "smart-home") built = buildSmartHomeCard(overrideName);
+    else if (sceneKey === "auto-task") built = buildAutoTaskCard(overrideName);
+    else if (sceneKey === "pay-link") built = buildPayLinkCard(overrideName);
+    else if (sceneKey === "quick-link") built = buildQuickLinkCard(overrideName);
+    else if (sceneKey === "ice-card") built = buildIceCard(overrideName);
+    else if (sceneKey === "print-tag") built = buildPrintTagCard(overrideName);
+    if (built) {
+      built.sceneKind = sceneKey;
+      const sdata = captureSceneDataForKey(sceneKey);
+      if (sdata) built.sceneData = sdata;
+    }
+    return built;
   }
 
   function hasInlineSceneInput(sceneKey) {
@@ -748,5 +1006,10 @@ export function createProScenesController(ctx) {
     getNavApp: () => navAppKey,
     getQuickLinkMode: () => qlModeKey,
     hasAutoSteps: () => collectValidAutoSteps().length > 0,
+    captureSceneSnapshot,
+    restoreSceneSnapshot,
+    hydrateSceneForCard,
+    captureSceneDataForKey,
+    getAutoSteps: () => autoSteps.map((s) => ({ ...s })),
   };
 }

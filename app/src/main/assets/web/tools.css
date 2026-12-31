@@ -186,6 +186,8 @@
 .multi-rec-item .mini-action {
   background: var(--surface);
   border: 1px solid var(--hairline-strong);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .asset-list {
   display: flex;
@@ -379,7 +381,7 @@
   align-items: center;
   padding: 10px 9px;
   border: 0;
-  border-radius: 15px;
+  border-radius: var(--control, 14px);
   background: var(--well);
   color: var(--text);
   text-align: left;
@@ -503,7 +505,7 @@ html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-c
 
 /* Clean Unified Collapsible Accordion Cards (<details class="adv-fold">) */
 .adv-fold {
-  border-radius: 20px;
+  border-radius: var(--inner, 18px);
   background: var(--surface);
   border: 1px solid var(--hairline);
   margin-bottom: 10px;
@@ -511,7 +513,7 @@ html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-c
 }
 .edit-app-fold {
   background: var(--well);
-  border-radius: 16px;
+  border-radius: var(--inner, 18px);
   margin-bottom: 2px;
 }
 .adv-fold-sum {
@@ -617,30 +619,22 @@ html:not([data-layout="list"]):not([data-layout="grid"]) #wallet-stack .wallet-c
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.edit-media-reparse-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.edit-media-reparse-row input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.edit-media-reparse-row button {
-  flex: 0 0 auto;
-  width: auto;
-  padding: 0 16px;
-}
-.edit-scene-sub {
+.unified-card-builder {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: 12px;
 }
-.edit-url-raw-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.unified-card-builder > .kind-tabs,
+.unified-card-builder > .scene-tpl-section {
+  margin-bottom: 0;
+}
+.unified-card-builder > #builder-name-slot:empty,
+.unified-card-builder > #edit-uid-primary-slot:empty,
+.unified-card-builder > #edit-special-slot:empty {
+  display: none;
+}
+#edit-sheet .unified-card-builder .kind-tabs {
+  margin-top: 2px;
 }
 .edit-more-grid {
   display: grid;
@@ -1785,9 +1779,9 @@ select.is-custom-select {
   gap: 8px;
   width: 100%;
   min-width: 0;
-  min-height: 44px;
-  padding: 10px 13px;
-  border-radius: 13px;
+  min-height: 42px;
+  padding: 9px 13px;
+  border-radius: var(--control, 14px);
   border: 1px solid var(--hairline);
   background: var(--well);
   color: var(--text);
@@ -1836,10 +1830,10 @@ select.is-custom-select {
   box-shadow: 0 0 0 3px var(--accent-soft, rgba(33, 90, 217, 0.14));
 }
 .multi-rec-head .custom-select-btn {
-  min-height: 36px;
+  min-height: 38px;
   padding: 7px 11px;
   font-size: 0.8125rem;
-  border-radius: 10px;
+  border-radius: var(--control, 14px);
 }
 .settings-root-card .custom-select-btn {
   min-height: 38px;

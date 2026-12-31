@@ -218,8 +218,11 @@
 
             <div class="divider-line"></div>
 
-            <!-- Unified Card Builder: 4 Base Kinds + Collapsible 2x4 Inline Scenarios -->
-            <div class="kind-tabs" role="tablist" aria-label="基础类型">
+            <form id="card-form" class="clean-form" autocomplete="off">
+              <div id="read-builder-slot">
+                <div id="unified-card-builder" class="unified-card-builder">
+                  <!-- Unified Card Builder: 4 Base Kinds + Collapsible 12 Inline Scenarios (shared by Read & Edit) -->
+                  <div class="kind-tabs" role="tablist" aria-label="基础类型">
               <button type="button" class="kind-btn is-active" data-kind="url">网址</button>
               <button type="button" class="kind-btn" data-kind="text">文本</button>
               <button type="button" class="kind-btn" data-kind="wifi">Wi-Fi</button>
@@ -303,11 +306,14 @@
               </div>
             </div>
 
-            <form id="card-form" class="clean-form" autocomplete="off">
-              <div class="field-group">
-                <label for="card-name">名称</label>
-                <input id="card-name" placeholder="如：个人主页 / 门禁卡 / 客厅 Wi-Fi" maxlength="48" autocomplete="off" autocorrect="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none">
+              <div id="builder-name-slot">
+                <div id="read-name-group" class="field-group">
+                  <label for="card-name">名称</label>
+                  <input id="card-name" placeholder="如：个人主页 / 门禁卡 / 客厅 Wi-Fi" maxlength="48" autocomplete="off" autocorrect="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none">
+                </div>
               </div>
+              <div id="edit-uid-primary-slot"></div>
+              <div id="edit-special-slot"></div>
 
               <!-- Base 1: URL -->
               <div id="group-url" class="field-group">
@@ -568,14 +574,17 @@
                 </div>
               </div>
 
-              <!-- Smart UID Field: shown only in Pure UID mode or when a tag was scanned -->
+              <!-- Live NDEF Byte Capacity Estimator -->
+              <p id="form-cap-hint" class="form-cap-hint" hidden></p>
+                </div>
+              </div>
+
+              <!-- Smart UID Field: shown only in Pure UID mode or when a tag was scanned (Read Page) -->
               <div id="group-uid" class="field-group" hidden>
                 <label for="input-uid">卡号 UID</label>
                 <input id="input-uid" placeholder="如 04:A1:B2:C3" spellcheck="false" autocomplete="off" autocapitalize="characters" data-lpignore="true" aria-autocomplete="none">
               </div>
-
-              <!-- Live NDEF Byte Capacity Estimator -->
-              <p id="form-cap-hint" class="form-cap-hint" hidden></p>
+              <div id="read-name-parking" hidden></div>
 
               <!-- Stacked Dual Actions: Save to Wallet + Direct Write to NFC Sticker -->
               <div class="read-action-stack">
@@ -771,105 +780,26 @@
 
     <button type="button" class="vault-link" id="edit-info" hidden>卡片详情 <span>›</span></button>
     <form id="edit-form" class="clean-form" autocomplete="off">
-      <div class="field-group">
-        <label for="edit-name">名称</label>
-        <input id="edit-name" maxlength="48" autocomplete="off" autocorrect="off" spellcheck="false" required data-lpignore="true" aria-autocomplete="none">
-      </div>
+      <div id="edit-builder-slot"></div>
 
-      <div id="edit-uid-primary-slot"></div>
-
-      <div id="edit-group-url" class="field-group" hidden>
-        <div id="edit-media-reparse-wrap" class="edit-scene-sub" hidden>
-          <label for="edit-media-reparse-input">粘贴新影音分享文案（快速换歌 / 换链接）</label>
-          <div class="edit-media-reparse-row">
-            <input id="edit-media-reparse-input" type="text" placeholder="粘贴网易云 / QQ音乐 / Spotify / B站分享文本" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-            <button id="edit-media-reparse-btn" type="button" class="btn-soft compact-action">解析</button>
-          </div>
-        </div>
-
-        <div id="edit-app-presets-wrap" class="edit-scene-sub" hidden>
-          <div class="uri-presets" id="edit-app-presets">
-            <button type="button" class="uri-chip" data-app-preset="alipay_scan">支付宝扫一扫</button>
-            <button type="button" class="uri-chip" data-app-preset="alipay_pay">支付宝付款码</button>
-            <button type="button" class="uri-chip" data-app-preset="alipay_bus">支付宝乘车码</button>
-            <button type="button" class="uri-chip" data-app-preset="alipay_recv">支付宝收款码</button>
-            <button type="button" class="uri-chip" data-app-preset="wechat_scan">微信扫一扫</button>
-          </div>
-          <div id="edit-url-aar-primary-slot"></div>
-        </div>
-
-        <div id="edit-comm-panel" class="edit-scene-sub" hidden>
-          <div class="seg-control seg-2" id="edit-comm-seg" role="tablist" aria-label="联系动作">
-            <button type="button" class="seg-choice is-active" data-edit-comm="tel" aria-pressed="true">快捷拨号</button>
-            <button type="button" class="seg-choice" data-edit-comm="sms" aria-pressed="false">预设短信</button>
-          </div>
-          <label for="edit-comm-phone" class="sub-label">联系电话</label>
-          <input id="edit-comm-phone" type="tel" placeholder="如：13800138000" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-          <div id="edit-comm-sms-wrap" hidden>
-            <label for="edit-comm-body" class="sub-label">预设短信内容</label>
-            <input id="edit-comm-body" type="text" placeholder="如：您好，请联系我一下" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-          </div>
-        </div>
-
-        <div id="edit-url-raw-wrap" class="edit-url-raw-wrap">
-          <label id="edit-url-label" for="edit-url">链接 / 深链</label>
-          <input id="edit-url" placeholder="https:// 或应用深链（纯启动 App 可留空）" spellcheck="false" autocomplete="off" autocapitalize="none" data-lpignore="true" aria-autocomplete="none">
+      <div id="edit-name-parking" hidden>
+        <div id="edit-name-group" class="field-group">
+          <label for="edit-name">名称</label>
+          <input id="edit-name" maxlength="48" autocomplete="off" autocorrect="off" spellcheck="false" data-lpignore="true" aria-autocomplete="none">
         </div>
       </div>
 
-      <div id="edit-group-text" class="field-group" hidden>
-        <label for="edit-text">文本</label>
-        <textarea rows="2" id="edit-text" maxlength="240" autocomplete="off" data-lpignore="true" aria-autocomplete="none"></textarea>
-      </div>
-
-      <div id="edit-group-wifi" class="field-group" hidden>
-        <label for="edit-ssid">Wi-Fi 名称</label>
-        <input id="edit-ssid" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-        <label for="edit-pass" class="sub-label">密码（留空则开放）</label>
-        <input id="edit-pass" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-      </div>
-
-      <div id="edit-group-bt" class="field-group" hidden>
-        <label for="edit-bt-mac">蓝牙 MAC 地址</label>
-        <input id="edit-bt-mac" placeholder="如：AA:BB:CC:DD:EE:FF" spellcheck="false" autocomplete="off" autocapitalize="characters" data-lpignore="true" aria-autocomplete="none">
-        <label for="edit-bt-name" class="sub-label">蓝牙设备名称</label>
-        <input id="edit-bt-name" placeholder="如：Marshall Acton III" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-      </div>
-
-      <div id="edit-group-vcard" class="field-group" hidden>
-        <label for="edit-vc-name">姓名 / 昵称</label>
-        <input id="edit-vc-name" placeholder="如：张三" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-        <label for="edit-vc-phone" class="sub-label">手机号</label>
-        <input id="edit-vc-phone" type="tel" placeholder="如：13800138000" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-        <label for="edit-vc-email" class="sub-label">邮箱</label>
-        <input id="edit-vc-email" type="email" placeholder="name@example.com" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-        <label for="edit-vc-url" class="sub-label">个人主页 / 链接</label>
-        <input id="edit-vc-url" type="url" placeholder="https://" spellcheck="false" autocomplete="off" data-lpignore="true" aria-autocomplete="none">
-      </div>
-
-      <div id="edit-group-auto" class="field-group" hidden>
-        <label>组合任务动作步骤</label>
-        <div class="uri-presets" id="edit-auto-presets">
-          <button type="button" class="uri-chip" data-auto-preset="bedtime">睡前模式</button>
-          <button type="button" class="uri-chip" data-auto-preset="car">车载模式</button>
-          <button type="button" class="uri-chip" data-auto-preset="work">静音办公</button>
+      <div id="edit-special-parking" hidden>
+        <div id="edit-group-multi" class="field-group" hidden>
+          <label>多记录复合 NDEF</label>
+          <p id="edit-multi-summary" class="micro-note"></p>
+          <button id="edit-open-multi" type="button" class="btn-soft compact-action">在多记录编排器中编辑 →</button>
         </div>
-        <div id="edit-auto-steps-list" class="multi-rec-list"></div>
-        <div class="lab-btn-row">
-          <button type="button" class="btn-ghost compact-action" id="edit-auto-add-step">＋ 添加动作</button>
-          <button type="button" class="btn-soft compact-action" id="edit-auto-test-btn">试运行</button>
+
+        <div id="edit-group-raw" class="field-group" hidden>
+          <label>原始 NDEF 数据</label>
+          <p id="edit-raw-summary" class="micro-note"></p>
         </div>
-      </div>
-
-      <div id="edit-group-multi" class="field-group" hidden>
-        <label>多记录复合 NDEF</label>
-        <p id="edit-multi-summary" class="micro-note"></p>
-        <button id="edit-open-multi" type="button" class="btn-soft compact-action">在多记录编排器中编辑 →</button>
-      </div>
-
-      <div id="edit-group-raw" class="field-group" hidden>
-        <label>原始 NDEF 数据</label>
-        <p id="edit-raw-summary" class="micro-note"></p>
       </div>
 
       <details id="edit-appearance-fold" class="adv-fold edit-app-fold">

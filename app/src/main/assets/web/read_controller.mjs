@@ -51,6 +51,7 @@ export function createReadController(ctx) {
     stopProTools,
     getLabCtrl,
     getProToolsCtrl,
+    onBuilderKindChanged,
   } = ctx;
 
   function setCreateSwatch(theme) {
@@ -487,9 +488,29 @@ export function createReadController(ctx) {
     }
   });
 
+  function clearBuilderKindSelection() {
+    for (const btn of document.querySelectorAll(".kind-btn")) {
+      btn.classList.remove("is-active");
+    }
+    for (const tile of document.querySelectorAll(".scene-tile[data-inline-scene]")) {
+      tile.classList.remove("is-active");
+      tile.setAttribute("aria-pressed", "false");
+    }
+    el("group-url").hidden = true;
+    el("group-text").hidden = true;
+    el("group-wifi").hidden = true;
+    for (const sk of Object.keys(INLINE_SCENE_META)) {
+      const pane = el(`group-scene-${sk}`);
+      if (pane) pane.hidden = true;
+    }
+    if (el("active-scene-chip")) el("active-scene-chip").hidden = true;
+    if (el("form-cap-hint")) el("form-cap-hint").hidden = true;
+  }
+
   function setKind(kind, opts = {}) {
     const nextKind = BASE_KINDS.has(kind) || isInlineSceneKind(kind) ? kind : "url";
-    if (scanDraft) {
+    const inEdit = Boolean(appState.editSheetOpen);
+    if (!inEdit && scanDraft) {
       const source = nextKind === scanDraft.kind ? scanDraft.info : null;
       if (appState.scannedData !== source) {
         if (appState.scannedData === scanDraft.info) {
@@ -533,11 +554,17 @@ export function createReadController(ctx) {
       chipLabel.textContent = isScene ? INLINE_SCENE_META[nextKind].label : "";
     }
 
-    const nameInput = el("card-name");
+    const nameInput = inEdit ? el("edit-name") : el("card-name");
     if (nameInput) {
       nameInput.placeholder = isScene
         ? INLINE_SCENE_META[nextKind].ph
         : (BASE_NAME_PH[nextKind] || "如：碰一碰 / 家门禁 / 客厅 Wi-Fi");
+    }
+
+    if (inEdit) {
+      updateFormCapacityHint();
+      if (!opts.silentEditNotify) onBuilderKindChanged?.(nextKind);
+      return;
     }
 
     const writeBtn = el("write-direct-btn");
@@ -558,6 +585,11 @@ export function createReadController(ctx) {
 
   for (const btn of document.querySelectorAll(".kind-btn")) {
     btn.addEventListener("click", () => {
+      if (appState.editSheetOpen) {
+        emitHaptic(false);
+        setKind(btn.dataset.kind);
+        return;
+      }
       if (btn.dataset.kind === appState.currentKind && !appState.scannedData?.transitInfo?.ok) return;
       if (!scanDraft) {
         appState.scannedData = null;
@@ -577,7 +609,7 @@ export function createReadController(ctx) {
       if (!key) return;
       emitHaptic(false);
       setKind(key);
-      setFormStatus("", false);
+      if (!appState.editSheetOpen) setFormStatus("", false);
     });
   }
 
@@ -585,6 +617,36 @@ export function createReadController(ctx) {
     emitHaptic(false);
     setKind("url");
   });
+
+  function captureBuilderDraft() {
+    return {
+      currentKind: appState.currentKind,
+      url: el("input-url")?.value || "",
+      text: el("input-text")?.value || "",
+      ssid: el("input-ssid")?.value || "",
+      pass: el("input-pass")?.value || "",
+      vc: vcFields.map((id) => el(id)?.value || ""),
+      musicUrl: el("lab-tpl-url")?.value || "",
+      musicFetchCover: Boolean(el("lab-tpl-fetch-cover")?.checked),
+      scenes: getProToolsCtrl()?.captureSceneSnapshot?.() || null,
+    };
+  }
+
+  function restoreBuilderDraft(draft) {
+    if (!draft) return;
+    if (el("input-url")) el("input-url").value = draft.url || "";
+    if (el("input-text")) el("input-text").value = draft.text || "";
+    if (el("input-ssid")) el("input-ssid").value = draft.ssid || "";
+    if (el("input-pass")) el("input-pass").value = draft.pass || "";
+    vcFields.forEach((id, i) => {
+      if (el(id)) el(id).value = draft.vc?.[i] || "";
+    });
+    if (el("lab-tpl-url")) el("lab-tpl-url").value = draft.musicUrl || "";
+    if (el("lab-tpl-fetch-cover")) el("lab-tpl-fetch-cover").checked = Boolean(draft.musicFetchCover);
+    getLabCtrl()?.updateMusicPreview?.();
+    if (draft.scenes) getProToolsCtrl()?.restoreSceneSnapshot?.(draft.scenes);
+    setKind(draft.currentKind || "url", { keepExpandedPreview: true, silentEditNotify: true });
+  }
 
   function setFormStatus(msg, error = false) {
     setBinaryStatus(el("form-status"), msg, error);
@@ -615,6 +677,7 @@ export function createReadController(ctx) {
       id: generateCardId(),
       name,
       kind: "vcard",
+      sceneKind: "vcard",
       summary,
       payloadText: summary,
       wifiPass: "",
@@ -1119,6 +1182,9 @@ export function createReadController(ctx) {
     resetCreateFormInputs,
     clearCreateForm,
     setKind,
+    clearBuilderKindSelection,
+    captureBuilderDraft,
+    restoreBuilderDraft,
     setFormStatus,
     buildInlineVcardObject,
     buildCurrentFormCard,

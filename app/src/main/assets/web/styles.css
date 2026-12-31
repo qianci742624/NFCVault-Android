@@ -53,6 +53,7 @@
   --ring: rgba(33, 90, 217, 0.18);
 
   --r-card: 24px;
+  --r-control: 14px;
   --r-pill: 999px;
 }
 
@@ -793,7 +794,7 @@ input, select, textarea {
   width: 100%;
   min-width: 0;
   height: 42px;
-  border-radius: 13px;
+  border-radius: var(--control, var(--r-control, 14px));
   padding: 0 13px;
   font: inherit;
   font-size: 0.84375rem;
@@ -833,11 +834,12 @@ select {
   width: 100%;
   height: 42px;
   border: 0;
-  border-radius: 13px;
+  border-radius: var(--r-pill, 999px);
   padding: 0 15px;
   font: inherit;
   font-size: 0.84375rem;
   font-weight: 620;
+  white-space: nowrap;
   cursor: pointer;
   transition: transform 0.14s ease, opacity 0.18s ease;
 }
@@ -1239,6 +1241,7 @@ code { font-family: var(--font-mono); font-size: 0.75rem; }
   font-size: 0.78125rem;
   padding: 0 14px;
   width: auto;
+  white-space: nowrap;
   flex: 1 1 auto;
 }
 

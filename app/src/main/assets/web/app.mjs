@@ -763,6 +763,7 @@ ctrls.settings = runBootStep("createSettings", () => createSettingsController({
   stopLabTools,
   getLabCtrl: () => ctrls.lab,
   getProToolsCtrl: () => ctrls.proTools,
+  onBuilderKindChanged: (kind) => ctrls.cardEditor?.handleBuilderKindChanged?.(kind),
 }));
 
 ctrls.motion = runBootStep("createMotion", () => createMotion(dock, names, () => appState.currentTab, chooseDockTab, walletLayouts)) || NOOP_MOTION;
@@ -882,6 +883,8 @@ ctrls.cardEditor = runBootStep("createCardEditor", () => createCardEditorControl
   selectSplitTab,
   showShareQr: (card, back) => ctrls.shareQr?.showShareQr?.(card, back),
   openColorPicker: (opts) => ctrls.colorPicker?.open?.(opts),
+  getReadCtrl: () => ctrls.read,
+  getLabCtrl: () => ctrls.lab,
   getProToolsCtrl: () => ctrls.proTools,
 }));
 
@@ -1305,8 +1308,12 @@ ctrls.lab = runBootStep("createLab", () => createLabController({
   recordStickerOutcome: (...args) => ctrls.proTools?.recordStickerOutcome?.(...args),
   closeToolSheet: () => ctrls.proTools?.closeToolSheet?.(),
   shouldRememberTemplateDraft: () => Boolean(appState.userSettings.rememberTemplateDraft),
-  onInlineFormMutated: () => ctrls.read?.updateClearButtonState?.(),
-  setFormStatus: (msg, err) => ctrls.read?.setFormStatus?.(msg, err),
+  onInlineFormMutated: () => {
+    if (appState.editSheetOpen) ctrls.read?.updateFormCapacityHint?.();
+    else ctrls.read?.updateClearButtonState?.();
+  },
+  setFormStatus: (msg, err) => (appState.editSheetOpen ? ctrls.cardEditor?.setEditStatus?.(msg, err) : ctrls.read?.setFormStatus?.(msg, err)),
+  getActiveNameInput: () => (appState.editSheetOpen ? el("edit-name") : el("card-name")),
   stopProTools: (silent) => ctrls.proTools?.stopProTools?.(silent),
   selectWriteWithCard,
 }));
@@ -1344,8 +1351,12 @@ ctrls.proTools = runBootStep("createProTools", () => createProToolsController({
   applyCustomRootRf: (spec) => ctrls.emulation?.applyCustomRootRf?.(spec),
   isReadPanelActive: () => appState.currentTab === "read" || (landscapeMedia.matches && appState.splitTab === "read"),
   shouldRememberTemplateDraft: () => Boolean(appState.userSettings.rememberTemplateDraft),
-  onInlineFormMutated: () => ctrls.read?.updateClearButtonState?.(),
-  setFormStatus: (msg, err) => ctrls.read?.setFormStatus?.(msg, err),
+  onInlineFormMutated: () => {
+    if (appState.editSheetOpen) ctrls.read?.updateFormCapacityHint?.();
+    else ctrls.read?.updateClearButtonState?.();
+  },
+  setFormStatus: (msg, err) => (appState.editSheetOpen ? ctrls.cardEditor?.setEditStatus?.(msg, err) : ctrls.read?.setFormStatus?.(msg, err)),
+  getActiveNameInput: () => (appState.editSheetOpen ? el("edit-name") : el("card-name")),
   emitHaptic,
   syncBackInterceptor,
   syncPageScrollLock,
