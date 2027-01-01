@@ -214,6 +214,84 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         }
     }
 
+    private data class ParsedRfOverrides(
+        val sakByte: Byte?,
+        val atqaBytes: ByteArray?,
+        val atsBytes: ByteArray?,
+        val error: String? = null,
+    )
+
+    private fun parseOptionalRfOverrides(
+        sakHex: String,
+        atqaHex: String,
+        atsHex: String,
+    ): ParsedRfOverrides {
+        val syncSak = store.getSyncSakEnabled()
+        val syncFullRf = store.getSyncFullRfEnabled()
+        val sakByte: Byte? = if ((syncSak || syncFullRf) && sakHex.trim().isNotEmpty()) {
+            val cleanSak = NdefHceService.parseStrictHexBytesString(sakHex)
+                ?: return ParsedRfOverrides(null, null, null, "SAK 格式无效（仅支持 1 字节十六进制，如 08）")
+            if (cleanSak.length != 2) {
+                return ParsedRfOverrides(null, null, null, "SAK 长度无效（需为 2 位十六进制，如 08）")
+            }
+            cleanSak.toInt(16).toByte()
+        } else null
+
+        val atqaBytes: ByteArray? = if (syncFullRf && atqaHex.trim().isNotEmpty()) {
+            val cleanAtqa = NdefHceService.parseStrictHexBytesString(atqaHex)
+                ?: return ParsedRfOverrides(null, null, null, "ATQA 格式无效（仅支持 2 字节十六进制，如 0004）")
+            if (cleanAtqa.length != 4) {
+                return ParsedRfOverrides(null, null, null, "ATQA 长度无效（需为 4 位十六进制，如 0004）")
+            }
+            HexUtils.hexToBytes(cleanAtqa)
+        } else null
+
+        val atsBytes: ByteArray? = if (syncFullRf && atsHex.trim().isNotEmpty()) {
+            val cleanAts = NdefHceService.parseStrictHexBytesString(atsHex)
+                ?: return ParsedRfOverrides(null, null, null, "ATS 格式无效（仅支持偶数位十六进制字节）")
+            if (cleanAts.length > 30) {
+                return ParsedRfOverrides(null, null, null, "ATS 长度超过 15 字节上限")
+            }
+            HexUtils.hexToBytes(cleanAts)
+        } else null
+
+        return ParsedRfOverrides(sakByte, atqaBytes, atsBytes)
+    }
+
+    private fun loadOrBackupOriginalConfig(
+        targetPath: String,
+        prevMounted: String,
+        logs: MutableList<String>,
+    ): Pair<String?, String?> {
+        val backupFile = File(backupDir, safeName(targetPath) + ".orig")
+        val metaFile = File(backupDir, safeName(targetPath) + ".meta")
+        val currentFingerprint = "${Build.FINGERPRINT}|${Build.VERSION.INCREMENTAL}"
+        val savedFingerprint = if (metaFile.isFile) {
+            try { metaFile.readText(Charsets.UTF_8).trim() } catch (_: Exception) { "" }
+        } else ""
+        if (backupFile.isFile && savedFingerprint == currentFingerprint) {
+            logs.add("读取已保存的原始配置备份（系统指纹匹配）")
+            return backupFile.readText(Charsets.UTF_8) to null
+        }
+        if (backupFile.isFile && savedFingerprint != currentFingerprint) {
+            logs.add("检测到系统版本或指纹变化（OTA），重新备份系统原始配置")
+        }
+        val unmountBeforeCat = if (prevMounted == targetPath) {
+            "umount -l ${shellSingleQuote(prevMounted)} 2>/dev/null || true; sleep 0.15; "
+        } else ""
+        val catRes = runSu("${unmountBeforeCat}cat -- ${shellSingleQuote(targetPath)}", 6)
+        if (catRes.exitCode != 0 || catRes.stdout.isEmpty()) {
+            invalidateCache()
+            return null to "无法读取目标配置文件：$targetPath\n${catRes.stderr}"
+        }
+        backupFile.writeText(catRes.stdout, Charsets.UTF_8)
+        try { metaFile.writeText(currentFingerprint, Charsets.UTF_8) } catch (e: Exception) {
+            Log.w(TAG, "Write backup fingerprint meta failed", e)
+        }
+        logs.add("已自动备份原始配置与系统指纹至私有目录")
+        return catRes.stdout to null
+    }
+
     private fun applyStaticUidLocked(
         cardId: String,
         uidInput: String,
@@ -245,73 +323,19 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             return failJson("检测到非法的已挂载配置路径，已拒绝卸载。")
         }
 
-        val backupFile = File(backupDir, safeName(targetPath) + ".orig")
-        val metaFile = File(backupDir, safeName(targetPath) + ".meta")
-        val currentFingerprint = "${Build.FINGERPRINT}|${Build.VERSION.INCREMENTAL}"
-        val savedFingerprint = if (metaFile.isFile) {
-            try { metaFile.readText(Charsets.UTF_8).trim() } catch (_: Exception) { "" }
-        } else ""
-        val backupFresh = backupFile.isFile && savedFingerprint == currentFingerprint
+        val (originalText, loadErr) = loadOrBackupOriginalConfig(targetPath, prevMounted, logs)
+        if (originalText == null) return failJson(loadErr ?: "无法读取目标配置文件：$targetPath")
 
-        val originalText: String = if (backupFresh) {
-            logs.add("读取已保存的原始配置备份（系统指纹匹配）")
-            backupFile.readText(Charsets.UTF_8)
-        } else {
-            if (backupFile.isFile && savedFingerprint != currentFingerprint) {
-                logs.add("检测到系统版本或指纹变化（OTA），重新备份系统原始配置")
-            }
-            val unmountBeforeCat = if (prevMounted == targetPath) {
-                "umount -l ${shellSingleQuote(prevMounted)} 2>/dev/null || true; sleep 0.15; "
-            } else ""
-            val catRes = runSu("${unmountBeforeCat}cat -- ${shellSingleQuote(targetPath)}", 6)
-            if (catRes.exitCode != 0 || catRes.stdout.isEmpty()) {
-                invalidateCache()
-                return failJson("无法读取目标配置文件：$targetPath\n${catRes.stderr}")
-            }
-            backupFile.writeText(catRes.stdout, Charsets.UTF_8)
-            try { metaFile.writeText(currentFingerprint, Charsets.UTF_8) } catch (e: Exception) { Log.w(TAG, "Write backup fingerprint meta failed", e) }
-            logs.add("已自动备份原始配置与系统指纹至私有目录")
-            catRes.stdout
-        }
+        val rf = parseOptionalRfOverrides(sakHex, atqaHex, atsHex)
+        if (rf.error != null) return failJson(rf.error)
 
-        val syncSak = store.getSyncSakEnabled()
-        val syncFullRf = store.getSyncFullRfEnabled()
-        val sakByte: Byte? = if ((syncSak || syncFullRf) && sakHex.trim().isNotEmpty()) {
-            val cleanSak = NdefHceService.parseStrictHexBytesString(sakHex)
-                ?: return failJson("SAK 格式无效（仅支持 1 字节十六进制，如 08）")
-            if (cleanSak.length != 2) {
-                return failJson("SAK 长度无效（需为 2 位十六进制，如 08）")
-            }
-            cleanSak.toInt(16).toByte()
-        } else null
-
-        val atqaBytes: ByteArray? = if (syncFullRf && atqaHex.trim().isNotEmpty()) {
-            val cleanAtqa = NdefHceService.parseStrictHexBytesString(atqaHex)
-                ?: return failJson("ATQA 格式无效（仅支持 2 字节十六进制，如 0004）")
-            if (cleanAtqa.length != 4) {
-                return failJson("ATQA 长度无效（需为 4 位十六进制，如 0004）")
-            }
-            HexUtils.hexToBytes(cleanAtqa)
-        } else null
-
-        val atsBytes: ByteArray? = if (syncFullRf && atsHex.trim().isNotEmpty()) {
-            val cleanAts = NdefHceService.parseStrictHexBytesString(atsHex)
-                ?: return failJson("ATS 格式无效（仅支持偶数位十六进制字节）")
-            if (cleanAts.length > 30) {
-                return failJson("ATS 长度超过 15 字节上限")
-            }
-            HexUtils.hexToBytes(cleanAts)
-        } else null
-
-        val patchedText = patchNxpCoreConf(originalText, uidBytes, sakByte, atqaBytes, atsBytes, logs)
+        val patchedText = patchNxpCoreConf(originalText, uidBytes, rf.sakByte, rf.atqaBytes, rf.atsBytes, logs)
             ?: return failJson("配置文件中未解析到合法的 NXP 配置或 NXP_CORE_CONF 块，已中止写入。\n" + logs.joinToString("\n"))
 
         val wasNfcEnabled = NfcAdapter.getDefaultAdapter(context)?.isEnabled != false
-        val quotedTarget = shellSingleQuote(targetPath)
-        val quotedPrev = shellSingleQuote(if (prevMounted != targetPath) prevMounted else "")
         val mountScript = buildApplyMountScript(
-            quotedTarget = quotedTarget,
-            quotedPrev = quotedPrev,
+            quotedTarget = shellSingleQuote(targetPath),
+            quotedPrev = shellSingleQuote(if (prevMounted != targetPath) prevMounted else ""),
             quotedStage = "''",
             restoreNfcOnFail = wasNfcEnabled,
             patchedConfContent = patchedText,
@@ -506,6 +530,11 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             return Regex("""(?m)^[ \t]*NXP_[A-Z0-9_]+[ \t]*=""").containsMatchIn(stripped)
         }
 
+        internal fun hasUncommentedNxpCoreConfDeclaration(conf: String): Boolean {
+            val stripped = conf.replace(Regex("""/\*[\s\S]*?\*/"""), " ")
+            return Regex("""(?m)^[ \t]*NXP_CORE_CONF[ \t]*=""").containsMatchIn(stripped)
+        }
+
         private fun parseCoreSetConfigTlvs(rawBody: String, logs: MutableList<String>): MutableList<Pair<Int, List<Int>>>? {
             val strippedBody = rawBody.replace(Regex("""/\*[\s\S]*?\*/|(?m)(?:#|//).*$"""), " ")
             val hexTokens = Regex("""\b(?:0[xX])?([0-9a-fA-F]{2})\b""")
@@ -621,6 +650,10 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             val tlvs = if (span != null) {
                 parseCoreSetConfigTlvs(conf.substring(span.openBraceIdx + 1, span.closeBraceIdx), logs) ?: return null
             } else {
+                if (hasUncommentedNxpCoreConfDeclaration(conf)) {
+                    logs.add("检测到语法异常或未闭合的 NXP_CORE_CONF 块，已拒绝修改以防损坏配置")
+                    return null
+                }
                 if (!hasUncommentedNxpConfigKey(conf)) {
                     logs.add("配置文件未包含未注释的 NXP 配置项，已拒绝追加 NXP_CORE_CONF 以防误改非 NXP 配置")
                     return null

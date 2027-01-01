@@ -1087,6 +1087,12 @@ class NfcHardwareEngineTest {
         val logs3 = mutableListOf<String>()
         assertNull(RootUidEngine.patchNxpCoreConf(nciOnly, uid, null, null, null, logs3))
 
+        // Malformed / unclosed uncommented NXP_CORE_CONF must be rejected rather than appending a duplicate block
+        val malformedConf = "NXP_NFC_CHIP=0x09\nNXP_CORE_CONF={20, 02, 05, 01, 33, 02, 01, 02\n"
+        val logs4 = mutableListOf<String>()
+        assertNull(RootUidEngine.patchNxpCoreConf(malformedConf, uid, null, null, null, logs4))
+        assertTrue(logs4.any { it.contains("未闭合") })
+
         // Android 15-17 / LineageOS AIDL NFC reload script hardening
         val applyScript = RootUidEngine.buildApplyMountScript("'/vendor/etc/libnfc-nxp.conf'", "''", "'/tmp/s'", true, patched)
         assertTrue(applyScript.contains("cmd nfc enable"))

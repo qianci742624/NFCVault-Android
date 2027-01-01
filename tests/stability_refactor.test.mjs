@@ -819,7 +819,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 404"), true);
+  assert.equal(gradle.includes("versionCode = 405"), true);
   assert.equal(gradle.includes('versionName = "3.4.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(gradle.includes('implementation("com.google.zxing:core:3.5.3")'), true);
@@ -1769,4 +1769,75 @@ test("v3.4.0 (build 404) LineageOS/Android 17 Root NXP auto-append, edit-mode P1
   assert.equal(readWeb("read_controller.mjs").includes("...SCENE_INPUT_IDS"), true);
   assert.equal(readKt("MifareClassicEngine.kt").includes("private fun readUnlockedSectorBlocks("), true);
   assert.equal(readKt("NdefCodec.kt").includes("private fun writeToFormattedNdef("), true);
+});
+
+test("v3.4.0 (build 405) M1 SectorAuthInfo build fix, malformed NXP_CORE_CONF rejection, decomposed RootUidEngine/NdefHceService & all-Kotlin static type check", () => {
+  const m1Kt = readKt("MifareClassicEngine.kt");
+  assert.equal(m1Kt.includes("SectorAuthResult"), false, "Non-existent SectorAuthResult must not appear in MifareClassicEngine.kt");
+  assert.equal(m1Kt.includes("auth: SectorAuthInfo,"), true);
+
+  const rootKt = readKt("RootUidEngine.kt");
+  assert.equal(rootKt.includes("internal fun hasUncommentedNxpCoreConfDeclaration("), true);
+  assert.equal(rootKt.includes("private fun loadOrBackupOriginalConfig("), true);
+  assert.equal(rootKt.includes("private fun parseOptionalRfOverrides("), true);
+
+  const hceKt = readKt("NdefHceService.kt");
+  assert.equal(hceKt.includes("private fun handleSelectCommand("), true);
+  assert.equal(hceKt.includes("private fun handleReadBinaryCommand("), true);
+
+  // Static Kotlin type-reference guardrail across all main & test .kt files (catches typos like SectorAuthResult offline)
+  const ktDirs = [KT_DIR, path.resolve("app/src/test/java/com/nfcvault/app")];
+  const ktEntries = [];
+  for (const dir of ktDirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const fn of fs.readdirSync(dir)) {
+      if (fn.endsWith(".kt")) ktEntries.push([fn, fs.readFileSync(path.join(dir, fn), "utf8")]);
+    }
+  }
+  const stripKt = (s) => s
+    .replace(/"""[\s\S]*?"""/g, "   ")
+    .replace(/"(?:\\.|[^"\\\n])*"/g, " ")
+    .replace(/'(?:\\.|[^'\\\n])*'/g, " ")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/[^\n]*/g, " ");
+
+  const publicPkgTypes = new Set();
+  const perFileTypes = new Map();
+  for (const [fn, raw] of ktEntries) {
+    const clean = stripKt(raw);
+    const local = new Set();
+    for (const m of clean.matchAll(/(?:\b(private|internal|public|protected)\s+)?(?:(?:data|sealed|enum|inner|abstract|open|final|value|annotation)\s+)*(?:class|object|interface|typealias)\s+([A-Z]\w*)/g)) {
+      local.add(m[2]);
+      if (m[1] !== "private") publicPkgTypes.add(m[2]);
+    }
+    perFileTypes.set(fn, local);
+  }
+  const stdTypes = new Set([
+    "Any", "Unit", "Nothing", "Boolean", "Byte", "Short", "Int", "Long", "Float", "Double", "Char", "String", "CharSequence",
+    "ByteArray", "IntArray", "LongArray", "ShortArray", "FloatArray", "DoubleArray", "BooleanArray", "CharArray", "Array",
+    "List", "MutableList", "Set", "MutableSet", "Map", "MutableMap", "Collection", "MutableCollection", "Iterable", "Sequence",
+    "Pair", "Triple", "Result", "Regex", "MatchResult", "Exception", "RuntimeException", "Throwable", "Error",
+    "StackOverflowError", "OutOfMemoryError", "AutoCloseable", "Closeable",
+    "IllegalArgumentException", "IllegalStateException", "SecurityException", "NumberFormatException",
+    "UnsupportedOperationException", "IndexOutOfBoundsException", "InterruptedException", "NullPointerException",
+    "StringBuilder", "Comparable", "Number", "Enum", "Function", "Lazy", "ArrayDeque", "LinkedHashMap", "LinkedHashSet",
+    "HashMap", "HashSet", "ArrayList", "Charsets", "System", "Thread", "Math", "Object", "Class", "T", "K", "V", "R", "E",
+  ]);
+  const unresolved = [];
+  for (const [fn, raw] of ktEntries) {
+    const clean = stripKt(raw);
+    const imported = new Set();
+    for (const m of raw.matchAll(/^import\s+([\w.]+)(?:\s+as\s+(\w+))?/gm)) {
+      if (!m[1].endsWith(".*")) imported.add(m[2] || m[1].split(".").pop());
+    }
+    const known = new Set([...stdTypes, ...imported, ...publicPkgTypes, ...(perFileTypes.get(fn) || [])]);
+    for (const m of clean.matchAll(/(?:(?<!:):\s*(?!:)|\bas\??\s+|\bis\s+|<\s*)([A-Z][A-Za-z0-9_]*)\b/g)) {
+      const tname = m[1];
+      const idx = m.index + m[0].lastIndexOf(tname);
+      if (idx > 0 && clean[idx - 1] === ".") continue;
+      if (tname === tname.toUpperCase() && tname.length > 1) continue;
+      if (!known.has(tname)) unresolved.push(`${fn}:${tname}`);
+    }
+  }
+  assert.deepEqual(unresolved, [], `Unresolved Kotlin type references found: ${unresolved.join(", ")}`);
 });

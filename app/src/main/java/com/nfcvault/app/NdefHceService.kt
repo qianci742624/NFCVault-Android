@@ -56,6 +56,86 @@ class NdefHceService : HostApduService() {
         return fresh
     }
 
+    private fun handleSelectCommand(commandApdu: ByteArray, p1: Int, t0: Long): ByteArray {
+        val lc = if (commandApdu.size >= 5) (commandApdu[4].toInt() and 0xFF) else 0
+        if (commandApdu.size < 5 + lc) return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
+        val data = commandApdu.copyOfRange(5, 5 + lc)
+
+        if (p1 == 0x04 && (data.contentEquals(NDEF_APP_AID) || data.contentEquals(NDEF_APP_AID_V1))) {
+            val isV1 = data.contentEquals(NDEF_APP_AID_V1)
+            selectedT4tVersion = if (isV1) T4T_VERSION_1_0 else T4T_VERSION_2_0
+            selectedFile = FILE_NONE
+            ndefReadStarted = false
+            onApduStatus?.invoke(
+                if (isV1) "已握手 · 读卡器选中 NDEF 应用 (v1.0)"
+                else "已握手 · 读卡器选中 NDEF 应用 (v2.0)"
+            )
+            return logAndReturn(commandApdu, SW_OK, t0, if (isV1) "SELECT NDEF v1" else "SELECT NDEF v2")
+        }
+
+        if (p1 == 0x00 && lc == 2) {
+            val fid = ((data[0].toInt() and 0xFF) shl 8) or (data[1].toInt() and 0xFF)
+            return when (fid) {
+                0xE103 -> {
+                    selectedFile = FILE_CC
+                    ndefReadStarted = false
+                    logAndReturn(commandApdu, SW_OK, t0, "SELECT CC")
+                }
+                0xE104 -> {
+                    selectedFile = FILE_NDEF
+                    ndefReadStarted = false
+                    logAndReturn(commandApdu, SW_OK, t0, "SELECT NDEF FILE")
+                }
+                else -> {
+                    selectedFile = FILE_NONE
+                    ndefReadStarted = false
+                    logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
+                }
+            }
+        }
+        return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
+    }
+
+    private fun handleReadBinaryCommand(
+        commandApdu: ByteArray,
+        p1: Int,
+        p2: Int,
+        ndefPayload: CachedNdefPayload,
+        t0: Long,
+    ): ByteArray {
+        val offset = (p1 shl 8) or p2
+        val le = parseLe(commandApdu)
+
+        val fileBytes = when (selectedFile) {
+            FILE_CC -> resolveCcFileForVersion(selectedT4tVersion)
+            FILE_NDEF -> ndefPayload.fileBytes ?: return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
+            else -> return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
+        }
+
+        if (offset < 0 || offset >= fileBytes.size) {
+            return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
+        }
+
+        val toRead = minOf(le, fileBytes.size - offset)
+        val response = ByteArray(toRead + 2)
+        System.arraycopy(fileBytes, offset, response, 0, toRead)
+        response[toRead] = 0x90.toByte()
+        response[toRead + 1] = 0x00.toByte()
+
+        val tagName = if (selectedFile == FILE_CC) {
+            if (selectedT4tVersion == T4T_VERSION_1_0) "READ CC v1" else "READ CC v2"
+        } else "READ NDEF @${offset}"
+        if (selectedFile == FILE_NDEF) {
+            val (nextStarted, completed) = evaluateNdefReadCompletion(ndefReadStarted, offset, toRead, fileBytes.size)
+            ndefReadStarted = nextStarted
+            if (completed) {
+                onApduStatus?.invoke("已发送 NDEF (${ndefPayload.ndefSize} B)")
+                onTapCompleted?.invoke()
+            }
+        }
+        return logAndReturn(commandApdu, response, t0, tagName)
+    }
+
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
         val t0 = SystemClock.elapsedRealtime()
         if (commandApdu == null || commandApdu.size < 4) {
@@ -75,7 +155,6 @@ class NdefHceService : HostApduService() {
         }
         val rxHex = NdefCodec.bytesToHex(commandApdu, "")
 
-        // 0. Optional Custom APDU Responder Rules (for custom AID / non-standard reader debugging)
         if (store.isCustomApduEnabled()) {
             val matched = matchCustomRule(store, rxHex)
             if (matched != null) {
@@ -86,10 +165,10 @@ class NdefHceService : HostApduService() {
         }
 
         val ndefPayload = getCachedNdefPayload(store)
-        if (ndefPayload == null) {
-            onApduStatus?.invoke("收到读卡请求，但当前无激活 NDEF 数据")
-            return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
-        }
+            ?: run {
+                onApduStatus?.invoke("收到读卡请求，但当前无激活 NDEF 数据")
+                return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
+            }
 
         val cla = commandApdu[0].toInt() and 0xFF
         val ins = commandApdu[1].toInt() and 0xFF
@@ -98,87 +177,12 @@ class NdefHceService : HostApduService() {
 
         if (cla != 0x00) return logAndReturn(commandApdu, SW_CLA_NOT_SUPPORTED, t0, "")
 
-        // 1. SELECT (0xA4)
-        if (ins == 0xA4) {
-            val lc = if (commandApdu.size >= 5) (commandApdu[4].toInt() and 0xFF) else 0
-            if (commandApdu.size < 5 + lc) return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
-            val data = commandApdu.copyOfRange(5, 5 + lc)
-
-            if (p1 == 0x04 && (data.contentEquals(NDEF_APP_AID) || data.contentEquals(NDEF_APP_AID_V1))) {
-                val isV1 = data.contentEquals(NDEF_APP_AID_V1)
-                selectedT4tVersion = if (isV1) T4T_VERSION_1_0 else T4T_VERSION_2_0
-                selectedFile = FILE_NONE
-                ndefReadStarted = false
-                onApduStatus?.invoke(
-                    if (isV1) "已握手 · 读卡器选中 NDEF 应用 (v1.0)"
-                    else "已握手 · 读卡器选中 NDEF 应用 (v2.0)"
-                )
-                return logAndReturn(commandApdu, SW_OK, t0, if (isV1) "SELECT NDEF v1" else "SELECT NDEF v2")
-            }
-
-            if (p1 == 0x00 && lc == 2) {
-                val fid = ((data[0].toInt() and 0xFF) shl 8) or (data[1].toInt() and 0xFF)
-                return when (fid) {
-                    0xE103 -> {
-                        selectedFile = FILE_CC
-                        ndefReadStarted = false
-                        logAndReturn(commandApdu, SW_OK, t0, "SELECT CC")
-                    }
-                    0xE104 -> {
-                        selectedFile = FILE_NDEF
-                        ndefReadStarted = false
-                        logAndReturn(commandApdu, SW_OK, t0, "SELECT NDEF FILE")
-                    }
-                    else -> {
-                        selectedFile = FILE_NONE
-                        ndefReadStarted = false
-                        logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
-                    }
-                }
-            }
-            return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
+        return when (ins) {
+            0xA4 -> handleSelectCommand(commandApdu, p1, t0)
+            0xB0 -> handleReadBinaryCommand(commandApdu, p1, p2, ndefPayload, t0)
+            0xD6 -> logAndReturn(commandApdu, SW_SECURITY_NOT_SATISFIED, t0, "")
+            else -> logAndReturn(commandApdu, SW_INS_NOT_SUPPORTED, t0, "")
         }
-
-        // 2. READ BINARY (0xB0)
-        if (ins == 0xB0) {
-            val offset = (p1 shl 8) or p2
-            val le = parseLe(commandApdu)
-
-            val fileBytes = when (selectedFile) {
-                FILE_CC -> resolveCcFileForVersion(selectedT4tVersion)
-                FILE_NDEF -> ndefPayload.fileBytes ?: return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
-                else -> return logAndReturn(commandApdu, SW_FILE_NOT_FOUND, t0, "")
-            }
-
-            if (offset < 0 || offset >= fileBytes.size) {
-                return logAndReturn(commandApdu, SW_WRONG_PARAMS, t0, "")
-            }
-
-            val toRead = minOf(le, fileBytes.size - offset)
-            val response = ByteArray(toRead + 2)
-            System.arraycopy(fileBytes, offset, response, 0, toRead)
-            response[toRead] = 0x90.toByte()
-            response[toRead + 1] = 0x00.toByte()
-
-            val tagName = if (selectedFile == FILE_CC) {
-                if (selectedT4tVersion == T4T_VERSION_1_0) "READ CC v1" else "READ CC v2"
-            } else "READ NDEF @${offset}"
-            if (selectedFile == FILE_NDEF) {
-                val (nextStarted, completed) = evaluateNdefReadCompletion(ndefReadStarted, offset, toRead, fileBytes.size)
-                ndefReadStarted = nextStarted
-                if (completed) {
-                    onApduStatus?.invoke("已发送 NDEF (${ndefPayload.ndefSize} B)")
-                    onTapCompleted?.invoke()
-                }
-            }
-            return logAndReturn(commandApdu, response, t0, tagName)
-        }
-
-        if (ins == 0xD6) {
-            return logAndReturn(commandApdu, SW_SECURITY_NOT_SATISFIED, t0, "")
-        }
-
-        return logAndReturn(commandApdu, SW_INS_NOT_SUPPORTED, t0, "")
     }
 
     private fun getCompiledRules(store: VaultStore): List<CompiledApduRule> {

@@ -10,7 +10,7 @@ import {
   normalizeBluetoothMac,
 } from "./app_state.mjs";
 
-export function snapshotActiveSceneSignature(kind, el, getProToolsCtrl) {
+function snapshotActiveSceneSignature(kind, el, getProToolsCtrl) {
   if (kind === "app-launch") {
     return JSON.stringify([el("tpl-app-uri")?.value || "", el("tpl-app-pkg")?.value || ""]);
   }
