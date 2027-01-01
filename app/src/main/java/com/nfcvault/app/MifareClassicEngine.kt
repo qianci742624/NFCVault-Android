@@ -326,7 +326,7 @@ object MifareClassicEngine {
         mc: MifareClassic,
         sec: Int,
         absBlock: Int,
-        auth: SectorAuthResult,
+        auth: SectorAuthInfo,
         keys: List<ByteArray>,
     ): ByteArray? {
         return try {
@@ -354,7 +354,7 @@ object MifareClassicEngine {
         sec: Int,
         firstBlock: Int,
         blocksInSector: Int,
-        auth: SectorAuthResult,
+        auth: SectorAuthInfo,
         keys: List<ByteArray>,
         rawOut: ByteArrayOutputStream,
     ): Pair<JSONArray, Int> {
