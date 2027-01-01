@@ -260,6 +260,88 @@ object NdefCodec {
         return null
     }
 
+    private fun writeToFormattedNdef(
+        ndef: Ndef,
+        uidHex: String,
+        message: NdefMessage,
+        payloadLen: Int,
+        operation: String,
+        expectedTag: JSONObject?,
+    ): JSONObject {
+        return try {
+            ndef.connect()
+            val connectedErr = validateTargetTagSnapshot(uidHex, ndef.maxSize, ndef.isWritable, expectedTag)
+            if (connectedErr != null) {
+                return writeResult(false, uidHex, 0, ndef.maxSize, false, connectedErr)
+                    .put("aborted", true)
+                    .put("written", false)
+            }
+            if (operation == "lock") {
+                return when {
+                    !ndef.isWritable -> writeResult(false, uidHex, 0, ndef.maxSize, false, "该贴纸已经是只读状态")
+                    !ndef.canMakeReadOnly() -> writeResult(false, uidHex, 0, ndef.maxSize, false, "该芯片不支持硬件永久只读锁定")
+                    else -> {
+                        val locked = ndef.makeReadOnly()
+                        writeResult(
+                            locked, uidHex, 0, ndef.maxSize, false,
+                            if (locked) "已永久锁定为只读，后续将无法改写" else "只读锁定失败，请保持贴紧重试"
+                        )
+                    }
+                }
+            }
+            if (!ndef.isWritable) {
+                return writeResult(false, uidHex, 0, ndef.maxSize, false, "该贴纸已锁定为只读，无法覆盖写入")
+            }
+            if (ndef.maxSize in 1 until payloadLen) {
+                return writeResult(false, uidHex, 0, ndef.maxSize, false, "贴纸容量不足（需 $payloadLen B，贴纸上限 ${ndef.maxSize} B）")
+            }
+            ndef.writeNdefMessage(message)
+            val capInfo = if (ndef.maxSize > 0) "$payloadLen / ${ndef.maxSize} B" else "$payloadLen B"
+            val readback = try { ndef.ndefMessage } catch (_: Exception) { null }
+            val same = readback != null && readback.toByteArray().contentEquals(message.toByteArray())
+            val status = when {
+                readback == null -> "已写入，未能回读。请在读取页核对"
+                !same -> "回读内容不一致，请重新读取核对"
+                operation == "wipe" -> "已清空并回读验证"
+                else -> "写入并验证成功（$capInfo）"
+            }
+            writeResult(same, uidHex, payloadLen, ndef.maxSize, false, status)
+                .put("verified", same)
+                .put("written", true)
+        } catch (_: TagLostException) {
+            writeResult(false, uidHex, 0, 0, false, "写入中断：贴纸移开过快，请贴紧保持 1 秒再试")
+        } catch (_: FormatException) {
+            writeResult(false, uidHex, 0, 0, false, "贴纸拒绝了该 NDEF 格式")
+        } catch (e: IOException) {
+            writeResult(false, uidHex, 0, 0, false, "写入失败：${e.message ?: "I/O 通信中断，请重新贴近"}")
+        } catch (e: Exception) {
+            writeResult(false, uidHex, 0, 0, false, "写入异常：${e.message ?: "未知错误"}")
+        } finally {
+            try { ndef.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
+        }
+    }
+
+    private fun formatBlankTag(
+        formatable: NdefFormatable,
+        uidHex: String,
+        message: NdefMessage,
+        payloadLen: Int,
+    ): JSONObject {
+        return try {
+            formatable.connect()
+            formatable.format(message)
+            writeResult(true, uidHex, payloadLen, 0, true, "已完成 NDEF 格式化，可写入内容")
+        } catch (_: TagLostException) {
+            writeResult(false, uidHex, 0, 0, false, "格式化中断：贴纸移开过快，请贴紧保持 1 秒再试")
+        } catch (e: IOException) {
+            writeResult(false, uidHex, 0, 0, false, "格式化失败。请确认是可写空白贴纸。门禁卡或受保护卡可能不支持此操作。")
+        } catch (e: Exception) {
+            writeResult(false, uidHex, 0, 0, false, "格式化异常：${e.message ?: "未知错误"}")
+        } finally {
+            try { formatable.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
+        }
+    }
+
     fun writeNdefToTag(
         tag: Tag,
         ndefBytes: ByteArray,
@@ -274,15 +356,8 @@ object NdefCodec {
         }
 
         val payloadLen = message.toByteArray().size
-
-        // 1. Standard formatted NDEF tag (NTAG213/215/216, Ultralight, Type 4, etc.)
         val ndef = Ndef.get(tag)
-        val preflightErr = validateTargetTagSnapshot(
-            uidHex,
-            ndef?.maxSize ?: 0,
-            ndef?.isWritable,
-            expectedTag
-        )
+        val preflightErr = validateTargetTagSnapshot(uidHex, ndef?.maxSize ?: 0, ndef?.isWritable, expectedTag)
         if (preflightErr != null) {
             return writeResult(false, uidHex, 0, ndef?.maxSize ?: 0, false, preflightErr)
                 .put("aborted", true)
@@ -295,94 +370,18 @@ object NdefCodec {
         if (operation == "wipe" && ndef == null)
             return writeResult(false, uidHex, 0, 0, false, "未检测到 NDEF，无法清空。请先确认标签类型。")
         if (ndef != null) {
-            return try {
-                ndef.connect()
-                val connectedErr = validateTargetTagSnapshot(uidHex, ndef.maxSize, ndef.isWritable, expectedTag)
-                if (connectedErr != null) {
-                    return writeResult(false, uidHex, 0, ndef.maxSize, false, connectedErr)
-                        .put("aborted", true)
-                        .put("written", false)
-                }
-                if (operation == "lock") {
-                    if (!ndef.isWritable) {
-                        writeResult(false, uidHex, 0, ndef.maxSize, false, "该贴纸已经是只读状态")
-                    } else if (!ndef.canMakeReadOnly()) {
-                        writeResult(false, uidHex, 0, ndef.maxSize, false, "该芯片不支持硬件永久只读锁定")
-                    } else {
-                        val locked = ndef.makeReadOnly()
-                        writeResult(
-                            locked,
-                            uidHex,
-                            0,
-                            ndef.maxSize,
-                            false,
-                            if (locked) "已永久锁定为只读，后续将无法改写" else "只读锁定失败，请保持贴紧重试"
-                        )
-                    }
-                } else if (!ndef.isWritable) {
-                    writeResult(false, uidHex, 0, ndef.maxSize, false, "该贴纸已锁定为只读，无法覆盖写入")
-                } else if (ndef.maxSize in 1 until payloadLen) {
-                    writeResult(
-                        false,
-                        uidHex,
-                        0,
-                        ndef.maxSize,
-                        false,
-                        "贴纸容量不足（需 $payloadLen B，贴纸上限 ${ndef.maxSize} B）"
-                    )
-                } else {
-                    ndef.writeNdefMessage(message)
-                    val capInfo = if (ndef.maxSize > 0) "$payloadLen / ${ndef.maxSize} B" else "$payloadLen B"
-                    val readback = try { ndef.ndefMessage } catch (_: Exception) { null }
-                    val same = readback != null && readback.toByteArray().contentEquals(message.toByteArray())
-                    val status = when {
-                        readback == null -> "已写入，未能回读。请在读取页核对"
-                        !same -> "回读内容不一致，请重新读取核对"
-                        operation == "wipe" -> "已清空并回读验证"
-                        else -> "写入并验证成功（$capInfo）"
-                    }
-                    writeResult(same,uidHex,payloadLen,ndef.maxSize,false,status)
-                        .put("verified",same).put("written",true)
-                }
-            } catch (_: TagLostException) {
-                writeResult(false, uidHex, 0, 0, false, "写入中断：贴纸移开过快，请贴紧保持 1 秒再试")
-            } catch (_: FormatException) {
-                writeResult(false, uidHex, 0, 0, false, "贴纸拒绝了该 NDEF 格式")
-            } catch (e: IOException) {
-                writeResult(false, uidHex, 0, 0, false, "写入失败：${e.message ?: "I/O 通信中断，请重新贴近"}")
-            } catch (e: Exception) {
-                writeResult(false, uidHex, 0, 0, false, "写入异常：${e.message ?: "未知错误"}")
-            } finally {
-                try { ndef.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
-            }
+            return writeToFormattedNdef(ndef, uidHex, message, payloadLen, operation, expectedTag)
         }
 
-        // 2. Brand-new unformatted blank tag
         val formatable = NdefFormatable.get(tag)
         if (formatable != null && operation != "format")
             return writeResult(false, uidHex, 0, 0, false, "未检测到 NDEF。请确认是空白贴纸，再单独选择格式化。")
         if (formatable != null) {
-            return try {
-                formatable.connect()
-                formatable.format(message)
-                writeResult(true, uidHex, payloadLen, 0, true, "已完成 NDEF 格式化，可写入内容")
-            } catch (_: TagLostException) {
-                writeResult(false, uidHex, 0, 0, false, "格式化中断：贴纸移开过快，请贴紧保持 1 秒再试")
-            } catch (e: IOException) {
-                writeResult(false, uidHex, 0, 0, false, "格式化失败。请确认是可写空白贴纸。门禁卡或受保护卡可能不支持此操作。")
-            } catch (e: Exception) {
-                writeResult(false, uidHex, 0, 0, false, "格式化异常：${e.message ?: "未知错误"}")
-            } finally {
-                try { formatable.close() } catch (_: Exception) { /* close() cleanup: ignore disconnect error */ }
-            }
+            return formatBlankTag(formatable, uidHex, message, payloadLen)
         }
 
         return writeResult(
-            false,
-            uidHex,
-            0,
-            0,
-            false,
+            false, uidHex, 0, 0, false,
             "该卡片不支持 NDEF 写入（请使用 NTAG213/215/216 等可写 NFC 贴纸）"
         )
     }

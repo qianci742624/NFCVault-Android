@@ -204,7 +204,7 @@ export function resolveEditedCardSubmission({
       newSceneData = null;
       newNdef = built.ndefBase64;
       newPayload = built.payloadText;
-      newAarPkg = built.aarPkg || aar;
+      newAarPkg = built.aarPkg || "";
       newSummary = built.summary;
       newMultiRecords = null;
       newAutoSteps = undefined;
@@ -334,6 +334,16 @@ export function resolveEditedCardSubmission({
   if (editActiveKind !== "uid" && !String(newNdef || "").trim()) {
     setEditStatus("NDEF 编码数据为空，已阻止保存", true);
     return null;
+  }
+
+  // Sanitize unrelated sensitive fields when card kind changes so old Wi-Fi pass / vCard / BT MAC never leak
+  if (newKind !== "wifi") newWifiPass = "";
+  if (newKind !== "bluetooth") {
+    newBtMac = "";
+    newBtName = "";
+  }
+  if (newKind !== "vcard") {
+    newVc = { name: "", phone: "", email: "", url: "" };
   }
 
   return {

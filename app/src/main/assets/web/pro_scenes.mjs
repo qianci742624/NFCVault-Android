@@ -10,6 +10,7 @@ import {
   AUTO_PRESETS,
   AUTO_STEP_TYPES,
   PAYMENT_PROVIDER_CONFIG,
+  SCENE_INPUT_IDS,
   buildCommCardUri,
   buildFilamentTagPayload,
   buildIceRecords,
@@ -741,20 +742,6 @@ export function createProScenesController(ctx) {
     if (el("tpl-ql-social-wrap")) el("tpl-ql-social-wrap").hidden = qlModeKey !== "social";
     updateQuickLinkPreview();
   }
-
-  const SCENE_INPUT_IDS = [
-    "tpl-app-uri", "tpl-app-pkg",
-    "tpl-nav-dest", "tpl-nav-coords",
-    "tpl-bt-mac", "tpl-bt-devname",
-    "tpl-move-phone", "tpl-move-body",
-    "tpl-home-sc-name", "tpl-home-wh-url",
-    "tpl-pay-provider", "tpl-pay-handle", "tpl-pay-amount", "tpl-pay-currency", "tpl-pay-note",
-    "tpl-ql-engine", "tpl-ql-platform", "tpl-ql-query", "tpl-ql-handle",
-    "tpl-ice-name", "tpl-ice-medical", "tpl-ice-phone", "tpl-ice-note",
-    "tpl-3d-material", "tpl-3d-name", "tpl-3d-brand", "tpl-3d-color",
-    "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max",
-    "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight",
-  ];
 
   function captureSceneSnapshot() {
     const values = {};

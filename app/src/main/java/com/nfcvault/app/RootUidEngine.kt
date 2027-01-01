@@ -121,7 +121,9 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
               [ -d "${'$'}d" ] && find "${'$'}d" -maxdepth 3 -type f -name "*libnfc*.conf" 2>/dev/null
             done | sort -u | while IFS= read -r p; do
               [ -n "${'$'}p" ] || continue
-              if grep -q 'NXP_CORE_CONF' "${'$'}p" 2>/dev/null; then
+              if grep -Eq '^[[:space:]]*NXP_CORE_CONF[[:space:]]*=' "${'$'}p" 2>/dev/null; then
+                echo "CONF:2:${'$'}p"
+              elif grep -Eq '^[[:space:]]*NXP_[A-Z0-9_]+[[:space:]]*=' "${'$'}p" 2>/dev/null; then
                 echo "CONF:1:${'$'}p"
               else
                 echo "CONF:0:${'$'}p"
@@ -151,17 +153,21 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                 val rest = line.removePrefix("CONF:")
                 val sep = rest.indexOf(':')
                 if (sep <= 0) continue
-                val hasNxpCore = rest.substring(0, sep) == "1"
+                val flag = rest.substring(0, sep)
+                val hasNxpCore = flag == "2"
+                val hasNxpKeys = flag == "2" || flag == "1"
                 val path = rest.substring(sep + 1).trim()
                 if (!isValidConfigPath(path)) continue
                 discoveredCount += 1
                 configs.put(JSONObject().apply {
                     put("path", path)
                     put("hasNxpCore", hasNxpCore)
+                    put("hasNxpKeys", hasNxpKeys)
                 })
 
                 var score = 0
-                if (hasNxpCore) score += 100
+                if (hasNxpCore) score += 120
+                else if (hasNxpKeys) score += 60
                 if (path.startsWith("/odm/etc/")) score += 40
                 else if (path.startsWith("/vendor/etc/")) score += 30
                 if (path.endsWith("libnfc-nxp.conf")) score += 20
@@ -298,7 +304,7 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
         } else null
 
         val patchedText = patchNxpCoreConf(originalText, uidBytes, sakByte, atqaBytes, atsBytes, logs)
-            ?: return failJson("配置文件中未解析到合法的 NXP_CORE_CONF 块，已中止写入。\n" + logs.joinToString("\n"))
+            ?: return failJson("配置文件中未解析到合法的 NXP 配置或 NXP_CORE_CONF 块，已中止写入。\n" + logs.joinToString("\n"))
 
         val wasNfcEnabled = NfcAdapter.getDefaultAdapter(context)?.isEnabled != false
         val quotedTarget = shellSingleQuote(targetPath)
@@ -495,19 +501,17 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             return null
         }
 
-        internal fun patchNxpCoreConf(
-            conf: String,
-            uidBytes: ByteArray,
-            sakByte: Byte?,
-            atqaBytes: ByteArray?,
-            atsBytes: ByteArray?,
-            logs: MutableList<String>
-        ): String? {
-            val span = findNxpCoreConfBlock(conf) ?: return null
-            val rawBody = conf.substring(span.openBraceIdx + 1, span.closeBraceIdx)
-            val strippedBody = rawBody
-                .replace(Regex("""/\*[\s\S]*?\*/|(?m)(?:#|//).*$"""), " ")
-            val hexTokens = Regex("""\b(?:0[xX])?([0-9a-fA-F]{2})\b""").findAll(strippedBody).map { it.groupValues[1].toInt(16) }.toList()
+        internal fun hasUncommentedNxpConfigKey(conf: String): Boolean {
+            val stripped = conf.replace(Regex("""/\*[\s\S]*?\*/"""), " ")
+            return Regex("""(?m)^[ \t]*NXP_[A-Z0-9_]+[ \t]*=""").containsMatchIn(stripped)
+        }
+
+        private fun parseCoreSetConfigTlvs(rawBody: String, logs: MutableList<String>): MutableList<Pair<Int, List<Int>>>? {
+            val strippedBody = rawBody.replace(Regex("""/\*[\s\S]*?\*/|(?m)(?:#|//).*$"""), " ")
+            val hexTokens = Regex("""\b(?:0[xX])?([0-9a-fA-F]{2})\b""")
+                .findAll(strippedBody)
+                .map { it.groupValues[1].toInt(16) }
+                .toList()
             if (hexTokens.size < 4 || hexTokens[0] != 0x20 || hexTokens[1] != 0x02) {
                 logs.add("NXP_CORE_CONF 头部非标准 NCI CORE_SET_CONFIG (20 02)")
                 return null
@@ -519,7 +523,6 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                 return null
             }
             val declaredParamCount = hexTokens[3]
-
             val tlvs = mutableListOf<Pair<Int, List<Int>>>()
             var idx = 4
             while (idx < hexTokens.size) {
@@ -533,87 +536,110 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                     logs.add("TLV 长度越界 (offset=$idx, tag=0x${tag.toString(16)}, len=$len)")
                     return null
                 }
-                val value = hexTokens.subList(idx + 2, idx + 2 + len)
-                tlvs.add(tag to value)
+                tlvs.add(tag to hexTokens.subList(idx + 2, idx + 2 + len))
                 idx += 2 + len
             }
             if (tlvs.size != declaredParamCount) {
                 logs.add("NXP_CORE_CONF 参数计数不匹配（声明=$declaredParamCount，实际=${tlvs.size}），已拒绝修改")
                 return null
             }
+            return tlvs
+        }
 
-            val uidIntList = uidBytes.map { it.toInt() and 0xFF }
-            val existingUidIdx = tlvs.indexOfFirst { it.first == 0x33 }
-            if (existingUidIdx >= 0) {
-                tlvs[existingUidIdx] = 0x33 to uidIntList
-                logs.add("已替换原有 LA_NFCID1 (0x33) 参数")
+        private fun upsertTlv(tlvs: MutableList<Pair<Int, List<Int>>>, tag: Int, value: List<Int>): Boolean {
+            val idx = tlvs.indexOfFirst { it.first == tag }
+            return if (idx >= 0) {
+                tlvs[idx] = tag to value
+                true
             } else {
-                tlvs.add(0x33 to uidIntList)
-                logs.add("原有配置无 0x33 字段，已安全追加 LA_NFCID1")
+                tlvs.add(tag to value)
+                false
             }
+        }
+
+        private fun applyRfParamsToTlvs(
+            tlvs: MutableList<Pair<Int, List<Int>>>,
+            uidBytes: ByteArray,
+            sakByte: Byte?,
+            atqaBytes: ByteArray?,
+            atsBytes: ByteArray?,
+            logs: MutableList<String>,
+        ) {
+            val replacedUid = upsertTlv(tlvs, 0x33, uidBytes.map { it.toInt() and 0xFF })
+            logs.add(if (replacedUid) "已替换原有 LA_NFCID1 (0x33) 参数" else "原有配置无 0x33 字段，已安全追加 LA_NFCID1")
 
             if (sakByte != null) {
                 val sakVal = listOf(sakByte.toInt() and 0xFF)
-                val existingSakIdx = tlvs.indexOfFirst { it.first == 0x32 }
-                if (existingSakIdx >= 0) {
-                    tlvs[existingSakIdx] = 0x32 to sakVal
-                } else {
-                    tlvs.add(0x32 to sakVal)
-                }
+                upsertTlv(tlvs, 0x32, sakVal)
                 logs.add("已同步写入 LA_SEL_INFO (0x32) SAK=${String.format("%02X", sakVal[0])}")
             }
-
             if (atqaBytes != null && atqaBytes.size == 2) {
-                val sddVal = listOf(atqaBytes[0].toInt() and 0x1F)
-                val platVal = listOf(atqaBytes[1].toInt() and 0xFF)
-                val idx30 = tlvs.indexOfFirst { it.first == 0x30 }
-                if (idx30 >= 0) tlvs[idx30] = 0x30 to sddVal else tlvs.add(0x30 to sddVal)
-                val idx31 = tlvs.indexOfFirst { it.first == 0x31 }
-                if (idx31 >= 0) tlvs[idx31] = 0x31 to platVal else tlvs.add(0x31 to platVal)
+                upsertTlv(tlvs, 0x30, listOf(atqaBytes[0].toInt() and 0x1F))
+                upsertTlv(tlvs, 0x31, listOf(atqaBytes[1].toInt() and 0xFF))
                 logs.add("已同步写入 ATQA (0x30/0x31) = ${NdefCodec.bytesToHex(atqaBytes, "")}")
             }
-
             if (atsBytes != null && atsBytes.isNotEmpty()) {
-                val atsList = atsBytes.map { it.toInt() and 0xFF }
-                val idx5B = tlvs.indexOfFirst { it.first == 0x5B }
-                if (idx5B >= 0) tlvs[idx5B] = 0x5B to atsList else tlvs.add(0x5B to atsList)
+                upsertTlv(tlvs, 0x5B, atsBytes.map { it.toInt() and 0xFF })
                 logs.add("已同步写入 LI_A_HIST_BY (0x5B) ATS = ${NdefCodec.bytesToHex(atsBytes, "")}")
             }
+        }
 
-            val payload = mutableListOf<Int>()
-            payload.add(tlvs.size)
+        private fun formatNxpCoreConfBody(tlvs: List<Pair<Int, List<Int>>>, logs: MutableList<String>): String? {
+            val payload = mutableListOf(tlvs.size)
             for ((tag, value) in tlvs) {
                 payload.add(tag)
                 payload.add(value.size)
                 payload.addAll(value)
             }
-
             if (payload.size > 255) {
                 logs.add("NCI CORE_SET_CONFIG 长度超过 255 字节限制")
                 return null
             }
-
-            val rebuilt = mutableListOf(0x20, 0x02, payload.size)
-            rebuilt.addAll(payload)
-
-            val formatted = buildString {
+            return buildString {
                 append("\n        ")
-                append(String.format("%02X, %02X, %02X, %02X,\n", rebuilt[0], rebuilt[1], rebuilt[2], rebuilt[3]))
+                append(String.format("%02X, %02X, %02X, %02X,\n", 0x20, 0x02, payload.size, payload[0]))
                 for (tIndex in tlvs.indices) {
                     val (tag, value) = tlvs[tIndex]
-                    val isLast = tIndex == tlvs.lastIndex
                     append("        ")
                     append(String.format("%02X, %02X", tag, value.size))
-                    for (b in value) {
-                        append(String.format(", %02X", b))
-                    }
-                    if (!isLast) append(",")
+                    for (b in value) append(String.format(", %02X", b))
+                    if (tIndex != tlvs.lastIndex) append(",")
                     append("\n")
                 }
             }
+        }
 
-            val header = conf.substring(span.headerStart, span.openBraceIdx + 1)
-            return conf.replaceRange(span.headerStart..span.closeBraceIdx, "$header$formatted}")
+        internal fun patchNxpCoreConf(
+            conf: String,
+            uidBytes: ByteArray,
+            sakByte: Byte?,
+            atqaBytes: ByteArray?,
+            atsBytes: ByteArray?,
+            logs: MutableList<String>
+        ): String? {
+            val span = findNxpCoreConfBlock(conf)
+            val tlvs = if (span != null) {
+                parseCoreSetConfigTlvs(conf.substring(span.openBraceIdx + 1, span.closeBraceIdx), logs) ?: return null
+            } else {
+                if (!hasUncommentedNxpConfigKey(conf)) {
+                    logs.add("配置文件未包含未注释的 NXP 配置项，已拒绝追加 NXP_CORE_CONF 以防误改非 NXP 配置")
+                    return null
+                }
+                logs.add("原配置未包含有效 NXP_CORE_CONF 块，已识别为 NXP 配置并在末尾安全追加")
+                mutableListOf()
+            }
+
+            applyRfParamsToTlvs(tlvs, uidBytes, sakByte, atqaBytes, atsBytes, logs)
+            val formatted = formatNxpCoreConfBody(tlvs, logs) ?: return null
+
+            return if (span != null) {
+                val header = conf.substring(span.headerStart, span.openBraceIdx + 1)
+                conf.replaceRange(span.headerStart..span.closeBraceIdx, "$header$formatted}")
+            } else {
+                val base = conf.trimEnd('\r', '\n')
+                val prefixSep = if (base.isEmpty()) "" else "\n\n"
+                "$base$prefixSep# NFCVault X temporary static UID override\nNXP_CORE_CONF={$formatted}\n"
+            }
         }
 
         private fun safeName(path: String): String = path.replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -658,12 +684,12 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
                 echo "ROLLBACK_MOUNT_CLEAN"
               fi
               if [ "${'$'}RESTORE_NFC" = "1" ]; then
-                svc nfc enable 2>/dev/null || true
+                svc nfc enable 2>/dev/null || cmd nfc enable 2>/dev/null || true
               fi
             }
             # Roll back any newly created bind mount and preserve original NFC enabled state on failure.
             trap 'cleanup_on_fail' EXIT
-            svc nfc disable 2>/dev/null || true
+            svc nfc disable 2>/dev/null || cmd nfc disable 2>/dev/null || true
             if [ -n "${'$'}PREV_TARGET" ]; then
               umount -l "${'$'}PREV_TARGET" 2>/dev/null || true
             fi
@@ -679,12 +705,14 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             mount --bind "${'$'}OUT" "${'$'}TARGET"
             MOUNTED_NEW=1
 
+            pkill -f 'android\.hardware\.nfc-service' 2>/dev/null || true
             pkill -f 'android\.hardware\.nfc' 2>/dev/null || true
             pkill -f 'vendor\.nxp\.hardware\.nfc' 2>/dev/null || true
             pkill -f 'vendor\.nxp\.nfc' 2>/dev/null || true
+            pkill -f 'com\.android\.nfc' 2>/dev/null || true
             killall com.android.nfc 2>/dev/null || true
             sleep 1
-            svc nfc enable || exit 1
+            (svc nfc enable 2>/dev/null || cmd nfc enable 2>/dev/null) || exit 1
             trap - EXIT
             echo "BIND_OK"
         """.trimIndent().replace("__NFCVAULT_WRITE_OUT_CMD__", writeOutCmd)
@@ -697,20 +725,22 @@ class RootUidEngine(private val context: Context, private val store: VaultStore)
             TARGET=$quotedTarget
             RESTORE_NFC=${if (restoreNfcEnabled) "1" else "0"}
             if [ "${'$'}RESTORE_NFC" = "1" ]; then
-              trap 'svc nfc enable 2>/dev/null || true' EXIT
+              trap 'svc nfc enable 2>/dev/null || cmd nfc enable 2>/dev/null || true' EXIT
             fi
-            svc nfc disable 2>/dev/null || true
+            svc nfc disable 2>/dev/null || cmd nfc disable 2>/dev/null || true
             if [ -n "${'$'}TARGET" ]; then
               umount -l "${'$'}TARGET" 2>/dev/null || true
             fi
             rm -rf /dev/.nfcvault 2>/dev/null || true
+            pkill -f 'android\.hardware\.nfc-service' 2>/dev/null || true
             pkill -f 'android\.hardware\.nfc' 2>/dev/null || true
             pkill -f 'vendor\.nxp\.hardware\.nfc' 2>/dev/null || true
             pkill -f 'vendor\.nxp\.nfc' 2>/dev/null || true
+            pkill -f 'com\.android\.nfc' 2>/dev/null || true
             killall com.android.nfc 2>/dev/null || true
             sleep 1
             if [ "${'$'}RESTORE_NFC" = "1" ]; then
-              svc nfc enable || exit 1
+              (svc nfc enable 2>/dev/null || cmd nfc enable 2>/dev/null) || exit 1
             fi
             trap - EXIT
             if [ ! -d /dev/.nfcvault ]; then

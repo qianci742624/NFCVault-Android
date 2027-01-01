@@ -310,21 +310,97 @@ object MifareClassicEngine {
         )
     }
 
+    private fun readNfcASakAtqa(tag: Tag): Pair<String, String> {
+        return try {
+            val nfcA = NfcA.get(tag)
+            if (nfcA != null) {
+                String.format("%02X", nfcA.sak.toInt() and 0xFF) to NdefCodec.bytesToHex(nfcA.atqa, "")
+            } else "" to ""
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read M1 NfcA SAK/ATQA", e)
+            "" to ""
+        }
+    }
+
+    private fun readM1BlockWithRetry(
+        mc: MifareClassic,
+        sec: Int,
+        absBlock: Int,
+        auth: SectorAuthResult,
+        keys: List<ByteArray>,
+    ): ByteArray? {
+        return try {
+            mc.readBlock(absBlock)
+        } catch (e: TagLostException) {
+            throw e
+        } catch (e: Exception) {
+            if (!switchAlternateSectorKey(mc, sec, auth, keys)) {
+                Log.w(TAG, "Read block $absBlock failed: ${e.message}", e)
+                return null
+            }
+            try {
+                mc.readBlock(absBlock)
+            } catch (e2: TagLostException) {
+                throw e2
+            } catch (e2: Exception) {
+                Log.w(TAG, "Read block $absBlock retry failed: ${e2.message}", e2)
+                null
+            }
+        }
+    }
+
+    private fun readUnlockedSectorBlocks(
+        mc: MifareClassic,
+        sec: Int,
+        firstBlock: Int,
+        blocksInSector: Int,
+        auth: SectorAuthResult,
+        keys: List<ByteArray>,
+        rawOut: ByteArrayOutputStream,
+    ): Pair<JSONArray, Int> {
+        val blocksArr = JSONArray()
+        var unreadCount = 0
+        for (b in 0 until blocksInSector) {
+            val absBlock = firstBlock + b
+            val data = readM1BlockWithRetry(mc, sec, absBlock, auth, keys)
+            val blockReadOk = data != null && data.size >= 16
+            if (!blockReadOk) unreadCount += 1
+            val fixed = if (blockReadOk && data != null) data.copyOf(16) else ByteArray(16)
+            // Replace concealed key A/B bytes in sector trailer with actual authenticated key for valid .mfd export
+            if (blockReadOk && b == blocksInSector - 1) {
+                if (auth.foundA.length == 12) System.arraycopy(HexUtils.hexToBytes(auth.foundA), 0, fixed, 0, 6)
+                if (auth.foundB.length == 12) System.arraycopy(HexUtils.hexToBytes(auth.foundB), 0, fixed, 10, 6)
+            }
+            rawOut.write(fixed)
+            blocksArr.put(JSONObject().apply {
+                put("block", absBlock)
+                put("hex", if (blockReadOk) NdefCodec.bytesToHex(fixed, " ") else "UNREADABLE")
+                put("unread", !blockReadOk)
+                put("isTrailer", b == blocksInSector - 1)
+            })
+        }
+        return blocksArr to unreadCount
+    }
+
+    private fun buildEncryptedSectorBlocks(firstBlock: Int, blocksInSector: Int, rawOut: ByteArrayOutputStream): JSONArray {
+        val blocksArr = JSONArray()
+        for (b in 0 until blocksInSector) {
+            rawOut.write(ByteArray(16))
+            blocksArr.put(JSONObject().apply {
+                put("block", firstBlock + b)
+                put("hex", "ENCRYPTED")
+                put("unread", true)
+                put("isTrailer", b == blocksInSector - 1)
+            })
+        }
+        return blocksArr
+    }
+
     fun readDump(tag: Tag, extraKeysText: String = "", savedDictKeys: List<String> = emptyList(), useDefaults: Boolean = true): JSONObject {
         val mc = MifareClassic.get(tag)
             ?: return fail("该卡片不是 MIFARE Classic (M1) 或当前手机 NFC 芯片不支持 M1 接口")
         val uidHex = NdefCodec.bytesToHex(tag.id ?: ByteArray(0), ":")
-        var sakHex = ""
-        var atqaHex = ""
-        try {
-            val nfcA = NfcA.get(tag)
-            if (nfcA != null) {
-                sakHex = String.format("%02X", nfcA.sak.toInt() and 0xFF)
-                atqaHex = NdefCodec.bytesToHex(nfcA.atqa, "")
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to read M1 NfcA SAK/ATQA", e)
-        }
+        val (sakHex, atqaHex) = readNfcASakAtqa(tag)
         val keys = parseKeys(extraKeysText, savedDictKeys, useDefaults)
 
         return try {
@@ -344,75 +420,24 @@ object MifareClassicEngine {
                 val blocksInSector = mc.getBlockCountInSector(sec)
                 val auth = authSector(mc, sec, keys)
                 if (auth.hitKeyLimit) limitedSectors += 1
-                val ok = auth.ok
-                val blocksArr = JSONArray()
-
-                if (ok) {
+                val blocksArr = if (auth.ok) {
                     unlockedSectors += 1
-                    for (b in 0 until blocksInSector) {
-                        val absBlock = firstBlock + b
-                        val data = try {
-                            mc.readBlock(absBlock)
-                        } catch (e: TagLostException) {
-                            throw e
-                        } catch (e: Exception) {
-                            if (switchAlternateSectorKey(mc, sec, auth, keys)) {
-                                try {
-                                    mc.readBlock(absBlock)
-                                } catch (e2: TagLostException) {
-                                    throw e2
-                                } catch (e2: Exception) {
-                                    Log.w(TAG, "Read block $absBlock retry failed: ${e2.message}", e2)
-                                    null
-                                }
-                            } else {
-                                Log.w(TAG, "Read block $absBlock failed: ${e.message}", e)
-                                null
-                            }
-                        }
-                        val blockReadOk = data != null && data.size >= 16
-                        if (!blockReadOk) unreadBlocks += 1
-                        val fixed = if (data != null && data.size >= 16) data.copyOf(16) else ByteArray(16)
-                        // Replace concealed key A/B bytes in sector trailer with actual authenticated key for valid .mfd export
-                        if (blockReadOk && b == blocksInSector - 1) {
-                            if (auth.foundA.length == 12) {
-                                System.arraycopy(HexUtils.hexToBytes(auth.foundA), 0, fixed, 0, 6)
-                            }
-                            if (auth.foundB.length == 12) {
-                                System.arraycopy(HexUtils.hexToBytes(auth.foundB), 0, fixed, 10, 6)
-                            }
-                        }
-                        rawOut.write(fixed)
-                        blocksArr.put(JSONObject().apply {
-                            put("block", absBlock)
-                            put("hex", if (blockReadOk) NdefCodec.bytesToHex(fixed, " ") else "UNREADABLE")
-                            put("unread", !blockReadOk)
-                            put("isTrailer", b == blocksInSector - 1)
-                        })
-                    }
+                    val (arr, missed) = readUnlockedSectorBlocks(mc, sec, firstBlock, blocksInSector, auth, keys, rawOut)
+                    unreadBlocks += missed
+                    arr
                 } else {
                     unreadBlocks += blocksInSector
-                    for (b in 0 until blocksInSector) {
-                        rawOut.write(ByteArray(16))
-                        blocksArr.put(JSONObject().apply {
-                            put("block", firstBlock + b)
-                            put("hex", "ENCRYPTED")
-                            put("unread", true)
-                            put("isTrailer", b == blocksInSector - 1)
-                        })
-                    }
+                    buildEncryptedSectorBlocks(firstBlock, blocksInSector, rawOut)
                 }
-
                 sectorsArr.put(JSONObject().apply {
                     put("sector", sec)
-                    put("unlocked", ok)
+                    put("unlocked", auth.ok)
                     put("keyA", auth.foundA)
                     put("keyB", auth.foundB)
                     put("blocks", blocksArr)
                 })
             }
 
-            val dumpBytes = rawOut.toByteArray()
             buildReadDumpResult(
                 uidHex = uidHex,
                 sakHex = sakHex,
@@ -424,7 +449,7 @@ object MifareClassicEngine {
                 unreadBlocks = unreadBlocks,
                 limitedSectors = limitedSectors,
                 sectorsArr = sectorsArr,
-                dumpBytes = dumpBytes,
+                dumpBytes = rawOut.toByteArray(),
             )
         } catch (e: Exception) {
             fail("读取 M1 扇区失败：${e.message ?: "卡片移开过快或不支持"}")

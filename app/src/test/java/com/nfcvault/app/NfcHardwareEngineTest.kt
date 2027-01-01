@@ -1055,4 +1055,45 @@ class NfcHardwareEngineTest {
         val emptyNote = TransitCardReader.buildBankBalanceNote(null, null, null, "¥")
         assertTrue(emptyNote.contains("未开通脱机电子现金"))
     }
+
+    @Test
+    fun v404RootUidEngineAppendsNxpCoreConfForLineageAndHardensAndroid17Reload() {
+        // Xiaomi cmi / LineageOS 24.0 style config: has NXP_CORE_CONF_EXTN & NXP_NFC_CHIP, NO NXP_CORE_CONF
+        val lineageNxpConf = """
+            # LineageOS sm8250 NXP config
+            NXP_NFC_CHIP=0x09
+            NXP_CORE_CONF_EXTN={20, 02, 05, 01, A0, 0E, 01, 01}
+        """.trimIndent()
+        val logs = mutableListOf<String>()
+        val uid = byteArrayOf(0x79, 0x09, 0xCD.toByte(), 0x2B)
+        val patched = requireNotNull(
+            RootUidEngine.patchNxpCoreConf(lineageNxpConf, uid, 0x08.toByte(), null, null, logs)
+        ) { "Valid NXP config without NXP_CORE_CONF must safely auto-append block" }
+        assertTrue(patched.contains("NXP_CORE_CONF={"))
+        assertTrue(patched.contains("33, 04, 79, 09, CD, 2B"))
+        assertTrue(patched.contains("32, 01, 08"))
+        assertTrue(logs.any { it.contains("安全追加") })
+
+        // Re-patching the appended output must cleanly replace LA_NFCID1 in-place
+        val logs2 = mutableListOf<String>()
+        val repatched = requireNotNull(
+            RootUidEngine.patchNxpCoreConf(patched, byteArrayOf(0x04, 0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte()), null, null, null, logs2)
+        )
+        assertTrue(repatched.contains("33, 04, 04, AA, BB, CC"))
+        assertFalse(repatched.contains("79, 09, CD, 2B"))
+
+        // Non-NXP generic libnfc-nci.conf must still be rejected
+        val nciOnly = "APPL_TRACE_LEVEL=0xFF\nPROTOCOL_TRACE_LEVEL=0xFF\n# NXP_CORE_CONF={20,02,05,01,33,02,01,02}\n"
+        val logs3 = mutableListOf<String>()
+        assertNull(RootUidEngine.patchNxpCoreConf(nciOnly, uid, null, null, null, logs3))
+
+        // Android 15-17 / LineageOS AIDL NFC reload script hardening
+        val applyScript = RootUidEngine.buildApplyMountScript("'/vendor/etc/libnfc-nxp.conf'", "''", "'/tmp/s'", true, patched)
+        assertTrue(applyScript.contains("cmd nfc enable"))
+        assertTrue(applyScript.contains("android\\.hardware\\.nfc-service"))
+        assertTrue(applyScript.contains("com\\.android\\.nfc"))
+        val restoreScript = RootUidEngine.buildRestoreMountScript("'/vendor/etc/libnfc-nxp.conf'", true)
+        assertTrue(restoreScript.contains("cmd nfc enable"))
+        assertTrue(restoreScript.contains("android\\.hardware\\.nfc-service"))
+    }
 }

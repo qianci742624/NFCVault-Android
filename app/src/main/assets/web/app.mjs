@@ -1058,7 +1058,7 @@ window.__vaultEvents = {
       ctrls.read?.updateScanUi?.();
       try { bridge?.setScanMode?.(false); } catch (err) { logError("app", err); }
     }
-    if (panel.open || task.open) return;
+    if (panel.open || task.open || appState.editSheetOpen) return;
     ctrls.read?.applyScannedInfoToForm?.(info, false);
   },
 
@@ -1217,7 +1217,8 @@ window.__vaultEvents = {
       for (const item of list) {
         const opt = document.createElement("option");
         opt.value = item.path;
-        opt.textContent = `${item.path}${item.hasNxpCore ? " ★" : ""}`;
+        const tag = item.hasNxpCore ? " ★" : (item.hasNxpKeys ? " (NXP)" : "");
+        opt.textContent = `${item.path}${tag}`;
         if (item.path === info.selectedPath) opt.selected = true;
         select.append(opt);
       }

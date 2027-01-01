@@ -819,7 +819,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
 
   // Single authoritative build/version/license/CI & JVM test completeness checks
   const gradle = readCached("app/build.gradle.kts");
-  assert.equal(gradle.includes("versionCode = 403"), true);
+  assert.equal(gradle.includes("versionCode = 404"), true);
   assert.equal(gradle.includes('versionName = "3.4.0"'), true);
   assert.equal(readCached("build.gradle.kts").includes('"8.6.1"'), true);
   assert.equal(gradle.includes('implementation("com.google.zxing:core:3.5.3")'), true);
@@ -861,7 +861,7 @@ test("11. Storage crypto, WebDAV/SSRF/Root/Hardware safety, build config & JVM u
     readCached("app/src/test/java/com/nfcvault/app/NfcHardwareEngineTest.kt"),
   ].join("\n");
   assert.equal(jvmTestsAll.includes("com.sun.net.httpserver"), false);
-  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 76, "JVM unit test suite must have at least 76 @Test cases across split test classes");
+  assert.ok((jvmTestsAll.match(/@Test/g) || []).length >= 77, "JVM unit test suite must have at least 77 @Test cases across split test classes");
   // v362 P1/P2 audit closure guardrails
   assert.equal(readWeb("read_controller.mjs").includes("uid: uidRes.uid,"), true, "vCard card builder must preserve visible scanned UID");
   assert.equal(readWeb("app.mjs").includes("setAutoScanMode?.(true, { silentOnReject: true })"), true, "Read surface must re-arm autoRead on resume");
@@ -1741,4 +1741,32 @@ test("v3.4.0 (build 402-403) single unified Read/Edit card builder, music edit c
   assert.equal(readWeb("tools.css").includes(".multi-rec-item .custom-select-btn"), true);
   assert.equal(readWeb("pro_scenes.mjs").includes("export function renderAutoStepRows("), true);
   assert.equal(readWeb("card_editor_controller.mjs").includes("try { anim?.cancel(); }"), true);
+});
+
+test("v3.4.0 (build 404) LineageOS/Android 17 Root NXP auto-append, edit-mode P1/P2 audit fixes, SCENE_INPUT_IDS dedup & Kotlin decomposition", async () => {
+  const { SCENE_INPUT_IDS } = await import("../app/src/main/assets/web/pro_pure.mjs");
+  assert.ok(Array.isArray(SCENE_INPUT_IDS) && SCENE_INPUT_IDS.length >= 30);
+
+  // 1. RootUidEngine LineageOS 24.0 / Xiaomi cmi auto-append + Android 17 AIDL reload
+  const rootKt = readKt("RootUidEngine.kt");
+  assert.equal(rootKt.includes("^[[:space:]]*NXP_CORE_CONF[[:space:]]*="), true);
+  assert.equal(rootKt.includes("internal fun hasUncommentedNxpConfigKey("), true);
+  assert.equal(rootKt.includes("cmd nfc enable"), true);
+  assert.equal(rootKt.includes("android\\.hardware\\.nfc-service"), true);
+  assert.equal(readWeb("app.mjs").includes('item.hasNxpKeys ? " (NXP)" : ""'), true);
+
+  // 2. P1/P2 Edit-Sheet & Unified Builder audit fixes
+  assert.equal(readWeb("app.mjs").includes("if (panel.open || task.open || appState.editSheetOpen) return;"), true);
+  assert.equal(readWeb("card_editor_form.mjs").includes('newAarPkg = built.aarPkg || "";'), true);
+  assert.equal(readWeb("card_editor_form.mjs").includes('if (newKind !== "wifi") newWifiPass = "";'), true);
+  assert.equal(readWeb("card_editor_controller.mjs").includes("clearBuilderInputsForEdit?.()"), true);
+  assert.equal(readWeb("card_editor_controller.mjs").includes("setDesiredEmulation(\"off\");"), true);
+  assert.equal(readWeb("card_editor_controller.mjs").includes("sceneData: src.sceneData && typeof src.sceneData === \"object\""), true);
+  assert.equal(readWeb("read_controller.mjs").includes("if (appState.editSheetOpen) return false;"), true);
+
+  // 3. Deduplication & Kotlin long-function decomposition
+  assert.equal(readWeb("pro_scenes.mjs").includes("const SCENE_INPUT_IDS = ["), false);
+  assert.equal(readWeb("read_controller.mjs").includes("...SCENE_INPUT_IDS"), true);
+  assert.equal(readKt("MifareClassicEngine.kt").includes("private fun readUnlockedSectorBlocks("), true);
+  assert.equal(readKt("NdefCodec.kt").includes("private fun writeToFormattedNdef("), true);
 });

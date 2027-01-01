@@ -220,6 +220,7 @@ export function createCardEditorController(ctx) {
     }
     appearanceCtrl.loadForCard(card);
     parkSpecialEditGroups();
+    getReadCtrl()?.clearBuilderInputsForEdit?.();
     editInitialState = hydrateUnifiedBuilderForCard({
       targetKind,
       card,
@@ -369,8 +370,14 @@ export function createCardEditorController(ctx) {
       if (!ok) return;
 
       const updated = appState.cards.find((c) => c.id === editedId);
-      if (updated && updated.id === hwState.activeHceId && updated.ndefBase64) {
-        bridge?.activateHceCard(updated.id, updated.name || "NFC 贴纸", updated.ndefBase64);
+      if (updated && updated.id === hwState.activeHceId) {
+        if (updated.ndefBase64) {
+          bridge?.activateHceCard(updated.id, updated.name || "NFC 贴纸", updated.ndefBase64);
+        } else {
+          hwState.lastApduStatus = "";
+          setDesiredEmulation("off");
+          reconcileEmulation();
+        }
       }
       if (resolved.pendingMusicCandidateId && updated) {
         getLabCtrl()?.maybeFetchMusicCover?.(updated, "", resolved.pendingMusicCandidateId, { replaceExistingCover: true });
@@ -753,6 +760,7 @@ export function createCardEditorController(ctx) {
       id: newId,
       name: `${(src.name || "卡片").slice(0, 26)} (副本)`,
       bgStyle: src.bgStyle ? { ...src.bgStyle } : null,
+      sceneData: src.sceneData && typeof src.sceneData === "object" ? { ...src.sceneData } : src.sceneData,
       multiRecords: Array.isArray(src.multiRecords) ? src.multiRecords.map((r) => ({ ...r })) : src.multiRecords,
       autoSteps: Array.isArray(src.autoSteps) ? src.autoSteps.map((s) => ({ ...s })) : src.autoSteps,
       useCount: 0,

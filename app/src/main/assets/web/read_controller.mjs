@@ -6,6 +6,7 @@ import { bridge, hwState } from "./nfc.mjs";
 import { isScopedUnavailableInfo, logError, matchesUnavailableScope, setBinaryStatus } from "./storage.mjs";
 import { createHistoryStore } from "./history.mjs";
 import { resolveCardUrl } from "./lab.mjs";
+import { SCENE_INPUT_IDS } from "./pro_pure.mjs";
 import {
   CARD_THEMES,
   CARD_THEME_HEX,
@@ -266,6 +267,7 @@ export function createReadController(ctx) {
   let scanDraft = null;
 
   function isScannedDataUnmodified() {
+    if (appState.editSheetOpen) return false;
     const scan = appState.scannedData;
     if (!scan?.hasNdef || !scan.ndefBase64) return false;
     const kind = appState.currentKind;
@@ -462,13 +464,8 @@ export function createReadController(ctx) {
 
   const READ_FORM_INPUT_IDS = [
     "card-name", "input-url", "input-text", "input-ssid", "input-pass", "input-uid",
-    "lab-tpl-url", "tpl-app-uri", "tpl-app-pkg", "tpl-nav-dest", "tpl-nav-coords",
-    "tpl-move-phone", "tpl-move-body", "tpl-bt-mac", "tpl-bt-devname",
-    "rc-vc-name", "rc-vc-phone", "rc-vc-email", "rc-vc-url",
-    "tpl-home-sc-name", "tpl-home-wh-url",
-    "tpl-pay-handle", "tpl-pay-amount", "tpl-pay-currency", "tpl-pay-note", "tpl-ql-query", "tpl-ql-handle",
-    "tpl-ice-name", "tpl-ice-medical", "tpl-ice-phone", "tpl-ice-note",
-    "tpl-3d-name", "tpl-3d-brand", "tpl-3d-color", "tpl-3d-nozzle-min", "tpl-3d-nozzle-max", "tpl-3d-bed-min", "tpl-3d-bed-max", "tpl-3d-dia", "tpl-3d-density", "tpl-3d-weight"
+    "lab-tpl-url", "rc-vc-name", "rc-vc-phone", "rc-vc-email", "rc-vc-url",
+    ...SCENE_INPUT_IDS,
   ];
   for (const id of READ_FORM_INPUT_IDS) {
     const inp = el(id);
@@ -617,6 +614,17 @@ export function createReadController(ctx) {
     emitHaptic(false);
     setKind("url");
   });
+
+  function clearBuilderInputsForEdit() {
+    for (const id of ["input-url", "input-text", "input-ssid", "input-pass"]) {
+      if (el(id)) el(id).value = "";
+    }
+    clearInlineVcardInputs();
+    getLabCtrl()?.clearTemplateForm?.("music-tpl");
+    for (const sk of ["app-launch", "car-nav", "bt-oob", "move-car", "smart-home", "auto-task", "pay-link", "quick-link", "ice-card", "print-tag"]) {
+      getProToolsCtrl()?.clearToolPaneInputs?.(sk);
+    }
+  }
 
   function captureBuilderDraft() {
     return {
@@ -1183,6 +1191,7 @@ export function createReadController(ctx) {
     clearCreateForm,
     setKind,
     clearBuilderKindSelection,
+    clearBuilderInputsForEdit,
     captureBuilderDraft,
     restoreBuilderDraft,
     setFormStatus,
